@@ -34,6 +34,7 @@ option(CYBRYD_WITH_GRAPH "Nodal graph core and the 'nodal' runtime" ON)
 option(CYBRYD_WITH_INTEROP "Direct calls between runtimes" OFF)
 option(CYBRYD_WITH_DEBUG "Debug Adapter Protocol server (editor)" OFF)
 option(CYBRYD_TRACE "Instrument CyBryd with the application's shared CyInsightLib runtime" OFF)
+option(CYBRYD_TRACE_FETCH "With CYBRYD_TRACE: fetch CyInsightLib when no package or target provides it" OFF)
 
 option(CYBRYD_BUILD_CONFORMANCE "Build the runtime conformance suite (CyBryd::Conformance)" ON)
 option(CYBRYD_BUILD_TESTS "Build CyBryd tests" OFF)
@@ -51,14 +52,12 @@ foreach(_lang IN ITEMS CSHARP LUAJIT PYTHON)
         message(FATAL_ERROR "CYBRYD_WITH_${_lang}: this runtime is not implemented yet (see docs/ExecutionPlan.md, section 14)")
     endif()
 endforeach()
-foreach(_mod IN ITEMS INTEROP DEBUG)
+foreach(_mod IN ITEMS INTEROP)
     if(CYBRYD_WITH_${_mod})
         message(FATAL_ERROR "CYBRYD_WITH_${_mod}: this module is not implemented yet (see docs/ExecutionPlan.md, section 14)")
     endif()
 endforeach()
-if(CYBRYD_TRACE)
-    message(FATAL_ERROR "CYBRYD_TRACE: tracing is not implemented yet (phase P7)")
-endif()
+include(cmake/CyBrydTrace.cmake)
 
 # ---------------------------------------------------------------------------
 # Dependencies: CySokl and CySigyr (with script bindings). No third-party code in the core.
@@ -219,7 +218,14 @@ cybryd_add_library(cybryd_sdk SDK
     SOURCES
         src/sdk/Binder.cpp
         src/sdk/CallableTracker.cpp
+        src/sdk/DebugAdapter.cpp
+        src/sdk/Trace.cpp
     DEPS cybryd_core)
+if(CYBRYD_TRACE)
+    # Every runtime links the SDK: one place gives them all the shared CyInsightLib runtime.
+    target_link_libraries(cybryd_sdk PUBLIC CyInsightLib::CyInsightLib)
+    target_compile_definitions(cybryd_sdk PUBLIC CYBRYD_TRACE=1)
+endif()
 
 # Code generation (cpp.static) and the cybrydc library: what a project links to build its own cybrydc.
 cybryd_add_library(cybryd_codegen Codegen
@@ -316,6 +322,23 @@ if(CYBRYD_WITH_GRAPH)
     list(APPEND _cybryd_export_targets cybryd_graph)
 endif()
 
+if(CYBRYD_WITH_DEBUG)
+    # Debug Adapter Protocol server over the runtimes of a BrydHost (P7): VS Code and other DAP clients.
+    cybryd_add_library(cybryd_debug Debug
+        SOURCES
+            src/debug/DapTransport.cpp
+            src/debug/DapServer.cpp
+        DEPS cybryd_core)
+    target_compile_definitions(cybryd_debug PUBLIC CYBRYD_WITH_DEBUG=1)
+    # cybrydc debug: a DAP server for scripts launched from the editor.
+    target_link_libraries(cybryd_cybrydc PRIVATE cybryd_debug)
+    target_compile_definitions(cybryd_cybrydc PRIVATE CYBRYD_CYBRYDC_HAS_DEBUG=1)
+    if(WIN32)
+        target_link_libraries(cybryd_debug PRIVATE ws2_32)
+    endif()
+    list(APPEND _cybryd_export_targets cybryd_debug)
+endif()
+
 # Each runtime as a dynamic plugin (cybryd_<lang>_plugin), a thin wrapper exporting the C descriptor. Only in shared
 # builds: a plugin shares the host's CyBryd and CySigyr. Not linked by anything; installed in <libdir>/cybryd/plugins.
 set(_cybryd_plugin_targets)
@@ -360,6 +383,9 @@ endif()
 if(CYBRYD_WITH_GRAPH)
     target_link_libraries(cybryd INTERFACE cybryd_graph)
 endif()
+if(CYBRYD_WITH_DEBUG)
+    target_link_libraries(cybryd INTERFACE cybryd_debug)
+endif()
 set_target_properties(cybryd PROPERTIES EXPORT_NAME CyBryd)
 list(APPEND _cybryd_export_targets cybryd)
 
@@ -386,6 +412,9 @@ if(CYBRYD_BUILD_TESTS)
         foreach(_d IN ITEMS ${CYBRYD_CLANG_RT_DIR} ${CYBRYD_WASMTIME_RUNTIME_DIR})
             list(APPEND _mods "PATH=path_list_prepend:${_d}")
         endforeach()
+        if(CYBRYD_TRACE)
+            list(APPEND _mods "PATH=path_list_prepend:$<TARGET_FILE_DIR:CyInsightLib::CyInsightLib>")
+        endif()
         if(_mods)
             set_tests_properties(${test} PROPERTIES ENVIRONMENT_MODIFICATION "${_mods}")
         endif()
@@ -491,6 +520,22 @@ if(CYBRYD_BUILD_TESTS)
             $<$<TARGET_EXISTS:cybryd_luau_plugin>:CYBRYD_TEST_LUAU_SCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/luau">
             $<$<TARGET_EXISTS:cybryd_angelscript_plugin>:CYBRYD_TEST_ANGELSCRIPT_SCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/angelscript">
             $<$<TARGET_EXISTS:cybryd_wasm_plugin>:CYBRYD_TEST_HAVE_WASM_PLUGIN=1>)
+    endif()
+
+    # Debugging (P7): asynchronous stops in each runtime, the DAP server when CYBRYD_WITH_DEBUG is on.
+    if(CYBRYD_BUILD_CONFORMANCE)
+        cybryd_add_test(cybryd_debug_tests tests/DebugTests.cpp)
+        target_link_libraries(cybryd_debug_tests PRIVATE CyBryd::Conformance)
+        if(CYBRYD_WITH_GRAPH)
+            target_compile_definitions(cybryd_debug_tests PRIVATE
+                CYBRYD_TEST_GRAPHS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/graphs")
+        endif()
+    endif()
+
+    # Tracing (P7): script scopes, metrics and logs captured in a .cytrace through CyInsightLib.
+    if(CYBRYD_TRACE AND CYBRYD_BUILD_CONFORMANCE)
+        cybryd_add_test(cybryd_trace_tests tests/TraceTests.cpp)
+        target_link_libraries(cybryd_trace_tests PRIVATE CyBryd::Conformance CyInsightLib::Trace)
     endif()
 
     # Mods (P5): manifests, ModLoader, isolation, mods on disk, cybrydc mod check.

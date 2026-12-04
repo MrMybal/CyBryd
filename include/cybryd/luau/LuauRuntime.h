@@ -56,7 +56,8 @@ struct LuauRuntimeOptions {
     bool allowBytecode = true;
     /// Luau optimization level for source loaded at runtime (0..2).
     int optimizationLevel = 1;
-    /// Luau debug level for source loaded at runtime (0: none, 1: line info, 2: full).
+    /// Luau debug level for source loaded at runtime (0: none, 1: line info, 2: full). Source loaded while an
+    /// asynchronous debugger (DAP server) is attached is compiled for it: debug level 2, optimization level 0.
     int debugLevel = 1;
     /// The runtime's name (runtimeName(), diagnostics, owner of its signal connections). Another name lets a
     /// second Luau runtime live beside the registered one: the nodal runtime runs transpiled graphs in one.

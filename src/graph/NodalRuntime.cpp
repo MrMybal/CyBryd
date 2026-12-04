@@ -16,6 +16,8 @@
 #include "cybryd/graph/Palette.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/DebugAdapter.h"
+#include "cybryd/sdk/Trace.h"
 
 #include "Program.h"
 #include "Transpiler.h"
@@ -25,6 +27,7 @@
 #endif
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -125,6 +128,42 @@ std::string typeName(const Value& v) {
         break;
     }
     return "value";
+}
+
+/// A value as a debugger shows it.
+std::string display(const Value& v) {
+    using K = cysigyr::VariantKind;
+    if (v.isObject()) {
+        return "object #" + std::to_string(v.object);
+    }
+    const auto num = [](f64 d) {
+        char text[32];
+        const auto r = std::to_chars(text, text + sizeof text, d);
+        return std::string(text, r.ptr);
+    };
+    switch (v.v.kind()) {
+    case K::Void:
+        return "nil";
+    case K::Bool:
+        return v.v.asBool().value_or(false) ? "true" : "false";
+    case K::F64:
+        return num(v.v.asF64().value_or(0.0));
+    case K::OwnedString:
+        return "\"" + std::string(v.v.asStringView().value_or("")) + "\"";
+    case K::Vec2f: {
+        const auto x = v.v.extract<cysigyr::Vec2f>();
+        return x.ok() ? "Vec2(" + num(x.value().x) + ", " + num(x.value().y) + ")" : "Vec2";
+    }
+    case K::Vec3f: {
+        const auto x = v.v.extract<cysigyr::Vec3f>();
+        return x.ok() ? "vector(" + num(x.value().x) + ", " + num(x.value().y) + ", " + num(x.value().z) + ")" : "vector";
+    }
+    case K::Callable:
+        return "function";
+    default:
+        break;
+    }
+    return typeName(v);
 }
 
 bool equal(const Value& a, const Value& b) {
@@ -311,7 +350,8 @@ public:
     [[nodiscard]] std::string_view fileExtension() const noexcept override { return kExtension; }
     [[nodiscard]] cysigyr::ScriptRuntimeCapabilities capabilities() const noexcept override {
         using C = cysigyr::ScriptRuntimeCapabilities;
-        return C::HotReload | C::InstructionQuotas | C::ExecutionContexts | C::Breakpoints | C::NodeDebugging;
+        return C::HotReload | C::InstructionQuotas | C::ExecutionContexts | C::Breakpoints | C::NodeDebugging |
+               C::AsyncDebugging | C::Pause | C::ExceptionBreakpoints | C::Evaluate | C::Variables;
     }
 
     [[nodiscard]] Status initialize(cysigyr::TypeRegistry& registry) override {
@@ -323,6 +363,7 @@ public:
     }
 
     void shutdown() noexcept override {
+        debug_.close(); // a thread parked at a breakpoint holds the lock: release it first
         std::scoped_lock lock(mutex_);
         for (auto& [id, script] : scripts_) {
             teardownInterpreted(*script, /*keepObjects=*/false);
@@ -338,10 +379,13 @@ public:
 #endif
         inner_.clear();
         budgets_.clear();
+        std::scoped_lock index(indexMutex_);
+        nodeIndex_.clear();
     }
 
     [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
         std::scoped_lock lock(mutex_);
+        const trace::CallScope traced(trace_.site("load", request.virtualPath));
         CY_TRY_ASSIGN(Prepared prepared, prepare(request));
         auto script = std::make_unique<GraphScript>();
         script->handle = ScriptModuleHandle(++nextHandle_);
@@ -357,6 +401,7 @@ public:
             resetVariables(*script);
         }
         const ScriptModuleHandle handle = script->handle;
+        indexNodes(*script);
         scripts_.emplace(handle.value(), std::move(script));
         return handle;
     }
@@ -380,6 +425,7 @@ public:
         }
         cysigyr::ScriptLoadRequest r = request;
         r.context = s->context;
+        const trace::CallScope traced(trace_.site("reload", request.virtualPath));
         CY_TRY_ASSIGN(Prepared prepared, prepare(r));
         Execution target = prepared.program->hasExecution ? prepared.program->execution : s->mode;
         if (s->mode == Execution::Transpiled && options_.liveEditInterprets) {
@@ -399,20 +445,29 @@ public:
         }
         teardownInterpreted(*it->second, false);
         teardownTranspiled(*it->second);
+        {
+            std::scoped_lock index(indexMutex_);
+            nodeIndex_.erase(it->first);
+        }
         scripts_.erase(it);
         return Status::success();
     }
 
     void tick(f32 deltaSeconds) override {
-        std::scoped_lock lock(mutex_);
-        (void)tracker_.prune();
+        {
+            std::scoped_lock lock(mutex_);
+            (void)tracker_.prune();
 #if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
-        if (luau_ != nullptr) {
-            luau_->tick(deltaSeconds);
-        }
+            if (luau_ != nullptr) {
+                luau_->tick(deltaSeconds);
+            }
 #else
-        (void)deltaSeconds;
+            (void)deltaSeconds;
 #endif
+        }
+        if constexpr (trace::kEnabled) {
+            trace::publishStats(kRuntimeName, stats());
+        }
     }
 
     [[nodiscard]] Result<Variant> invokeExport(ScriptModuleHandle handle, std::string_view exportName,
@@ -425,6 +480,7 @@ public:
         if (exportName.starts_with("__")) {
             return Status(ErrorCode::NotFound, "Unknown export");
         }
+        const trace::CallScope traced(trace_.site(exportName, s->path));
         invocations_.fetch_add(1, std::memory_order_relaxed);
         if (s->mode == Execution::Transpiled) {
 #if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
@@ -473,20 +529,51 @@ public:
 #endif
     }
 
-    void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override { hook_.store(hook, std::memory_order_release); }
+    void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override {
+        hook_.store(hook, std::memory_order_release);
+        debug_.setHook(hook);
+    }
 
     void addBreakpoint(const cysigyr::ScriptBreakpoint& bp) override {
         if (bp.nodeId.empty()) {
             return; // line breakpoints belong to text languages
         }
-        std::scoped_lock lock(mutex_);
-        breakpoints_.push_back(bp);
+        debug_.addBreakpoint(bp);
     }
 
-    void clearBreakpoints() noexcept override {
-        std::scoped_lock lock(mutex_);
-        breakpoints_.clear();
-        stepping_ = Stepping::None;
+    void clearBreakpoints() noexcept override { debug_.clearBreakpoints(); }
+
+    // --- Asynchronous debugging (never under mutex_: a stopped graph thread holds it) ---------------------------
+
+    [[nodiscard]] Status debugResume(cysigyr::ScriptThreadId thread, cysigyr::ScriptDebugAction action) override {
+        return debug_.resume(thread, action);
+    }
+    [[nodiscard]] Status debugPause(cysigyr::ScriptThreadId thread) override { return debug_.pause(thread); }
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptDebugThread>> debugThreads() override { return debug_.threads(); }
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptStackFrame>> stackTrace(cysigyr::ScriptThreadId thread, u32 startFrame,
+                                                                            u32 maxFrames) override {
+        return debug_.stackTrace(thread, startFrame, maxFrames);
+    }
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptDebugScope>> scopes(u64 frameId) override;
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptDebugVariable>> variables(u64 variablesReference, u32 start,
+                                                                              u32 count) override;
+    [[nodiscard]] Result<cysigyr::ScriptDebugVariable> evaluate(u64 frameId, std::string_view expression) override;
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptBreakpointStatus>> setSourceBreakpoints(
+        std::string_view virtualPath, cysokl::Span<const cysigyr::ScriptBreakpoint> breakpoints) override {
+        std::scoped_lock index(indexMutex_);
+        const auto bindNode = [&](std::string_view node) {
+            for (const auto& [handle, entry] : nodeIndex_) {
+                if (entry.first == virtualPath && entry.second.contains(std::string(node))) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        return debug_.setSourceBreakpoints(virtualPath, breakpoints, nullptr, bindNode);
+    }
+    [[nodiscard]] Status setExceptionBreakMode(cysigyr::ScriptExceptionBreakMode mode) override {
+        debug_.setExceptionBreakMode(mode);
+        return Status::success();
     }
 
     void onModuleUnregistered(ModuleId moduleId) noexcept override {
@@ -541,8 +628,6 @@ public:
 
     // --- Used by activations, callables and the mapping hook ------------------------------------------------------
 
-    enum class Stepping : u8 { None, Next, Out };
-
     struct Budget {
         u32 depth = 0;
         u64 steps = 0;
@@ -569,46 +654,69 @@ public:
         return Status::success();
     }
 
-    /// Before an exec node runs: breakpoints and stepping.
+    /// Before an exec node runs: breakpoints, stepping and pause requests.
     Status maybeStop(const GraphScript& s, const Node& n) {
-        if (breakpoints_.empty() && stepping_ == Stepping::None) {
+        if (!debug_.armed()) {
             return Status::success();
         }
-        bool stop = stepping_ == Stepping::Next || (stepping_ == Stepping::Out && frames_.size() < stepOutDepth_);
-        for (const cysigyr::ScriptBreakpoint& bp : breakpoints_) {
-            stop = stop || (bp.enabled && bp.nodeId == n.id && (bp.virtualPath.empty() || bp.virtualPath == s.path));
-        }
-        if (!stop) {
+        const cysigyr::ScriptThreadId thread = DebugAdapter::currentThread();
+        const DebugLocation where{s.path, 0, n.id, static_cast<u32>(frames_.size())};
+        const std::optional<DebugStop> why = debug_.check(thread, where);
+        if (!why) {
             return Status::success();
         }
-        cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire);
-        if (hook == nullptr) {
-            stepping_ = Stepping::None;
-            return Status::success();
+        return stopHere(thread, where, *why);
+    }
+
+    /// A node failed: the debugger may want to see it before the call unwinds.
+    void maybeStopOnError(const GraphScript& s, const Node& n, const Status& status, std::string_view message) {
+        const ErrorCode code = status.code();
+        if (!debug_.breaksOnErrors() || code == ErrorCode::Cancelled || code == ErrorCode::Timeout ||
+            code == ErrorCode::OutOfMemory) {
+            return;
         }
-        std::vector<cysigyr::ScriptStackFrame> stack(frames_.rbegin(), frames_.rend());
-        const cysigyr::ScriptDebugAction action =
-            hook->onBreakpoint(kRuntimeName, stack.front(), cysokl::Span<const cysigyr::ScriptStackFrame>(stack.data(), stack.size()));
-        switch (action) {
-        case cysigyr::ScriptDebugAction::Continue:
-            stepping_ = Stepping::None;
-            break;
-        case cysigyr::ScriptDebugAction::StepOver:
-        case cysigyr::ScriptDebugAction::StepInto:
-            stepping_ = Stepping::Next;
-            break;
-        case cysigyr::ScriptDebugAction::StepOut:
-            stepping_ = Stepping::Out;
-            stepOutDepth_ = frames_.size();
-            break;
-        case cysigyr::ScriptDebugAction::Abort:
-            stepping_ = Stepping::None;
+        const DebugLocation where{s.path, 0, n.id, static_cast<u32>(frames_.size())};
+        (void)stopHere(DebugAdapter::currentThread(), where,
+                       DebugStop{cysigyr::ScriptStopReason::Exception, 0, std::string(message)});
+    }
+
+    Status stopHere(cysigyr::ScriptThreadId thread, const DebugLocation& where, const DebugStop& why) {
+        const auto parkedAt = Clock::now();
+        const cysigyr::ScriptDebugAction action = debug_.stop(thread, where, why, [&] {
+            return std::vector<cysigyr::ScriptStackFrame>(frames_.rbegin(), frames_.rend());
+        });
+        const auto parked = Clock::now() - parkedAt; // time stopped in the debugger is not the script's
+        for (auto& [context, b] : budgets_) {
+            if (b.depth != 0) {
+                b.deadline += parked;
+            }
+        }
+        if (action == cysigyr::ScriptDebugAction::Abort) {
             return Status(ErrorCode::Cancelled, "Graph run aborted by the debugger");
         }
         return Status::success();
     }
 
+    void leaveFrame() noexcept {
+        if (frames_.empty()) {
+            debug_.finished(DebugAdapter::currentThread());
+        }
+    }
+
+    /// The node ids of a graph, for breakpoints bound by setSourceBreakpoints (read without mutex_).
+    void indexNodes(const GraphScript& s) {
+        std::unordered_set<std::string> ids;
+        for (const GraphFunction& f : s.graph.functions) {
+            for (const GraphNode& n : f.nodes) {
+                ids.insert(n.id);
+            }
+        }
+        std::scoped_lock index(indexMutex_);
+        nodeIndex_[s.handle.value()] = {s.path, std::move(ids)};
+    }
+
     std::vector<cysigyr::ScriptStackFrame>& frames() noexcept { return frames_; }
+    std::vector<Activation*>& activations() noexcept { return activations_; }
 
     /// A C++ value entering a script.
     Result<Value> fromCpp(GraphScript& s, const Variant& v) {
@@ -701,6 +809,7 @@ public:
             target.function >= s->program->functions.size()) {
             return Status(ErrorCode::InvalidState, "This graph function belongs to a graph that was reloaded or unloaded");
         }
+        const trace::CallScope traced(trace_.site(s->program->functions[target.function].name, s->path));
         return invoke(*s, target.function, args);
     }
 
@@ -761,6 +870,7 @@ private:
     }
 
     void report(const cysigyr::ScriptDiagnostic& d) const {
+        trace::logDiagnostic(d);
         if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
             hook->onDiagnostic(d);
         }
@@ -1067,6 +1177,7 @@ private:
         }
         teardownInterpreted(s, /*keepObjects=*/true);
         s.graph = std::move(next.graph);
+        indexNodes(s);
         s.program = std::move(next.program);
         s.binder = std::move(next.binder);
         s.inner = next.inner;
@@ -1095,10 +1206,12 @@ private:
     u64 nextHandle_ = 0;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::unordered_map<ScriptContextId, Budget> budgets_;
-    std::vector<cysigyr::ScriptBreakpoint> breakpoints_;
-    Stepping stepping_ = Stepping::None;
-    usize stepOutDepth_ = 0;
+    DebugAdapter debug_{std::string(kRuntimeName)};
+    trace::SiteCache trace_{std::string(kRuntimeName)};
     std::vector<cysigyr::ScriptStackFrame> frames_;
+    std::vector<Activation*> activations_; ///< parallel to frames_
+    std::mutex indexMutex_;
+    std::unordered_map<u64, std::pair<std::string, std::unordered_set<std::string>>> nodeIndex_;
     std::unordered_map<std::string, InnerScript> inner_;
 #if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
     std::unique_ptr<IBrydRuntime> luau_;
@@ -1108,6 +1221,8 @@ private:
 // --- One call of a graph function -------------------------------------------------------------------------------------
 
 class Activation {
+    friend class NodalRuntime; // debugValues, for the debugger
+
 public:
     Activation(NodalRuntime& rt, GraphScript& s, std::shared_ptr<const Program> program, u32 function)
         : rt_(rt), s_(s), program_(std::move(program)), f_(program_->functions[function]) {}
@@ -1125,11 +1240,13 @@ public:
         cysigyr::ScriptStackFrame frame{};
         frame.functionName = f_.name;
         frame.virtualPath = s_.path;
-        frame.frameId = frames.size() + 1;
         frames.push_back(std::move(frame));
+        rt_.activations().push_back(this);
         frameIndex_ = frames.size() - 1;
         Result<Value> r = body(params);
         frames.pop_back();
+        rt_.activations().pop_back();
+        rt_.leaveFrame();
         return r;
     }
 
@@ -1349,13 +1466,52 @@ private:
     }
 
     Status fail(u32 index, Status status) {
-        if (failed == kNone) {
+        const bool first = failed == kNone;
+        if (first) {
             failed = index;
         }
         if (message.empty()) {
             message = status.message() != nullptr ? status.message() : "error";
         }
+        if (first) {
+            rt_.maybeStopOnError(s_, f_.nodes[index], status, message);
+        }
         return status;
+    }
+
+    /// What a debugger sees of this call: 1 = the parameters, 2 = the outputs of the nodes that ran, 3 = the graph's
+    /// variables. Runs on the stopped thread.
+    std::vector<cysigyr::ScriptDebugVariable> debugValues(u64 kind) const {
+        std::vector<cysigyr::ScriptDebugVariable> out;
+        const auto add = [&out](std::string name, const Value& v) {
+            cysigyr::ScriptDebugVariable d{};
+            d.name = std::move(name);
+            d.value = display(v);
+            d.typeName = typeName(v);
+            out.push_back(std::move(d));
+        };
+        if (kind == 1 && f_.entry != kNone) {
+            const Node& entry = f_.nodes[f_.entry];
+            for (usize i = 0; i < entry.outputs.size(); ++i) {
+                add(entry.outputs[i], slots_[entry.slots[i]]);
+            }
+        } else if (kind == 2) {
+            for (const Node& n : f_.nodes) {
+                if (n.kind == NodeKind::Entry) {
+                    continue;
+                }
+                for (usize i = 0; i < n.slots.size(); ++i) {
+                    if (n.outputRead[i] && (slots_[n.slots[i]].isObject() || !slots_[n.slots[i]].v.isVoid())) {
+                        add(n.id + "." + n.outputs[i], slots_[n.slots[i]]);
+                    }
+                }
+            }
+        } else if (kind == 3) {
+            for (usize i = 0; i < program_->variables.size() && i < s_.variables.size(); ++i) {
+                add(program_->variables[i].name, s_.variables[i]);
+            }
+        }
+        return out;
     }
 
     Status scriptError(std::string text) {
@@ -1654,6 +1810,64 @@ Result<Variant> NodalRuntime::invoke(GraphScript& s, u32 function, cysokl::Span<
         return r.status();
     }
     return toCpp(s, r.value());
+}
+
+// --- Inspection of a stopped graph (on its thread) ------------------------------------------------------------------
+
+Result<std::vector<cysigyr::ScriptDebugScope>> NodalRuntime::scopes(u64 frameId) {
+    CY_TRY_ASSIGN(const auto frame, debug_.frame(frameId));
+    std::vector<cysigyr::ScriptDebugScope> out;
+    static constexpr std::pair<u64, std::string_view> kinds[] = {{1, "Inputs"}, {2, "Node outputs"}, {3, "Graph variables"}};
+    for (const auto& [kind, name] : kinds) {
+        cysigyr::ScriptDebugScope scope{};
+        scope.name = std::string(name);
+        scope.variablesReference = debug_.addReference(DebugReference{frame.first, kind, frame.second, {}});
+        out.push_back(std::move(scope));
+    }
+    return out;
+}
+
+Result<std::vector<cysigyr::ScriptDebugVariable>> NodalRuntime::variables(u64 variablesReference, u32 start, u32 count) {
+    const std::optional<DebugReference> ref = debug_.reference(variablesReference);
+    if (!ref) {
+        return Status(ErrorCode::NotFound, "Unknown variables reference (the thread resumed)");
+    }
+    std::vector<cysigyr::ScriptDebugVariable> all;
+    Status st = debug_.runOnStopped(ref->thread, [&] {
+        if (ref->b < activations_.size()) {
+            all = activations_[activations_.size() - 1 - ref->b]->debugValues(ref->a);
+        }
+    });
+    CY_TRY(st);
+    std::vector<cysigyr::ScriptDebugVariable> out;
+    for (usize i = start; i < all.size() && (count == 0 || out.size() < count); ++i) {
+        out.push_back(std::move(all[i]));
+    }
+    return out;
+}
+
+Result<cysigyr::ScriptDebugVariable> NodalRuntime::evaluate(u64 frameId, std::string_view expression) {
+    CY_TRY_ASSIGN(const auto frame, debug_.frame(frameId));
+    std::optional<cysigyr::ScriptDebugVariable> found;
+    Status st = debug_.runOnStopped(frame.first, [&] {
+        if (frame.second >= activations_.size()) {
+            return;
+        }
+        const Activation& a = *activations_[activations_.size() - 1 - frame.second];
+        for (const u64 kind : {u64{1}, u64{2}, u64{3}}) {
+            for (cysigyr::ScriptDebugVariable& v : a.debugValues(kind)) {
+                if (!found && v.name == expression) {
+                    found = std::move(v);
+                }
+            }
+        }
+    });
+    CY_TRY(st);
+    if (!found) {
+        return Status(ErrorCode::NotFound, "A graph evaluates names only: a parameter, 'node.pin' or a graph variable");
+    }
+    found->name = std::string(expression);
+    return *found;
 }
 
 Result<Variant> callTarget(void* target, cysokl::Span<const Variant> args) noexcept {

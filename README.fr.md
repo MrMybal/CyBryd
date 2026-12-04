@@ -6,7 +6,7 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) à plusieurs langages de script à la fois, à partir d'une
 seule déclaration C++, et chaque projet choisit les langages qu'il prend en charge.
 
-> **État : phase P6 (nodal).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
+> **État : phase P7 (débogage et trace).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
 > conformance et trois langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
 > mathématiques et les définitions `.d.luau` générées par profil), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, activé
 > par défaut, avec le bytecode et les déclarations `.as` générées par profil) et **WebAssembly** (`CYBRYD_WITH_WASM`,
@@ -23,6 +23,12 @@ seule déclaration C++, et chaque projet choisit les langages qu'il prend en cha
 > transpilés en Luau avec le même comportement, des erreurs qui pointent leur nœud, et se modifient pendant que le
 > jeu tourne ([Graph.h](include/cybryd/graph/Graph.h), [NodalRuntime.h](include/cybryd/graph/NodalRuntime.h) ; la
 > palette de nœuds d'un profil avec `cybrydc codegen graph.palette`).
+> Les scripts Luau, AngelScript et les graphes se **déboguent** depuis VS Code ou tout client DAP
+> (`CYBRYD_WITH_DEBUG` : [DapServer.h](include/cybryd/debug/DapServer.h), `cybrydc debug`,
+> [tools/vscode-cybryd](tools/vscode-cybryd)) : points d'arrêt, pas à pas, pause, piles d'appels, variables et
+> espions, pendant que l'application continue de tourner ; avec `CYBRYD_TRACE`, leurs appels, chargements,
+> statistiques et diagnostics vont dans la capture CyInsightLib de l'application, et les scripts ajoutent leurs
+> propres portées et compteurs via `cy.insight` ([Trace.h](include/cybryd/sdk/Trace.h)).
 > Les autres langages suivent (voir [docs/ExecutionPlan.md](docs/ExecutionPlan.md), section 14, et
 > [docs/Architecture.md](docs/Architecture.md)).
 

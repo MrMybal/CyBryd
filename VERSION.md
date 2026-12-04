@@ -290,3 +290,58 @@ Phase P6 (Nodal), 2026-12-04.
   callables); latent nodes (delay, async); values shown on links while running; transpiling to AngelScript or Wasm;
   breakpoints in transpiled graphs (they run without stopping); memory quotas in the interpreter; Linux and Android
   builds (not run on this machine).
+
+Phase P7 (Debug and Trace), 2026-12-04.
+
+- Added: `cybryd::DebugAdapter` (SDK, `cybryd/sdk/DebugAdapter.h`): the debugging logic runtimes share. Line and
+  node breakpoints (`setSourceBreakpoints`, DAP semantics: replaced per script, a status per breakpoint; one set
+  before its script loads stays and binds at load), stepping over, into and out by call depth, pause requests,
+  exception breaks, both stop models of CySigyr (blocking `onBreakpoint`, or asynchronous `onStopped`: the thread
+  parks in a `ScriptDebugGate` until `debugResume` from any thread, while the rest of the application runs), the
+  frames of a stop and the variable references handed to a debugger. Conditions, hit counts and log points are
+  refused (unverified, with a message).
+- Luau, AngelScript and `nodal` implement the asynchronous model (`AsyncDebugging`, `Pause`, `Variables`,
+  `Evaluate`; `ExceptionBreakpoints` for AngelScript and `nodal`): `debugThreads`, `stackTrace`, `scopes`,
+  `variables` and `evaluate` (names and fields, `player.stats.hp`: no code runs) run on the stopped thread.
+  - Luau: single stepping armed only while breakpoints, a step or a pause are pending, pauses also at
+    interrupts (a loop that never returns); scopes Locals, Upvalues, Globals; tables expandable. Source loaded
+    while an asynchronous debugger is attached is compiled for it (debug level 2, optimization level 0: no local
+    folded into a constant). Exceptions are not stopped on (Luau reports them after unwinding).
+  - AngelScript: through its line callback; scopes Locals (with `this`) and Globals; script objects and arrays
+    expandable, enums by name; script exceptions stop where they are raised, stack intact (`Uncaught` honours
+    try / catch).
+  - `nodal`: node breakpoints by node id; scopes Inputs, Node outputs, Graph variables; a failing node stops in
+    exception mode.
+  - Time spent stopped is not charged to the script's time budget. Abort fails the call with `Cancelled`.
+- Added: `CyBryd::Debug` (`CYBRYD_WITH_DEBUG`, off by default): `cybryd::debug::DapServer`, a Debug Adapter
+  Protocol server over the runtimes of a `BrydHost` (installed as its debug hook for a session; the previous hook
+  gets the diagnostics and comes back after). Requests: initialize, launch, attach, setBreakpoints,
+  setExceptionBreakpoints (`uncaught`, `all`), configurationDone, threads, stackTrace, scopes, variables,
+  evaluate, continue, next, stepIn, stepOut, pause, disconnect, and `cybryd/setNodeBreakpoints` for graphs.
+  Events: initialized, stopped, continued, thread, breakpoint, output (diagnostics), terminated, exited. Ids of
+  the runtimes mapped to DAP integers; a source root maps editor files to virtual paths. Thread 1 stands for every
+  script thread. Disconnecting clears the session's breakpoints and releases stopped threads. Transports
+  (`cybryd/debug/DapTransport.h`): in-process streams, loopback TCP (`DapListener`, 127.0.0.1 only, `connectTcp`)
+  and stdio; Content-Length framing with a 16 MiB bound.
+- `cybrydc debug --profile P [--port N | --stdio] [--source-root DIR]`: a DAP adapter that loads the launched
+  `program` once the client is configured, calls `entry`, reports its result and ends the session.
+- Added: a VS Code extension (`tools/vscode-cybryd`, no build step): launch through `cybrydc debug --stdio`, attach
+  to an application's `DapServer` port, node breakpoints for graphs.
+- Added: tracing (`CYBRYD_TRACE`, off by default; `cmake/CyBrydTrace.cmake`): the shared CyInsightLib runtime from a
+  parent target, an installed package or, with `CYBRYD_TRACE_FETCH`, FetchContent (v0.1.1). `cybryd/sdk/Trace.h`:
+  a scope per call from C++ into a script (one site per script function: category = the runtime's name, file = the
+  script, AngelScript with its declaration line), per load and reload; runtime statistics as metrics at each
+  tick; diagnostics as logs. The `cy.insight` library 1.0 (`trace::installInsightLibrary`): `Insight.beginScope`,
+  `endScope`, `counter`, `value`, `log` in every language; a scope a script leaves open closes with its call.
+  Without `CYBRYD_TRACE` it all compiles to nothing and scripts using `cy.insight` run unchanged.
+- Tests: `cybryd_debug_tests` (asynchronous stops in Luau, AngelScript and `nodal`: stacks, scopes, tables, script
+  objects, arrays, evaluate, steps, pause, abort, exception stops; DAP framing; a DAP session over in-process
+  streams and one over TCP with node breakpoints); `cybryd_trace_tests` (with `CYBRYD_TRACE`: a `.cytrace` captured
+  and read back with `cyi::ReadTrace`). `cybrydc debug` checked end to end over TCP and stdio with a DAP client.
+- Validated (P7): clang++ Release (with and without the debugger, with tracing; three Wasm engines, then each
+  alone, without Wasm, without Luau, without AngelScript and plugins, without the graph module), MSVC `cl` Release
+  static, and shared with and without tracing, clang-cl RelWithDebInfo with ASan and UBSan; warnings as errors.
+- Not done in P7: conditional breakpoints, hit counts and log points; setting variables; evaluating expressions
+  (only names and fields); breakpoints in transpiled graphs (source maps not applied to stops) and in Wasm modules;
+  coroutine tracks in traces (`cyi::Track`); scopes per node or per inner script function (only calls from C++);
+  attaching VS Code tested through a DAP client, not the VS Code UI; Linux and Android builds (not run here).

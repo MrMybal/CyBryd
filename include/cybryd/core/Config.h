@@ -63,6 +63,16 @@
 #else
 #define CYBRYD_GRAPH_API CY_DLL_IMPORT
 #endif
+#if defined(CYBRYD_DEBUG_BUILDING)
+#define CYBRYD_DEBUG_API CY_DLL_EXPORT
+#else
+#define CYBRYD_DEBUG_API CY_DLL_IMPORT
+#endif
+#if defined(CYBRYD_TRACE_BUILDING)
+#define CYBRYD_TRACE_API CY_DLL_EXPORT
+#else
+#define CYBRYD_TRACE_API CY_DLL_IMPORT
+#endif
 #else
 #define CYBRYD_CORE_API
 #define CYBRYD_SDK_API
@@ -73,6 +83,19 @@
 #define CYBRYD_CODEGEN_API
 #define CYBRYD_CYBRYDC_API
 #define CYBRYD_GRAPH_API
+#define CYBRYD_DEBUG_API
+#define CYBRYD_TRACE_API
+#endif
+
+// Classes exported whole silence MSVC's C4251 (standard-library members) and C4275 (a non-exported interface as
+// base, such as cysigyr::IScriptDebugHook) between these two: every CyBryd library and its users already share one
+// C++ runtime, since the exported functions take and return std types.
+#if defined(_MSC_VER)
+#define CYBRYD_DLL_CLASSES_BEGIN __pragma(warning(push)) __pragma(warning(disable : 4251 4275))
+#define CYBRYD_DLL_CLASSES_END __pragma(warning(pop))
+#else
+#define CYBRYD_DLL_CLASSES_BEGIN
+#define CYBRYD_DLL_CLASSES_END
 #endif
 
 namespace cybryd {

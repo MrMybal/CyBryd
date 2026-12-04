@@ -105,6 +105,7 @@ Objectifs :
 | `CYBRYD_WITH_INTEROP` | OFF | Appels directs entre langages |
 | `CYBRYD_WITH_DEBUG` | OFF | Serveur DAP (ON dans les presets éditeur) |
 | `CYBRYD_TRACE` | OFF | Pont CyInsightLib (exige le runtime CyInsightLib partagé) |
+| `CYBRYD_TRACE_FETCH` | OFF | Avec `CYBRYD_TRACE` : récupère CyInsightLib 0.1.1 (FetchContent) faute de paquet ou de cible |
 | `CYBRYD_WITH_CYSKALYR` | ON si trouvé | Types maths en valeurs natives |
 | `CYBRYD_PLUGINS` | ON | Chargement dynamique de runtimes |
 | `CYBRYD_ALLOW_NATIVE_MODS` | OFF | Autorise des mods contenant du code natif (non sandboxés) |
@@ -709,6 +710,21 @@ Avec CyInsightLib 0.1.1 :
 
 CySigyr 0.2.0 trace déjà ses propres appels (`CySigyr/Script/<runtime>/InvokeExport`, `/Tick`) ;
 CyBryd ajoute les portées internes aux scripts et ne double pas celles de CySigyr.
+
+**Réalisé en P7.** La logique commune vit dans le SDK (`cybryd::DebugAdapter`) plutôt que dans un
+`IDebugAdapter` par runtime : points d'arrêt par ligne ou par nœud, pas à pas par profondeur d'appel, pause,
+arrêt sur erreur, et les deux modèles de CySigyr. Luau, AngelScript et `nodal` suivent le modèle asynchrone : le
+thread arrêté est garé dans un `ScriptDebugGate` et inspecté sur lui-même (`runOnStopped`) ; les méthodes de
+débogage ne prennent jamais le verrou du runtime, que tient le thread garé. Luau passe par le pas à pas unitaire
+(armé seulement quand un point d'arrêt, un pas ou une pause est en attente) et l'interruption pour la pause ; le
+source chargé sous débogueur est compilé en O0 / debug 2. AngelScript passe par son callback de ligne et s'arrête
+sur exception à l'endroit levé. Le temps passé arrêté n'est pas décompté du budget du script.
+`CyBryd::Debug` (`CYBRYD_WITH_DEBUG`) fournit `DapServer` (TCP local, stdio, flux en mémoire),
+`cybrydc debug` et une extension VS Code (`tools/vscode-cybryd`). `CYBRYD_TRACE` instrumente les runtimes depuis le
+SDK (`cybryd/sdk/Trace.h`) : une portée par appel C++ → script (site par fonction, catégorie = runtime), par
+chargement, statistiques par tick, diagnostics en logs, et la bibliothèque `cy.insight`.
+Non fait : conditions, compteurs de passage et points de journal ; modification de variables ; évaluation
+d'expressions arbitraires ; points d'arrêt dans les graphes transpilés et les modules Wasm ; pistes de coroutines.
 
 ---
 

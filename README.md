@@ -6,7 +6,7 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) to several script languages at once, from a single C++
 declaration, and lets each project choose which languages it supports.
 
-> **Status: phase P6 (nodal).** The core (host, API libraries and profiles, object handles, binder), the
+> **Status: phase P7 (debug and trace).** The core (host, API libraries and profiles, object handles, binder), the
 > conformance suite and three languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
 > `.d.luau` definitions generated per profile), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, on by default, with
 > bytecode and `.as` declarations generated per profile) and **WebAssembly** (`CYBRYD_WITH_WASM`, off by default:
@@ -22,6 +22,11 @@ declaration, and lets each project choose which languages it supports.
 > with the same behaviour, errors pointing at their node, and can be edited while the game runs
 > ([Graph.h](include/cybryd/graph/Graph.h), [NodalRuntime.h](include/cybryd/graph/NodalRuntime.h); the node palette
 > of a profile with `cybrydc codegen graph.palette`).
+> Luau, AngelScript and graph scripts are **debugged** from VS Code or any DAP client (`CYBRYD_WITH_DEBUG`:
+> [DapServer.h](include/cybryd/debug/DapServer.h), `cybrydc debug`, [tools/vscode-cybryd](tools/vscode-cybryd)):
+> breakpoints, stepping, pause, call stacks, variables and watches, while the application keeps running; with
+> `CYBRYD_TRACE` their calls, loads, statistics and diagnostics go to the application's CyInsightLib capture, and
+> scripts add their own scopes and counters through `cy.insight` ([Trace.h](include/cybryd/sdk/Trace.h)).
 > Other languages follow (see [docs/ExecutionPlan.md](docs/ExecutionPlan.md), section 14, and
 > [docs/Architecture.md](docs/Architecture.md)).
 

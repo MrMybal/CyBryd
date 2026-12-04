@@ -1,9 +1,10 @@
 # CyBryd Architecture
 
-> Status: **phase P6** — the core, the conformance suite, Luau, AngelScript, code generation (`cybrydc`, static
+> Status: **phase P7** — the core, the conformance suite, Luau, AngelScript, code generation (`cybrydc`, static
 > bindings), the Wasm runtime (WAMR, Wasm3, Wasmtime; C/C++ and Rust guest SDKs), dynamic plugins and mods
 > (`ModLoader`, `cybrydc mod check`) and node graphs (`CyBryd::Graph`: the `nodal` runtime, interpreted or
-> transpiled to Luau, live editing, generated palette) are implemented (see
+> transpiled to Luau, live editing, generated palette), debugging (`DebugAdapter` in the SDK, the DAP server of
+> `CyBryd::Debug`, `cybrydc debug`, a VS Code extension) and tracing (`CYBRYD_TRACE`, `cy.insight`) are implemented (see
 > [VERSION.md](../VERSION.md)); the other modules below are still design. The complete specification, decisions
 > and roadmap live in [ExecutionPlan.md](ExecutionPlan.md) (French).
 
@@ -46,8 +47,9 @@ CyBryd::Codegen    .cysigyr.json + libraries -> .d.luau / .as / .cs / .pyi / was
 CyBryd::Graph      shared node-graph model, palette generated from libraries, "nodal" interpreter,
                    graph -> script transpilers with node source maps
 CyBryd::Interop    (optional) direct cross-runtime calls (Variant values and object handles only)
-CyBryd::Debug      (editor) Debug Adapter Protocol server over cysigyr::IScriptDebugHook
-CyBryd::Trace      (optional) CyInsightLib bridge
+CyBryd::Debug      (editor) Debug Adapter Protocol server over cysigyr::IScriptDebugHook (DapServer,
+                   loopback TCP / stdio / in-process transports); runtimes debug through the SDK's DebugAdapter
+CYBRYD_TRACE       (optional) CyInsightLib bridge, built into the SDK (cybryd/sdk/Trace.h, cy.insight)
 
 Runtimes           CyBryd::Luau, CyBryd::AngelScript, CyBryd::Wasm (WAMR | Wasm3 | Wasmtime),
                    CyBryd::CSharp, CyBryd::LuaJIT, CyBryd::Python (editor only)

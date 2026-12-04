@@ -1,0 +1,150 @@
+{
+  "name": "cybryd-debug",
+  "displayName": "CyBryd Debugger",
+  "description": "Debug Luau, AngelScript and nodal graph scripts run by CyBryd (Debug Adapter Protocol).",
+  "version": "0.1.0",
+  "publisher": "cyngine",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Debuggers"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onDebugResolve:cybryd",
+    "onDebugDynamicConfigurations:cybryd",
+    "onCommand:cybryd.setNodeBreakpoints"
+  ],
+  "contributes": {
+    "breakpoints": [
+      {
+        "language": "luau"
+      },
+      {
+        "language": "lua"
+      },
+      {
+        "language": "angelscript"
+      },
+      {
+        "language": "json"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "cybryd",
+        "label": "CyBryd",
+        "languages": [
+          "luau",
+          "lua",
+          "angelscript"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program",
+              "profile"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The script to load (.luau, .as, .cygraph).",
+                "default": "${file}"
+              },
+              "entry": {
+                "type": "string",
+                "description": "The export to call once the script is loaded.",
+                "default": "main"
+              },
+              "profile": {
+                "type": "string",
+                "description": "The CyBryd API profile the script runs under.",
+                "default": "default"
+              },
+              "sourceRoot": {
+                "type": "string",
+                "description": "The folder virtual script paths are relative to.",
+                "default": "${workspaceFolder}"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the first line that runs.",
+                "default": false
+              },
+              "cybrydc": {
+                "type": "string",
+                "description": "The cybrydc executable (a project's own cybrydc for its types and profiles).",
+                "default": "cybrydc"
+              }
+            }
+          },
+          "attach": {
+            "required": [
+              "port"
+            ],
+            "properties": {
+              "port": {
+                "type": "number",
+                "description": "The port of the application's DAP server (127.0.0.1).",
+                "default": 4711
+              },
+              "sourceRoot": {
+                "type": "string",
+                "description": "The folder virtual script paths are relative to.",
+                "default": "${workspaceFolder}"
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "cybryd",
+            "request": "launch",
+            "name": "CyBryd: run the current script",
+            "program": "${file}",
+            "entry": "main",
+            "profile": "default",
+            "sourceRoot": "${workspaceFolder}"
+          },
+          {
+            "type": "cybryd",
+            "request": "attach",
+            "name": "CyBryd: attach to the application",
+            "port": 4711,
+            "sourceRoot": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "CyBryd: Launch",
+            "body": {
+              "type": "cybryd",
+              "request": "launch",
+              "name": "CyBryd launch",
+              "program": "^\"\\${file}\"",
+              "entry": "main",
+              "profile": "default"
+            }
+          },
+          {
+            "label": "CyBryd: Attach",
+            "body": {
+              "type": "cybryd",
+              "request": "attach",
+              "name": "CyBryd attach",
+              "port": 4711
+            }
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "cybryd.setNodeBreakpoints",
+        "title": "CyBryd: Set node breakpoints of this graph"
+      }
+    ]
+  }
+}

@@ -27,6 +27,9 @@
 //                                                        the checks of ModLoader, entry points compiled, without
 //                                                        loading; DIR is a mod or a folder of mods
 //   plugin check LIB                                     reads and checks a plugin library without running it
+//   debug --profile P [--port N | --stdio] [--source-root DIR]
+//                                                        a Debug Adapter Protocol server (CYBRYD_WITH_DEBUG): the
+//                                                        client's launch loads `program`, then calls `entry`
 //
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #pragma once

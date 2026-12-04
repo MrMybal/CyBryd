@@ -7,6 +7,13 @@
 #include "cybryd/core/Mod.h"
 #include "cybryd/core/Plugin.h"
 
+#if defined(CYBRYD_CYBRYDC_HAS_DEBUG) && CYBRYD_CYBRYDC_HAS_DEBUG
+#include "cybryd/debug/DapServer.h"
+
+#include <charconv>
+#include <thread>
+#endif
+
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -29,7 +36,10 @@ constexpr std::string_view kUsageText =
     "  compile --runtime R --profile P --out FILE [--no-debug] [--no-optimize] SOURCE\n"
     "  check   --runtime R --profile P SOURCE\n"
     "  mod check [--default-profile P] [--grant P]... [--fallback] [--plugin LIB]... DIR...\n"
-    "  plugin check LIB\n";
+    "  plugin check LIB\n"
+    "  debug   --profile P [--port N | --stdio] [--source-root DIR]\n"
+    "                                                       Debug Adapter Protocol server (CYBRYD_WITH_DEBUG):\n"
+    "                                                       launch runs `program`, then calls `entry`\n";
 
 struct Args {
     std::vector<std::string_view> positional;
@@ -37,6 +47,9 @@ struct Args {
     std::optional<std::string_view> out;
     std::optional<std::string_view> name;
     std::optional<std::string_view> runtime;
+    std::optional<std::string_view> port;
+    std::optional<std::string_view> sourceRoot;
+    bool stdio = false;
     std::vector<std::string> libraries;
     std::optional<std::string_view> defaultProfile;
     std::vector<std::string> grants;
@@ -70,6 +83,8 @@ std::optional<Args> parse(std::span<const std::string_view> args, std::ostream& 
                                                 : arg == "--default-profile" ? &a.defaultProfile
                                                 : arg == "--grant"           ? &grant
                                                 : arg == "--plugin"          ? &plugin
+                                                : arg == "--port"            ? &a.port
+                                                : arg == "--source-root"     ? &a.sourceRoot
                                                                              : nullptr;
         if (slot != nullptr) {
             if (!value(*slot)) {
@@ -84,6 +99,8 @@ std::optional<Args> parse(std::span<const std::string_view> args, std::ostream& 
             }
         } else if (arg == "--fallback") {
             a.fallback = true;
+        } else if (arg == "--stdio") {
+            a.stdio = true;
         } else if (arg == "--no-debug") {
             a.debug = false;
         } else if (arg == "--no-optimize") {
@@ -310,6 +327,118 @@ int modCheck(BrydHost& host, const Args& a, std::ostream& out, std::ostream& err
 
 } // namespace
 
+#if defined(CYBRYD_CYBRYDC_HAS_DEBUG) && CYBRYD_CYBRYDC_HAS_DEBUG
+std::string show(const Variant& v) {
+    if (v.kind() == cysigyr::VariantKind::Bool) {
+        return v.asBool().value_or(false) ? "true" : "false";
+    }
+    if (auto i = v.asI64()) {
+        return std::to_string(*i);
+    }
+    if (auto d = v.asF64()) {
+        char text[40];
+        const auto r = std::to_chars(text, text + sizeof text, *d);
+        return std::string(text, r.ptr);
+    }
+    if (auto s = v.asStringView()) {
+        return "\"" + std::string(*s) + "\"";
+    }
+    return v.kind() == cysigyr::VariantKind::Void ? "nil" : "<value>";
+}
+
+/// A DAP server for one session: the client's launch request names a script (`program`), loaded once the client
+/// is configured, and an export to call (`entry`); the session ends when the client disconnects.
+int debugServer(BrydHost& host, const Args& a, std::ostream& err) {
+    if (!a.profile || !a.positional.empty() || (a.stdio && a.port)) {
+        err << "cybrydc: debug needs --profile, and --port or --stdio (not both)\n" << kUsageText;
+        return kUsage;
+    }
+    u16 port = 4711;
+    if (a.port) {
+        unsigned value = 0;
+        const auto r = std::from_chars(a.port->data(), a.port->data() + a.port->size(), value);
+        if (r.ec != std::errc() || r.ptr != a.port->data() + a.port->size() || value > 65535) {
+            err << "cybrydc: --port needs a port number\n";
+            return kUsage;
+        }
+        port = static_cast<u16>(value);
+    }
+    std::unique_ptr<debug::IDapStream> stream;
+    if (a.stdio) {
+        stream = debug::stdioStream();
+    } else {
+        auto listener = debug::DapListener::listen(port);
+        if (listener.failed()) {
+            err << "cybrydc: " << describe(listener.status()) << "\n";
+            return kFailed;
+        }
+        err << "cybrydc: debug adapter listening on 127.0.0.1:" << listener.value()->port() << "\n" << std::flush;
+        auto accepted = listener.value()->accept();
+        if (accepted.failed()) {
+            err << "cybrydc: " << describe(accepted.status()) << "\n";
+            return kFailed;
+        }
+        stream = std::move(accepted.value());
+    }
+
+    const std::string profile(*a.profile);
+    std::thread runner;
+    debug::DapServer* server = nullptr;
+    debug::DapServerOptions options{};
+    options.sourceRoot = a.sourceRoot ? std::string(*a.sourceRoot) : std::string();
+    options.onConfigured = [&](const debug::DapSession& session) -> Status {
+        if (session.program.empty() || session.noDebug) {
+            return Status::success(); // attach: the client debugs what the application runs
+        }
+        auto source = readFile(session.program);
+        if (!source) {
+            return Status(ErrorCode::NotFound, "Cannot read the program the client launched");
+        }
+        if (runner.joinable()) {
+            return Status(ErrorCode::InvalidState, "a program is already running");
+        }
+        runner = std::thread([&host, &profile, server, session, text = std::move(*source)] {
+            const std::string path = server->toVirtual(session.program);
+            cysigyr::ScriptLoadRequest request{};
+            request.virtualPath = path;
+            request.payload = cysokl::ByteSpan(reinterpret_cast<const std::byte*>(text.data()), text.size());
+            request.kind = cysigyr::ScriptSourceKind::TextSource;
+            int code = 0;
+            auto handle = host.loadScript(profile, request, {});
+            if (handle.failed()) {
+                server->output("cybrydc: " + path + ": " + describe(handle.status()) + "\n", "stderr");
+                code = 1;
+            } else {
+                server->refreshBreakpoints(); // those set before the script loaded bind now
+                if (!session.entry.empty()) {
+                    auto result = host.scriptHost().invokeExport(handle.value(), session.entry, {});
+                    if (result.failed()) {
+                        server->output("cybrydc: " + session.entry + ": " + describe(result.status()) + "\n", "stderr");
+                        code = 1;
+                    } else {
+                        server->output(session.entry + " returned " + show(result.value()) + "\n", "console");
+                    }
+                }
+                (void)host.scriptHost().unloadScript(handle.value());
+            }
+            server->terminated(code);
+        });
+        return Status::success();
+    };
+    debug::DapServer dap(host, std::move(options));
+    server = &dap;
+    const Status served = dap.serve(*stream);
+    if (runner.joinable()) {
+        runner.join(); // the session ended: its stopped threads were released
+    }
+    if (served.failed()) {
+        err << "cybrydc: " << describe(served) << "\n";
+        return kFailed;
+    }
+    return kOk;
+}
+#endif
+
 int run(std::span<const std::string_view> args, const Configure& configure, std::ostream& out, std::ostream& err) {
     if (args.empty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
         (args.empty() ? err : out) << kUsageText;
@@ -317,7 +446,7 @@ int run(std::span<const std::string_view> args, const Configure& configure, std:
     }
     const std::string_view command = args[0];
     if (command != "info" && command != "codegen" && command != "compile" && command != "check" && command != "mod" &&
-        command != "plugin") {
+        command != "plugin" && command != "debug") {
         err << "cybrydc: unknown command " << command << "\n" << kUsageText;
         return kUsage;
     }
@@ -356,6 +485,13 @@ int run(std::span<const std::string_view> args, const Configure& configure, std:
             code = codegen(host, native, *parsed, out, err);
         } else if (command == "mod") {
             code = modCheck(host, *parsed, out, err);
+        } else if (command == "debug") {
+#if defined(CYBRYD_CYBRYDC_HAS_DEBUG) && CYBRYD_CYBRYDC_HAS_DEBUG
+            code = debugServer(host, *parsed, err);
+#else
+            err << "cybrydc: this build has no debugger (CYBRYD_WITH_DEBUG=OFF)\n";
+            code = kFailed;
+#endif
         } else {
             code = compile(host, *parsed, command == "check", out, err);
         }

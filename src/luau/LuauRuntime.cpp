@@ -16,6 +16,8 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/DebugAdapter.h"
+#include "cybryd/sdk/Trace.h"
 
 #include "lua.h"
 #include "lualib.h"
@@ -27,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -110,6 +113,14 @@ struct ContextVm {
     ErrorCode limitCode = ErrorCode::Timeout; ///< Timeout (instructions, time) or Overflow (call depth).
     Status lastStatus{};
     LuauScript* current = nullptr;
+
+    // Debugging: the last line seen (a line is checked once, not per instruction), and the stopped thread.
+    lua_State* lastThread = nullptr;
+    int lastLine = 0;
+    u32 lastDepth = 0;
+    lua_State* stopped = nullptr;
+    std::vector<int> stopLevels; ///< Luau level of each frame of the stop (C frames are left out)
+    std::vector<int> stopRefs;   ///< registry references made for the debugger, dropped on resume
 };
 
 struct ObjectBox {
@@ -165,6 +176,7 @@ void* vmAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
 }
 
 void vmInterrupt(lua_State* L, int gc);
+void vmDebugStep(lua_State* L, lua_Debug* ar);
 
 // --- Script functions handed to C++ -------------------------------------------------------------------------------
 
@@ -191,7 +203,7 @@ constexpr cysigyr::ScriptCallableOps kLuaFunctionOps{&callLuaFunction, &destroyL
 
 class LuauRuntime final : public IBrydRuntime {
 public:
-    explicit LuauRuntime(const LuauRuntimeOptions& options) : options_(options) {}
+    explicit LuauRuntime(const LuauRuntimeOptions& options) : options_(options), debug_(options.runtimeName), trace_(options.runtimeName) {}
     ~LuauRuntime() override { shutdown(); }
 
     void attach(BrydHost& host) noexcept override { host_ = &host; }
@@ -202,7 +214,8 @@ public:
     [[nodiscard]] std::string_view fileExtension() const noexcept override { return kExtension; }
     [[nodiscard]] cysigyr::ScriptRuntimeCapabilities capabilities() const noexcept override {
         using C = cysigyr::ScriptRuntimeCapabilities;
-        return C::HotReload | C::Bytecode | C::MemoryQuotas | C::InstructionQuotas | C::ExecutionContexts;
+        return C::HotReload | C::Bytecode | C::MemoryQuotas | C::InstructionQuotas | C::ExecutionContexts |
+               C::Breakpoints | C::AsyncDebugging | C::Pause | C::Variables | C::Evaluate;
     }
 
     [[nodiscard]] Status initialize(cysigyr::TypeRegistry& registry) override {
@@ -214,6 +227,7 @@ public:
     }
 
     void shutdown() noexcept override {
+        debug_.close(); // a thread stopped at a breakpoint holds the lock: release it first
         std::scoped_lock lock(mutex_);
         for (auto& [id, script] : scripts_) {
             teardown(*script);
@@ -228,6 +242,7 @@ public:
 
     [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
         std::scoped_lock lock(mutex_);
+        const trace::CallScope traced(trace_.site("load", request.virtualPath));
         CY_TRY_ASSIGN(const std::string bytecode, bytecodeFor(request));
         CY_TRY_ASSIGN(ContextVm* vm, contextVm(request.context));
         auto script = std::make_unique<LuauScript>();
@@ -240,6 +255,7 @@ public:
             return st;
         }
         const ScriptModuleHandle handle = script->handle;
+        indexPath(script->path, +1);
         scripts_.emplace(handle.value(), std::move(script));
         return handle;
     }
@@ -253,9 +269,12 @@ public:
         if (request.context != script->vm->context) {
             return Status(ErrorCode::InvalidArgument, "A reload keeps the script's context: unload and load instead");
         }
+        const trace::CallScope traced(trace_.site("reload", request.virtualPath));
         CY_TRY_ASSIGN(const std::string bytecode, bytecodeFor(request)); // a broken new version keeps the old one
         teardown(*script);
+        indexPath(script->path, -1);
         script->path = std::string(request.virtualPath);
+        indexPath(script->path, +1);
         const Status st = start(*script->vm, *script, bytecode);
         collect(*script->vm);
         return st;
@@ -270,6 +289,7 @@ public:
         ContextVm& vm = *it->second->vm;
         const ScriptContextId context = vm.context;
         teardown(*it->second);
+        indexPath(it->second->path, -1);
         scripts_.erase(it);
         collect(vm); // releases the objects the script held, now rather than at some later GC step
         closeIfReleased(context);
@@ -278,10 +298,15 @@ public:
 
     void tick(f32 deltaSeconds) override {
         (void)deltaSeconds;
-        std::scoped_lock lock(mutex_);
-        (void)tracker_.prune();
-        for (auto& [id, vm] : vms_) {
-            dropPendingRefs(*vm);
+        {
+            std::scoped_lock lock(mutex_);
+            (void)tracker_.prune();
+            for (auto& [id, vm] : vms_) {
+                dropPendingRefs(*vm);
+            }
+        }
+        if constexpr (trace::kEnabled) {
+            trace::publishStats(options_.runtimeName, stats());
         }
     }
 
@@ -315,7 +340,45 @@ public:
         closeIfReleased(context);
     }
 
-    void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override { hook_.store(hook, std::memory_order_release); }
+    void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override {
+        hook_.store(hook, std::memory_order_release);
+        debug_.setHook(hook);
+    }
+
+    void addBreakpoint(const cysigyr::ScriptBreakpoint& bp) override {
+        if (bp.line != 0) {
+            debug_.addBreakpoint(bp);
+        }
+    }
+    void clearBreakpoints() noexcept override { debug_.clearBreakpoints(); }
+
+    // --- Asynchronous debugging (never under mutex_: a stopped script thread holds it) --------------------------
+
+    [[nodiscard]] Status debugResume(cysigyr::ScriptThreadId thread, cysigyr::ScriptDebugAction action) override {
+        return debug_.resume(thread, action);
+    }
+    [[nodiscard]] Status debugPause(cysigyr::ScriptThreadId thread) override { return debug_.pause(thread); }
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptDebugThread>> debugThreads() override { return debug_.threads(); }
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptStackFrame>> stackTrace(cysigyr::ScriptThreadId thread, u32 startFrame,
+                                                                            u32 maxFrames) override {
+        return debug_.stackTrace(thread, startFrame, maxFrames);
+    }
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptDebugScope>> scopes(u64 frameId) override;
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptDebugVariable>> variables(u64 variablesReference, u32 start,
+                                                                              u32 count) override;
+    [[nodiscard]] Result<cysigyr::ScriptDebugVariable> evaluate(u64 frameId, std::string_view expression) override;
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptBreakpointStatus>> setSourceBreakpoints(
+        std::string_view virtualPath, cysokl::Span<const cysigyr::ScriptBreakpoint> breakpoints) override {
+        std::scoped_lock index(indexMutex_);
+        const bool loaded = paths_.contains(std::string(virtualPath));
+        // Luau binds a breakpoint to the line as given: it stops when that line runs.
+        return debug_.setSourceBreakpoints(virtualPath, breakpoints, [loaded](u32 line) { return loaded ? line : 0u; },
+                                           nullptr);
+    }
+
+    /// A line starts (single step) or a safepoint is reached (interrupt): breakpoints, steps and pauses.
+    void debugAt(lua_State* L, int line);
+    [[nodiscard]] DebugAdapter& debug() noexcept { return debug_; }
 
     void onModuleUnregistered(ModuleId moduleId) noexcept override {
         (void)moduleId; // types are resolved by name on use, through the binder refreshed at each call
@@ -352,7 +415,8 @@ private:
     /// One call from C++ into a VM. The outermost one resets the execution budget and refreshes the API surface.
     class Entry {
     public:
-        Entry(LuauRuntime& runtime, ContextVm& vm, LuauScript* script) : vm_(vm), previous_(vm.current) {
+        Entry(LuauRuntime& runtime, ContextVm& vm, LuauScript* script)
+            : runtime_(runtime), vm_(vm), previous_(vm.current) {
             if (vm.depth++ == 0) {
                 runtime.dropPendingRefs(vm);
                 (void)vm.binder->refresh();
@@ -365,13 +429,20 @@ private:
             vm.current = script;
         }
         ~Entry() {
-            --vm_.depth;
+            if (--vm_.depth == 0) {
+                runtime_.debug_.finished(DebugAdapter::currentThread());
+                vm_.lastThread = nullptr;
+            }
             vm_.current = previous_;
         }
         Entry(const Entry&) = delete;
         Entry& operator=(const Entry&) = delete;
 
+        /// Single steps `thread` while a debugger has breakpoints, a step or a pause pending.
+        void arm(lua_State* thread) const noexcept { lua_singlestep(thread, runtime_.debug_.armed() ? 1 : 0); }
+
     private:
+        LuauRuntime& runtime_;
         ContextVm& vm_;
         LuauScript* previous_;
     };
@@ -398,9 +469,13 @@ private:
     }
 
     void report(cysigyr::ScriptDiagnostic diagnostic) const noexcept {
-        if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
+        cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire);
+        if (hook != nullptr || trace::kEnabled) {
             diagnostic.runtimeName = options_.runtimeName;
-            hook->onDiagnostic(diagnostic);
+            trace::logDiagnostic(diagnostic);
+            if (hook != nullptr) {
+                hook->onDiagnostic(diagnostic);
+            }
         }
     }
 
@@ -411,8 +486,13 @@ private:
         const std::string_view payload(reinterpret_cast<const char*>(request.payload.data()), request.payload.size());
         switch (request.kind) {
         case cysigyr::ScriptSourceKind::TextSource: {
+            // Source loaded while a debugger is attached is compiled for it: every local named and kept (no
+            // constant folding, which leaves a `local x = 5` without a register), lines as written.
+            const bool debugged = debug_.hook() != nullptr && debug_.hook()->supportsAsyncStops();
+            const int debugLevel = debugged ? std::max(options_.debugLevel, 2) : options_.debugLevel;
+            const int optimizationLevel = debugged ? 0 : options_.optimizationLevel;
             detail::CompiledChunk chunk =
-                detail::compileSource(payload, request.virtualPath, options_.optimizationLevel, options_.debugLevel);
+                detail::compileSource(payload, request.virtualPath, optimizationLevel, debugLevel);
             if (chunk.error) {
                 report(*chunk.error);
                 return Status(ErrorCode::InvalidData, "Luau compile error (see the diagnostics)");
@@ -557,6 +637,30 @@ private:
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, VM still open
     std::unordered_map<u64, std::unique_ptr<LuauScript>> scripts_;
     u64 nextHandle_ = 0;
+
+    DebugAdapter debug_;
+    trace::SiteCache trace_;
+    std::mutex indexMutex_;
+    std::unordered_map<std::string, int> paths_; ///< loaded scripts per path, read without mutex_ by the debugger
+    std::mutex stopMutex_;
+    std::unordered_map<cysigyr::ScriptThreadId, ContextVm*> stoppedVms_;
+
+    void indexPath(const std::string& path, int delta) {
+        std::scoped_lock index(indexMutex_);
+        if ((paths_[path] += delta) <= 0) {
+            paths_.erase(path);
+        }
+    }
+
+    ContextVm* stoppedVm(cysigyr::ScriptThreadId thread) {
+        std::scoped_lock stop(stopMutex_);
+        const auto it = stoppedVms_.find(thread);
+        return it != stoppedVms_.end() ? it->second : nullptr;
+    }
+
+    void inspect(ContextVm& vm, cysigyr::ScriptThreadId thread, u64 kind, u64 arg,
+                 std::vector<cysigyr::ScriptDebugVariable>& out);
+    void describeTop(ContextVm& vm, cysigyr::ScriptThreadId thread, cysigyr::ScriptDebugVariable& v);
 };
 
 // --- Interrupt ----------------------------------------------------------------------------------------------------
@@ -568,6 +672,13 @@ void vmInterrupt(lua_State* L, int gc) {
     ContextVm& vm = vmOf(L);
     if (vm.depth == 0) {
         return;
+    }
+    if (vm.runtime->debug().armed()) {
+        // Pause requests stop here even when the thread is not single stepped (a loop that never returns).
+        lua_Debug ar{};
+        if (lua_getinfo(L, 0, "l", &ar) != 0) {
+            vm.runtime->debugAt(L, ar.currentline);
+        }
     }
     ++vm.steps;
     bool exceeded = vm.limits.maxInstructions != 0 && vm.steps > vm.limits.maxInstructions;
@@ -1434,6 +1545,7 @@ Result<ContextVm*> LuauRuntime::contextVm(ScriptContextId context) {
     }
     lua_callbacks(L)->userdata = vm.get();
     lua_callbacks(L)->interrupt = &vmInterrupt;
+    lua_callbacks(L)->debugstep = &vmDebugStep;
     VmSetup setup{vm.get()};
     if (lua_cpcall(L, &setupTrampoline, &setup) != 0) {
         lua_close(L);
@@ -1453,6 +1565,7 @@ Status LuauRuntime::start(ContextVm& vm, LuauScript& script, const std::string& 
     }
     script.thread = make.thread;
     script.threadRef = make.ref;
+    entry.arm(script.thread);
     ChunkRun run{&script, &bytecode, "@" + script.path};
     if (const int st = lua_cpcall(script.thread, &chunkTrampoline, &run); st != 0) {
         return failure(vm, script.thread, st, script.path);
@@ -1471,12 +1584,14 @@ Result<Variant> LuauRuntime::invokeExport(ScriptModuleHandle handle, std::string
         return Status(ErrorCode::InvalidState, "The Luau script did not load");
     }
     ContextVm& vm = *script->vm;
+    const trace::CallScope traced(trace_.site(exportName, script->path));
     Entry entry(*this, vm, script);
     invocations_.fetch_add(1, std::memory_order_relaxed);
     ExportCall call{};
     call.script = script;
     call.name = exportName;
     call.args = args;
+    entry.arm(script->thread);
     if (const int st = lua_cpcall(script->thread, &exportTrampoline, &call); st != 0) {
         return failure(vm, script->thread, st, script->path);
     }
@@ -1493,15 +1608,346 @@ Result<Variant> LuauRuntime::callFunction(const LuaFunctionTarget& target, cysok
         return Status(ErrorCode::InvalidState, "The Luau script of this function is gone");
     }
     ContextVm& vm = *target.vm;
+    const trace::CallScope traced(trace_.site("function", script.path));
     Entry entry(*this, vm, &script);
     invocations_.fetch_add(1, std::memory_order_relaxed);
     FunctionCall call{};
     call.ref = target.ref;
     call.args = args;
+    entry.arm(script.thread);
     if (const int st = lua_cpcall(script.thread, &functionTrampoline, &call); st != 0) {
         return failure(vm, script.thread, st, script.path);
     }
     return std::move(call.out);
+}
+
+// --- Debugging ----------------------------------------------------------------------------------------------------
+
+void vmDebugStep(lua_State* L, lua_Debug* ar) {
+    ContextVm& vm = vmOf(L);
+    if (vm.depth != 0 && vm.runtime->debug().armed()) {
+        vm.runtime->debugAt(L, ar->currentline);
+    }
+}
+
+std::string_view pathOf(const lua_Debug& ar) {
+    std::string_view source = ar.source != nullptr ? std::string_view(ar.source) : std::string_view();
+    if (source.starts_with('@') || source.starts_with('=')) {
+        source.remove_prefix(1);
+    }
+    return source;
+}
+
+std::string formatNumber(double d) {
+    char text[40];
+    std::snprintf(text, sizeof text, "%.14g", d);
+    return text;
+}
+
+void LuauRuntime::debugAt(lua_State* L, int line) {
+    ContextVm& vm = vmOf(L);
+    if (line <= 0 || vm.stopped != nullptr) {
+        return;
+    }
+    const u32 depth = static_cast<u32>(lua_stackdepth(L));
+    if (L == vm.lastThread && line == vm.lastLine && depth == vm.lastDepth) {
+        return; // the same line: one check per line, not per instruction
+    }
+    vm.lastThread = L;
+    vm.lastLine = line;
+    vm.lastDepth = depth;
+    lua_Debug info{};
+    if (lua_getinfo(L, 0, "s", &info) == 0) {
+        return;
+    }
+    const cysigyr::ScriptThreadId thread = DebugAdapter::currentThread();
+    const DebugLocation where{pathOf(info), static_cast<u32>(line), {}, depth};
+    const std::optional<DebugStop> why = debug_.check(thread, where);
+    if (!why) {
+        return;
+    }
+    vm.stopped = L;
+    vm.stopLevels.clear();
+    {
+        std::scoped_lock stop(stopMutex_);
+        stoppedVms_[thread] = &vm;
+    }
+    const auto parkedAt = Clock::now();
+    const cysigyr::ScriptDebugAction action = debug_.stop(thread, where, *why, [&] {
+        std::vector<cysigyr::ScriptStackFrame> frames;
+        for (int level = 0;; ++level) {
+            lua_Debug ar{};
+            if (lua_getinfo(L, level, "sln", &ar) == 0) {
+                break;
+            }
+            if (ar.what != nullptr && std::strcmp(ar.what, "C") == 0) {
+                continue; // the host's trampolines and C functions
+            }
+            cysigyr::ScriptStackFrame f{};
+            f.functionName = ar.name != nullptr ? ar.name
+                             : (ar.what != nullptr && std::strcmp(ar.what, "main") == 0) ? "main chunk"
+                                                                                          : "anonymous function";
+            f.virtualPath = std::string(pathOf(ar));
+            f.line = ar.currentline > 0 ? static_cast<u32>(ar.currentline) : 0u;
+            frames.push_back(std::move(f));
+            vm.stopLevels.push_back(level);
+        }
+        return frames;
+    });
+    vm.deadline += Clock::now() - parkedAt; // time stopped in the debugger is not the script's
+    {
+        std::scoped_lock stop(stopMutex_);
+        stoppedVms_.erase(thread);
+    }
+    for (const int ref : vm.stopRefs) {
+        lua_unref(L, ref);
+    }
+    vm.stopRefs.clear();
+    vm.stopped = nullptr;
+    if (action == cysigyr::ScriptDebugAction::Abort) {
+        vm.lastStatus = Status(ErrorCode::Cancelled, "Luau script aborted by the debugger");
+        luaL_errorL(L, "script aborted by the debugger");
+    }
+}
+
+/// The value on top of `vm.stopped`'s stack as a debugger shows it (popped); a table gets a reference to expand it.
+void LuauRuntime::describeTop(ContextVm& vm, cysigyr::ScriptThreadId thread, cysigyr::ScriptDebugVariable& v) {
+    lua_State* L = vm.stopped;
+    const int type = lua_type(L, -1);
+    v.typeName = lua_typename(L, type);
+    switch (type) {
+    case LUA_TNIL:
+        v.value = "nil";
+        break;
+    case LUA_TBOOLEAN:
+        v.value = lua_toboolean(L, -1) != 0 ? "true" : "false";
+        break;
+    case LUA_TNUMBER:
+        v.value = formatNumber(lua_tonumber(L, -1));
+        break;
+    case LUA_TSTRING: {
+        size_t len = 0;
+        const char* text = lua_tolstring(L, -1, &len);
+        v.value = "\"" + std::string(text, std::min<size_t>(len, 256)) + (len > 256 ? "...\"" : "\"");
+        break;
+    }
+    case LUA_TVECTOR: {
+        const float* x = lua_tovector(L, -1);
+        v.value = "vector(" + formatNumber(x[0]) + ", " + formatNumber(x[1]) + ", " + formatNumber(x[2]) + ")";
+        break;
+    }
+    case LUA_TTABLE: {
+        v.value = "table";
+        const int ref = lua_ref(L, -1);
+        vm.stopRefs.push_back(ref);
+        v.variablesReference = debug_.addReference(DebugReference{thread, 4, static_cast<u64>(ref), {}});
+        break;
+    }
+    case LUA_TUSERDATA:
+        if (const auto* box = static_cast<const ObjectBox*>(lua_touserdatatagged(L, -1, kTagObject))) {
+            const auto t = vm.binder->typeOf(ObjectHandle::fromBits(box->bits));
+            v.typeName = t.ok() ? std::string(t.value()->scriptName) : std::string("object");
+            v.value = v.typeName + " #" + std::to_string(box->bits);
+        } else {
+            v.value = "userdata";
+        }
+        break;
+    default:
+        v.value = v.typeName;
+        break;
+    }
+    lua_pop(L, 1);
+}
+
+/// 1 = locals of a frame, 2 = its upvalues, 3 = the script's globals, 4 = a table. On the stopped thread.
+void LuauRuntime::inspect(ContextVm& vm, cysigyr::ScriptThreadId thread, u64 kind, u64 arg,
+                          std::vector<cysigyr::ScriptDebugVariable>& out) {
+    lua_State* L = vm.stopped;
+    const auto add = [&](std::string name) {
+        cysigyr::ScriptDebugVariable v{};
+        v.name = std::move(name);
+        describeTop(vm, thread, v);
+        out.push_back(std::move(v));
+    };
+    const auto table = [&] { // the table on top: its entries, then popped
+        lua_pushnil(L);
+        while (lua_next(L, -2) != 0) {
+            std::string key;
+            if (lua_type(L, -2) == LUA_TSTRING) {
+                key = lua_tostring(L, -2);
+            } else if (lua_type(L, -2) == LUA_TNUMBER) {
+                key = "[" + formatNumber(lua_tonumber(L, -2)) + "]";
+            } else {
+                key = std::string("[") + lua_typename(L, lua_type(L, -2)) + "]";
+            }
+            add(std::move(key)); // pops the value, keeps the key for lua_next
+        }
+        lua_pop(L, 1);
+    };
+    if (kind == 1 || kind == 2) {
+        if (arg >= vm.stopLevels.size()) {
+            return;
+        }
+        const int level = vm.stopLevels[arg];
+        if (kind == 1) {
+            for (int n = 1;; ++n) {
+                const char* name = lua_getlocal(L, level, n);
+                if (name == nullptr) {
+                    break;
+                }
+                if (name[0] == '(') {
+                    lua_pop(L, 1); // a temporary
+                    continue;
+                }
+                add(name);
+            }
+        } else {
+            lua_Debug ar{};
+            if (lua_getinfo(L, level, "f", &ar) == 0) {
+                return;
+            }
+            for (int n = 1;; ++n) {
+                const char* name = lua_getupvalue(L, -1, n);
+                if (name == nullptr) {
+                    break;
+                }
+                add(name[0] != '\0' ? name : "?");
+            }
+            lua_pop(L, 1);
+        }
+    } else if (kind == 3) {
+        lua_pushvalue(L, LUA_GLOBALSINDEX);
+        table();
+    } else if (kind == 4) {
+        lua_getref(L, static_cast<int>(arg));
+        if (lua_istable(L, -1)) {
+            table();
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+}
+
+Result<std::vector<cysigyr::ScriptDebugScope>> LuauRuntime::scopes(u64 frameId) {
+    CY_TRY_ASSIGN(const auto frame, debug_.frame(frameId));
+    std::vector<cysigyr::ScriptDebugScope> out;
+    static constexpr std::pair<u64, std::string_view> kinds[] = {{1, "Locals"}, {2, "Upvalues"}, {3, "Globals"}};
+    for (const auto& [kind, name] : kinds) {
+        cysigyr::ScriptDebugScope scope{};
+        scope.name = std::string(name);
+        scope.variablesReference = debug_.addReference(DebugReference{frame.first, kind, frame.second, {}});
+        out.push_back(std::move(scope));
+    }
+    return out;
+}
+
+Result<std::vector<cysigyr::ScriptDebugVariable>> LuauRuntime::variables(u64 variablesReference, u32 start, u32 count) {
+    const std::optional<DebugReference> ref = debug_.reference(variablesReference);
+    if (!ref) {
+        return Status(ErrorCode::NotFound, "Unknown variables reference (the thread resumed)");
+    }
+    std::vector<cysigyr::ScriptDebugVariable> all;
+    CY_TRY(debug_.runOnStopped(ref->thread, [&] {
+        if (ContextVm* vm = stoppedVm(ref->thread); vm != nullptr && vm->stopped != nullptr) {
+            inspect(*vm, ref->thread, ref->a, ref->b, all);
+        }
+    }));
+    std::vector<cysigyr::ScriptDebugVariable> out;
+    for (usize i = start; i < all.size() && (count == 0 || out.size() < count); ++i) {
+        out.push_back(std::move(all[i]));
+    }
+    return out;
+}
+
+Result<cysigyr::ScriptDebugVariable> LuauRuntime::evaluate(u64 frameId, std::string_view expression) {
+    CY_TRY_ASSIGN(const auto frame, debug_.frame(frameId));
+    // A name, then fields of tables: "player.stats.hp". No code runs: an expression cannot change the script.
+    std::vector<std::string> path;
+    for (usize start = 0;;) {
+        const usize dot = expression.find('.', start);
+        path.emplace_back(expression.substr(start, dot == std::string_view::npos ? std::string_view::npos : dot - start));
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        start = dot + 1;
+    }
+    for (const std::string& part : path) {
+        if (part.empty()) {
+            return Status(ErrorCode::InvalidArgument, "Luau evaluates names and fields only ('a.b.c')");
+        }
+    }
+    std::optional<cysigyr::ScriptDebugVariable> found;
+    CY_TRY(debug_.runOnStopped(frame.first, [&] {
+        ContextVm* vm = stoppedVm(frame.first);
+        if (vm == nullptr || vm->stopped == nullptr || frame.second >= vm->stopLevels.size()) {
+            return;
+        }
+        lua_State* L = vm->stopped;
+        const int level = vm->stopLevels[frame.second];
+        const int top = lua_gettop(L);
+        bool have = false;
+        for (int n = 1;; ++n) { // the innermost local of that name
+            const char* name = lua_getlocal(L, level, n);
+            if (name == nullptr) {
+                break;
+            }
+            if (path[0] == name) {
+                if (have) {
+                    lua_remove(L, -2);
+                }
+                have = true;
+            } else {
+                lua_pop(L, 1);
+            }
+        }
+        if (!have) {
+            lua_Debug ar{};
+            if (lua_getinfo(L, level, "f", &ar) != 0) {
+                for (int n = 1;; ++n) {
+                    const char* name = lua_getupvalue(L, -1, n);
+                    if (name == nullptr) {
+                        break;
+                    }
+                    if (path[0] == name) {
+                        lua_remove(L, -2);
+                        have = true;
+                        break;
+                    }
+                    lua_pop(L, 1);
+                }
+                if (!have) {
+                    lua_pop(L, 1);
+                }
+            }
+        }
+        if (!have) {
+            lua_pushvalue(L, LUA_GLOBALSINDEX);
+            lua_pushlstring(L, path[0].data(), path[0].size());
+            lua_rawget(L, -2);
+            lua_remove(L, -2);
+            have = !lua_isnil(L, -1);
+        }
+        for (usize i = 1; have && i < path.size(); ++i) {
+            if (!lua_istable(L, -1)) {
+                have = false;
+                break;
+            }
+            lua_pushlstring(L, path[i].data(), path[i].size());
+            lua_rawget(L, -2);
+            lua_remove(L, -2);
+        }
+        if (have) {
+            cysigyr::ScriptDebugVariable v{};
+            v.name = std::string(expression);
+            describeTop(*vm, frame.first, v);
+            found = std::move(v);
+        }
+        lua_settop(L, top);
+    }));
+    if (!found) {
+        return Status(ErrorCode::NotFound, "No local, upvalue or global of that name in this frame");
+    }
+    return *found;
 }
 
 Result<Variant> callLuaFunction(void* target, cysokl::Span<const Variant> args) noexcept {

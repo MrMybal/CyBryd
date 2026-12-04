@@ -15,6 +15,8 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/DebugAdapter.h"
+#include "cybryd/sdk/Trace.h"
 
 #include <angelscript.h>
 #include <scriptarray/scriptarray.h>
@@ -24,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -150,6 +153,13 @@ struct ContextEngine {
     ErrorCode limitCode = ErrorCode::Timeout;
     Status lastStatus{};
     AsScript* current = nullptr;
+
+    // Debugging: where the line callback last checked, and the context stopped by the debugger.
+    asIScriptContext* lastCtx = nullptr;
+    int lastLine = 0;
+    u32 lastDepth = 0;
+    asIScriptContext* stopped = nullptr;
+    std::vector<asUINT> stopLevels; ///< the context's stack level of each frame handed to the debugger
 };
 
 ContextEngine& ceOf(asIScriptEngine* engine) { return *static_cast<ContextEngine*>(engine->GetUserData()); }
@@ -230,7 +240,8 @@ public:
     [[nodiscard]] std::string_view fileExtension() const noexcept override { return kExtension; }
     [[nodiscard]] cysigyr::ScriptRuntimeCapabilities capabilities() const noexcept override {
         using C = cysigyr::ScriptRuntimeCapabilities;
-        return C::HotReload | C::Bytecode | C::InstructionQuotas | C::ExecutionContexts;
+        return C::HotReload | C::Bytecode | C::InstructionQuotas | C::ExecutionContexts | C::Breakpoints |
+               C::AsyncDebugging | C::Pause | C::ExceptionBreakpoints | C::Variables | C::Evaluate | C::Columns;
     }
 
     [[nodiscard]] Status initialize(cysigyr::TypeRegistry& registry) override {
@@ -242,6 +253,7 @@ public:
     }
 
     void shutdown() noexcept override {
+        debug_.close(); // parked threads abort and release mutex_
         std::scoped_lock lock(mutex_);
         for (auto& [id, script] : scripts_) {
             teardown(*script);
@@ -260,6 +272,7 @@ public:
             return Status(ErrorCode::InvalidState, "The AngelScript runtime is not attached to a BrydHost");
         }
         CY_TRY_ASSIGN(ContextEngine* ce, contextEngine(request.context));
+        const trace::CallScope traced(trace_.site("load", request.virtualPath));
         auto script = std::make_unique<AsScript>();
         script->handle = ScriptModuleHandle(++nextHandle_);
         script->path = std::string(request.virtualPath);
@@ -267,6 +280,7 @@ public:
         CY_TRY_ASSIGN(asIScriptModule* module, build(*ce, *script, request));
         script->module = module;
         const ScriptModuleHandle handle = script->handle;
+        indexPath(script->path, +1);
         scripts_.emplace(handle.value(), std::move(script));
         return handle;
     }
@@ -281,6 +295,7 @@ public:
             return Status(ErrorCode::InvalidArgument, "A reload keeps the script's context: unload and load instead");
         }
         const std::string oldPath = script->path;
+        const trace::CallScope traced(trace_.site("reload", request.virtualPath));
         script->path = std::string(request.virtualPath);
         auto module = build(*script->ce, *script, request); // a broken new version keeps the old one
         if (module.failed()) {
@@ -289,6 +304,10 @@ public:
         }
         teardown(*script);
         script->module = module.value();
+        if (script->path != oldPath) {
+            indexPath(oldPath, -1);
+            indexPath(script->path, +1);
+        }
         collect(*script->ce);
         return Status::success();
     }
@@ -301,6 +320,7 @@ public:
         }
         ContextEngine& ce = *it->second->ce;
         const ScriptContextId context = ce.context;
+        indexPath(it->second->path, -1);
         teardown(*it->second);
         scripts_.erase(it);
         collect(ce);
@@ -314,6 +334,9 @@ public:
         (void)tracker_.prune();
         for (auto& [id, ce] : engines_) {
             dropPendingReleases(*ce);
+        }
+        if constexpr (trace::kEnabled) {
+            trace::publishStats(kRuntimeName, stats()); // mutex_ is recursive
         }
     }
 
@@ -347,7 +370,48 @@ public:
         closeIfReleased(context);
     }
 
-    void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override { hook_.store(hook, std::memory_order_release); }
+    void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override {
+        hook_.store(hook, std::memory_order_release);
+        debug_.setHook(hook);
+    }
+
+    // --- Debugging (never under mutex_: a stopped thread holds it) -----------------------------------------------
+
+    void addBreakpoint(const cysigyr::ScriptBreakpoint& bp) override { debug_.addBreakpoint(bp); }
+    void clearBreakpoints() noexcept override { debug_.clearBreakpoints(); }
+    [[nodiscard]] Status debugResume(cysigyr::ScriptThreadId thread, cysigyr::ScriptDebugAction action) override {
+        return debug_.resume(thread, action);
+    }
+    [[nodiscard]] Status debugPause(cysigyr::ScriptThreadId thread) override { return debug_.pause(thread); }
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptDebugThread>> debugThreads() override { return debug_.threads(); }
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptStackFrame>> stackTrace(cysigyr::ScriptThreadId thread, u32 startFrame,
+                                                                            u32 maxFrames) override {
+        return debug_.stackTrace(thread, startFrame, maxFrames);
+    }
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptBreakpointStatus>> setSourceBreakpoints(
+        std::string_view virtualPath, cysokl::Span<const cysigyr::ScriptBreakpoint> breakpoints) override {
+        bool loaded = false;
+        {
+            std::scoped_lock index(indexMutex_);
+            loaded = paths_.contains(std::string(virtualPath));
+        }
+        // AngelScript has no table of executable lines: a line binds as given once its script is loaded.
+        return debug_.setSourceBreakpoints(
+            virtualPath, breakpoints, [loaded](u32 line) { return loaded ? line : 0u; },
+            [](std::string_view) { return false; });
+    }
+    [[nodiscard]] Status setExceptionBreakMode(cysigyr::ScriptExceptionBreakMode mode) override {
+        debug_.setExceptionBreakMode(mode);
+        return Status::success();
+    }
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptDebugScope>> scopes(u64 frameId) override;
+    [[nodiscard]] Result<std::vector<cysigyr::ScriptDebugVariable>> variables(u64 variablesReference, u32 start,
+                                                                              u32 count) override;
+    [[nodiscard]] Result<cysigyr::ScriptDebugVariable> evaluate(u64 frameId, std::string_view expression) override;
+
+    [[nodiscard]] DebugAdapter& debug() noexcept { return debug_; }
+    void debugAt(ContextEngine& ce, asIScriptContext* ctx);
+    void debugError(ContextEngine& ce, asIScriptContext* ctx);
 
     void onModuleUnregistered(ModuleId moduleId) noexcept override {
         (void)moduleId; // members are resolved by name on each call, through the binder refreshed at each call
@@ -381,6 +445,7 @@ public:
     }
 
     void report(const cysigyr::ScriptDiagnostic& diagnostic) const noexcept {
+        trace::logDiagnostic(diagnostic);
         if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
             hook->onDiagnostic(diagnostic);
         }
@@ -528,6 +593,41 @@ private:
     std::unordered_map<u64, std::unique_ptr<AsScript>> scripts_;
     u64 nextHandle_ = 0;
 
+    DebugAdapter debug_{std::string(kRuntimeName)};
+    trace::SiteCache trace_{std::string(kRuntimeName)};
+
+    /// The site of a script function: its name, script and declaration line.
+    const void* siteOf(const AsScript& script, asIScriptFunction* function) {
+        if constexpr (!trace::kEnabled) {
+            return nullptr;
+        }
+        int line = 0;
+        (void)function->GetDeclaredAt(nullptr, &line, nullptr);
+        return trace_.site(function->GetName(), script.path, line > 0 ? static_cast<u32>(line) : 0u);
+    }
+    std::mutex indexMutex_;
+    std::unordered_map<std::string, int> paths_; ///< loaded scripts per path, read without mutex_ by the debugger
+    std::mutex stopMutex_;
+    std::unordered_map<cysigyr::ScriptThreadId, ContextEngine*> stoppedEngines_;
+
+    void indexPath(const std::string& path, int delta) {
+        std::scoped_lock index(indexMutex_);
+        if ((paths_[path] += delta) <= 0) {
+            paths_.erase(path);
+        }
+    }
+    ContextEngine* stoppedEngine(cysigyr::ScriptThreadId thread) {
+        std::scoped_lock stop(stopMutex_);
+        const auto it = stoppedEngines_.find(thread);
+        return it != stoppedEngines_.end() ? it->second : nullptr;
+    }
+    cysigyr::ScriptDebugAction stopContext(ContextEngine& ce, asIScriptContext* ctx, const DebugLocation& where,
+                                           const DebugStop& why);
+    void describe(ContextEngine& ce, cysigyr::ScriptThreadId thread, int typeId, void* addr,
+                  cysigyr::ScriptDebugVariable& v);
+    void inspect(ContextEngine& ce, cysigyr::ScriptThreadId thread, const DebugReference& ref,
+                 std::vector<cysigyr::ScriptDebugVariable>& out);
+
 public:
     Result<asIScriptModule*> buildFromRequest(ContextEngine& ce, AsScript& script,
                                               const cysigyr::ScriptLoadRequest& request) {
@@ -593,6 +693,19 @@ void lineCallback(void* ctxArg, void* param) {
         ce.limitCode = ErrorCode::Overflow;
         ce.runtime->limitExceeded(ce, "call depth");
         ctx->Abort();
+        return;
+    }
+    if (ce.runtime->debug().armed()) {
+        ce.runtime->debugAt(ce, ctx);
+    }
+}
+
+void exceptionCallback(void* ctxArg, void* param) {
+    // AngelScript calls it through void (*)(void*, void*): the parameters are declared so (as for lineCallback).
+    auto* ctx = static_cast<asIScriptContext*>(ctxArg);
+    auto& ce = *static_cast<ContextEngine*>(param);
+    if (ce.depth != 0 && ce.runtime->debug().breaksOnErrors()) {
+        ce.runtime->debugError(ce, ctx);
     }
 }
 
@@ -1366,6 +1479,9 @@ Status AngelScriptRuntime::failure(ContextEngine& ce, asIScriptContext* ctx, int
     if (ce.limitHit) {
         return Status(ErrorCode::Timeout, "AngelScript script exceeded its execution limits");
     }
+    if (code == asEXECUTION_ABORTED && ce.lastStatus.failed()) {
+        return ce.lastStatus; // the debugger aborted the call
+    }
     return Status(ErrorCode::Internal, "AngelScript call did not finish");
 }
 
@@ -1387,12 +1503,14 @@ Result<Variant> AngelScriptRuntime::invokeFunction(ContextEngine& ce, AsScript& 
         return Status(ErrorCode::Internal, "Could not prepare an AngelScript call");
     }
     (void)ctx->SetLineCallback(asFUNCTION(lineCallback), &ce, asCALL_CDECL);
+    (void)ctx->SetExceptionCallback(asFUNCTION(exceptionCallback), &ce, asCALL_CDECL);
     for (asUINT i = 0; i < args.size(); ++i) {
         int typeId = 0;
         (void)function->GetParam(i, &typeId);
         CY_TRY(toAs(ce, typeId, args[i], ArgSink{ctx, i}));
     }
     invocations_.fetch_add(1, std::memory_order_relaxed);
+    ce.lastCtx = nullptr; // contexts are pooled: a new call is a new place for the debugger
     const int r = ctx->Execute();
     if (r != asEXECUTION_FINISHED) {
         return failure(ce, ctx, r, script.path);
@@ -1420,6 +1538,7 @@ Result<Variant> AngelScriptRuntime::invokeExport(ScriptModuleHandle handle, std:
         return Status(ErrorCode::NotFound, "Unknown export");
     }
     ContextEngine& ce = *script->ce;
+    const trace::CallScope traced(siteOf(*script, function));
     Entry entry(*this, ce, script);
     return invokeFunction(ce, *script, function, args);
 }
@@ -1431,8 +1550,389 @@ Result<Variant> AngelScriptRuntime::callFunction(const FunctionTarget& target, c
         return Status(ErrorCode::InvalidState, "The AngelScript script of this function is gone");
     }
     ContextEngine& ce = *target.ce;
+    const trace::CallScope traced(siteOf(script, target.function));
     Entry entry(*this, ce, &script);
     return invokeFunction(ce, script, target.function, args);
+}
+
+// --- Debugging ----------------------------------------------------------------------------------------------------
+
+std::string formatNumber(double d) {
+    char text[40];
+    std::snprintf(text, sizeof text, "%.14g", d);
+    return text;
+}
+
+cysigyr::ScriptDebugAction AngelScriptRuntime::stopContext(ContextEngine& ce, asIScriptContext* ctx,
+                                                           const DebugLocation& where, const DebugStop& why) {
+    const cysigyr::ScriptThreadId thread = DebugAdapter::currentThread();
+    ce.stopped = ctx;
+    ce.stopLevels.clear();
+    {
+        std::scoped_lock stop(stopMutex_);
+        stoppedEngines_[thread] = &ce;
+    }
+    const auto parkedAt = Clock::now();
+    const cysigyr::ScriptDebugAction action = debug_.stop(thread, where, why, [&] {
+        std::vector<cysigyr::ScriptStackFrame> frames;
+        const asUINT size = ctx->GetCallstackSize();
+        for (asUINT level = 0; level < size; ++level) {
+            asIScriptFunction* f = ctx->GetFunction(level);
+            if (f == nullptr || f->GetFuncType() != asFUNC_SCRIPT) {
+                continue;
+            }
+            int column = 0;
+            const char* section = nullptr;
+            const int line = ctx->GetLineNumber(level, &column, &section);
+            cysigyr::ScriptStackFrame frame{};
+            const char* owner = f->GetObjectName();
+            frame.functionName = owner != nullptr ? std::string(owner) + "::" + f->GetName() : std::string(f->GetName());
+            frame.virtualPath = section != nullptr ? std::string(section) : std::string(where.virtualPath);
+            frame.line = line > 0 ? static_cast<u32>(line) : 0u;
+            frame.column = column > 0 ? static_cast<u32>(column) : 0u;
+            frames.push_back(std::move(frame));
+            ce.stopLevels.push_back(level);
+        }
+        return frames;
+    });
+    ce.deadline += Clock::now() - parkedAt; // time stopped in the debugger is not the script's
+    {
+        std::scoped_lock stop(stopMutex_);
+        stoppedEngines_.erase(thread);
+    }
+    ce.stopped = nullptr;
+    return action;
+}
+
+void AngelScriptRuntime::debugAt(ContextEngine& ce, asIScriptContext* ctx) {
+    if (ce.stopped != nullptr) {
+        return;
+    }
+    const char* section = nullptr;
+    const int line = ctx->GetLineNumber(0, nullptr, &section);
+    const u32 depth = ctx->GetCallstackSize();
+    if (line <= 0 || (ctx == ce.lastCtx && line == ce.lastLine && depth == ce.lastDepth)) {
+        return; // one check per line, not per statement of it
+    }
+    ce.lastCtx = ctx;
+    ce.lastLine = line;
+    ce.lastDepth = depth;
+    const std::string_view path = section != nullptr ? std::string_view(section)
+                                  : ce.current != nullptr ? std::string_view(ce.current->path)
+                                                          : std::string_view();
+    const DebugLocation where{path, static_cast<u32>(line), {}, depth};
+    const std::optional<DebugStop> why = debug_.check(DebugAdapter::currentThread(), where);
+    if (why && stopContext(ce, ctx, where, *why) == cysigyr::ScriptDebugAction::Abort) {
+        ce.lastStatus = Status(ErrorCode::Cancelled, "AngelScript script aborted by the debugger");
+        ctx->Abort();
+    }
+}
+
+void AngelScriptRuntime::debugError(ContextEngine& ce, asIScriptContext* ctx) {
+    const ErrorCode code = ce.lastStatus.failed() ? ce.lastStatus.code() : ErrorCode::Internal;
+    if (ce.stopped != nullptr || code == ErrorCode::Cancelled || code == ErrorCode::Timeout ||
+        code == ErrorCode::OutOfMemory) {
+        return;
+    }
+    if (debug_.exceptionBreakMode() == cysigyr::ScriptExceptionBreakMode::Uncaught && ctx->WillExceptionBeCaught()) {
+        return;
+    }
+    const char* section = nullptr;
+    const int line = ctx->GetExceptionLineNumber(nullptr, &section);
+    const std::string_view path = section != nullptr ? std::string_view(section)
+                                  : ce.current != nullptr ? std::string_view(ce.current->path)
+                                                          : std::string_view();
+    const DebugLocation where{path, line > 0 ? static_cast<u32>(line) : 0u, {}, ctx->GetCallstackSize()};
+    const char* text = ctx->GetExceptionString();
+    const DebugStop why{cysigyr::ScriptStopReason::Exception, 0, text != nullptr ? text : "script exception"};
+    if (stopContext(ce, ctx, where, why) == cysigyr::ScriptDebugAction::Abort) {
+        ce.lastStatus = Status(ErrorCode::Cancelled, "AngelScript script aborted by the debugger");
+    }
+}
+
+/// How a debugger shows the AngelScript value at `addr` (as GetAddressOfVar gives it: a handle is the address of the
+/// pointer, an object by value the object itself). Script objects and arrays get a reference to expand them.
+void AngelScriptRuntime::describe(ContextEngine& ce, cysigyr::ScriptThreadId thread, int typeId, void* addr,
+                                  cysigyr::ScriptDebugVariable& v) {
+    const char* decl = ce.engine->GetTypeDeclaration(typeId, true);
+    v.typeName = decl != nullptr ? decl : "?";
+    if (addr == nullptr) {
+        v.value = "<uninitialized>";
+        return;
+    }
+    const bool handle = (typeId & asTYPEID_OBJHANDLE) != 0;
+    const TypeKind k = classify(ce, typeId);
+    switch (k.kind) {
+    case VK::Bool: v.value = load<bool>(addr) ? "true" : "false"; return;
+    case VK::I8: v.value = std::to_string(load<i8>(addr)); return;
+    case VK::I16: v.value = std::to_string(load<i16>(addr)); return;
+    case VK::I32: v.value = std::to_string(load<i32>(addr)); return;
+    case VK::I64: v.value = std::to_string(load<i64>(addr)); return;
+    case VK::U8: v.value = std::to_string(load<u8>(addr)); return;
+    case VK::U16: v.value = std::to_string(load<u16>(addr)); return;
+    case VK::U32: v.value = std::to_string(load<u32>(addr)); return;
+    case VK::U64: v.value = std::to_string(load<u64>(addr)); return;
+    case VK::F32: v.value = formatNumber(load<f32>(addr)); return;
+    case VK::F64: v.value = formatNumber(load<f64>(addr)); return;
+    case VK::Enum: {
+        auto variant = fromAs(ce, typeId, addr);
+        const i64 value = variant.ok() ? variant.value().asI64().value_or(0) : 0;
+        v.value = std::to_string(value);
+        if (asITypeInfo* info = ce.engine->GetTypeInfoById(typeId)) {
+            for (asUINT i = 0; i < info->GetEnumValueCount(); ++i) {
+                asINT64 candidate = 0;
+                const char* name = info->GetEnumValueByIndex(i, &candidate);
+                if (name != nullptr && candidate == value) {
+                    v.value = std::string(name) + " (" + v.value + ")";
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    case VK::Vec2: {
+        const auto x = load<cysigyr::Vec2f>(addr);
+        v.value = "vec2(" + formatNumber(x.x) + ", " + formatNumber(x.y) + ")";
+        return;
+    }
+    case VK::Vec3: {
+        const auto x = load<cysigyr::Vec3f>(addr);
+        v.value = "vec3(" + formatNumber(x.x) + ", " + formatNumber(x.y) + ", " + formatNumber(x.z) + ")";
+        return;
+    }
+    case VK::Vec4: {
+        const auto x = load<cysigyr::Vec4f>(addr);
+        v.value = "vec4(" + formatNumber(x.x) + ", " + formatNumber(x.y) + ", " + formatNumber(x.z) + ", " +
+                  formatNumber(x.w) + ")";
+        return;
+    }
+    case VK::Quat: {
+        const auto x = load<cysigyr::Quatf>(addr);
+        v.value = "quat(" + formatNumber(x.x) + ", " + formatNumber(x.y) + ", " + formatNumber(x.z) + ", " +
+                  formatNumber(x.w) + ")";
+        return;
+    }
+    case VK::DVec3: {
+        const auto x = load<cysigyr::DVec3>(addr);
+        v.value = "dvec3(" + formatNumber(x.x) + ", " + formatNumber(x.y) + ", " + formatNumber(x.z) + ")";
+        return;
+    }
+    default:
+        break;
+    }
+    if ((typeId & asTYPEID_MASK_OBJECT) == 0) {
+        v.value = v.typeName;
+        return;
+    }
+    void* object = handle ? load<void*>(addr) : addr;
+    if (object == nullptr) {
+        v.value = "null";
+        return;
+    }
+    switch (k.kind) {
+    case VK::String: {
+        const auto& text = *static_cast<const std::string*>(object);
+        v.value = "\"" + text.substr(0, 256) + (text.size() > 256 ? "...\"" : "\"");
+        return;
+    }
+    case VK::Object: {
+        const auto* p = static_cast<const Proxy*>(object);
+        const auto type = ce.binder->typeOf(ObjectHandle::fromBits(p->bits));
+        v.value = (type.ok() ? std::string(type.value()->scriptName) : std::string("object")) + " #" +
+                  std::to_string(p->bits);
+        return;
+    }
+    case VK::Function:
+        v.value = std::string("function ") + static_cast<asIScriptFunction*>(object)->GetName();
+        return;
+    default:
+        break;
+    }
+    asITypeInfo* info = ce.engine->GetTypeInfoById(typeId);
+    if ((typeId & asTYPEID_SCRIPTOBJECT) != 0) {
+        v.value = info != nullptr ? info->GetName() : "object";
+        v.variablesReference = debug_.addReference(DebugReference{thread, 4, reinterpret_cast<u64>(object), {}});
+    } else if (info != nullptr && std::strcmp(info->GetName(), "array") == 0) {
+        v.value = "array[" + std::to_string(static_cast<CScriptArray*>(object)->GetSize()) + "]";
+        v.variablesReference = debug_.addReference(DebugReference{thread, 5, reinterpret_cast<u64>(object), {}});
+    } else {
+        v.value = info != nullptr ? info->GetName() : "object";
+    }
+}
+
+/// 1 = the locals of a frame (and `this`), 3 = the globals of its module, 4 = a script object, 5 = an array.
+void AngelScriptRuntime::inspect(ContextEngine& ce, cysigyr::ScriptThreadId thread, const DebugReference& ref,
+                                 std::vector<cysigyr::ScriptDebugVariable>& out) {
+    asIScriptContext* ctx = ce.stopped;
+    const auto add = [&](std::string name, int typeId, void* addr) {
+        cysigyr::ScriptDebugVariable v{};
+        v.name = std::move(name);
+        describe(ce, thread, typeId, addr, v);
+        out.push_back(std::move(v));
+    };
+    if (ref.a == 1 || ref.a == 3) {
+        if (ref.b >= ce.stopLevels.size()) {
+            return;
+        }
+        const asUINT level = ce.stopLevels[ref.b];
+        if (ref.a == 1) {
+            if (void* self = ctx->GetThisPointer(level)) {
+                add("this", ctx->GetThisTypeId(level), self);
+            }
+            const int count = ctx->GetVarCount(level);
+            for (int i = 0; i < count; ++i) {
+                const char* name = nullptr;
+                int typeId = 0;
+                if (ctx->GetVar(static_cast<asUINT>(i), level, &name, &typeId) < 0 || name == nullptr || name[0] == '\0' || !ctx->IsVarInScope(static_cast<asUINT>(i), level)) {
+                    continue;
+                }
+                add(name, typeId, ctx->GetAddressOfVar(static_cast<asUINT>(i), level));
+            }
+        } else if (asIScriptFunction* f = ctx->GetFunction(level); f != nullptr && f->GetModule() != nullptr) {
+            asIScriptModule* module = f->GetModule();
+            for (asUINT i = 0; i < module->GetGlobalVarCount(); ++i) {
+                const char* name = nullptr;
+                int typeId = 0;
+                (void)module->GetGlobalVar(i, &name, nullptr, &typeId);
+                add(name != nullptr ? name : "?", typeId, module->GetAddressOfGlobalVar(i));
+            }
+        }
+    } else if (ref.a == 4) {
+        auto* object = reinterpret_cast<asIScriptObject*>(ref.b);
+        for (asUINT i = 0; i < object->GetPropertyCount(); ++i) {
+            add(object->GetPropertyName(i), object->GetPropertyTypeId(i), object->GetAddressOfProperty(i));
+        }
+    } else if (ref.a == 5) {
+        auto* array = reinterpret_cast<CScriptArray*>(ref.b);
+        const int element = array->GetElementTypeId();
+        for (asUINT i = 0; i < array->GetSize() && i < 1000; ++i) {
+            add("[" + std::to_string(i) + "]", element, array->At(i));
+        }
+    }
+}
+
+Result<std::vector<cysigyr::ScriptDebugScope>> AngelScriptRuntime::scopes(u64 frameId) {
+    CY_TRY_ASSIGN(const auto frame, debug_.frame(frameId));
+    std::vector<cysigyr::ScriptDebugScope> out;
+    static constexpr std::pair<u64, std::string_view> kinds[] = {{1, "Locals"}, {3, "Globals"}};
+    for (const auto& [kind, name] : kinds) {
+        cysigyr::ScriptDebugScope scope{};
+        scope.name = std::string(name);
+        scope.variablesReference = debug_.addReference(DebugReference{frame.first, kind, frame.second, {}});
+        out.push_back(std::move(scope));
+    }
+    return out;
+}
+
+Result<std::vector<cysigyr::ScriptDebugVariable>> AngelScriptRuntime::variables(u64 variablesReference, u32 start,
+                                                                                u32 count) {
+    const std::optional<DebugReference> ref = debug_.reference(variablesReference);
+    if (!ref) {
+        return Status(ErrorCode::NotFound, "Unknown variables reference (the thread resumed)");
+    }
+    std::vector<cysigyr::ScriptDebugVariable> all;
+    CY_TRY(debug_.runOnStopped(ref->thread, [&] {
+        if (ContextEngine* ce = stoppedEngine(ref->thread); ce != nullptr && ce->stopped != nullptr) {
+            inspect(*ce, ref->thread, *ref, all);
+        }
+    }));
+    std::vector<cysigyr::ScriptDebugVariable> out;
+    for (usize i = start; i < all.size() && (count == 0 || out.size() < count); ++i) {
+        out.push_back(std::move(all[i]));
+    }
+    return out;
+}
+
+Result<cysigyr::ScriptDebugVariable> AngelScriptRuntime::evaluate(u64 frameId, std::string_view expression) {
+    CY_TRY_ASSIGN(const auto frame, debug_.frame(frameId));
+    // A name, then properties of script objects: "player.stats.hp". No code runs.
+    std::vector<std::string> path;
+    for (usize start = 0;;) {
+        const usize dot = expression.find('.', start);
+        path.emplace_back(expression.substr(start, dot == std::string_view::npos ? std::string_view::npos : dot - start));
+        if (path.back().empty()) {
+            return Status(ErrorCode::InvalidArgument, "AngelScript evaluates names and properties only ('a.b.c')");
+        }
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        start = dot + 1;
+    }
+    std::optional<cysigyr::ScriptDebugVariable> found;
+    CY_TRY(debug_.runOnStopped(frame.first, [&] {
+        ContextEngine* ce = stoppedEngine(frame.first);
+        if (ce == nullptr || ce->stopped == nullptr || frame.second >= ce->stopLevels.size()) {
+            return;
+        }
+        asIScriptContext* ctx = ce->stopped;
+        const asUINT level = ce->stopLevels[frame.second];
+        int typeId = 0;
+        void* addr = nullptr;
+        bool have = false;
+        const auto property = [&](const std::string& name) { // a property of the script object (typeId, addr)
+            if ((typeId & asTYPEID_SCRIPTOBJECT) == 0 || addr == nullptr) {
+                return false;
+            }
+            auto* object = static_cast<asIScriptObject*>((typeId & asTYPEID_OBJHANDLE) != 0 ? load<void*>(addr) : addr);
+            if (object == nullptr) {
+                return false;
+            }
+            for (asUINT i = 0; i < object->GetPropertyCount(); ++i) {
+                if (name == object->GetPropertyName(i)) {
+                    typeId = object->GetPropertyTypeId(i);
+                    addr = object->GetAddressOfProperty(i);
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (path[0] == "this" && ctx->GetThisPointer(level) != nullptr) {
+            typeId = ctx->GetThisTypeId(level);
+            addr = ctx->GetThisPointer(level);
+            have = true;
+        }
+        const int count = ctx->GetVarCount(level);
+        for (int i = 0; !have && i < count; ++i) { // the innermost variable of that name in scope
+            const auto index = static_cast<asUINT>(count - 1 - i);
+            const char* name = nullptr;
+            int varType = 0;
+            if (ctx->GetVar(index, level, &name, &varType) >= 0 && name != nullptr && path[0] == name &&
+                ctx->IsVarInScope(index, level)) {
+                typeId = varType;
+                addr = ctx->GetAddressOfVar(index, level);
+                have = true;
+            }
+        }
+        if (!have && ctx->GetThisPointer(level) != nullptr) { // an implicit this.member
+            typeId = ctx->GetThisTypeId(level);
+            addr = ctx->GetThisPointer(level);
+            have = property(path[0]);
+        }
+        if (!have) {
+            if (asIScriptFunction* f = ctx->GetFunction(level); f != nullptr && f->GetModule() != nullptr) {
+                asIScriptModule* module = f->GetModule();
+                const int index = module->GetGlobalVarIndexByName(path[0].c_str());
+                if (index >= 0) {
+                    (void)module->GetGlobalVar(static_cast<asUINT>(index), nullptr, nullptr, &typeId);
+                    addr = module->GetAddressOfGlobalVar(static_cast<asUINT>(index));
+                    have = true;
+                }
+            }
+        }
+        for (usize i = 1; have && i < path.size(); ++i) {
+            have = property(path[i]);
+        }
+        if (have) {
+            cysigyr::ScriptDebugVariable v{};
+            v.name = std::string(expression);
+            describe(*ce, frame.first, typeId, addr, v);
+            found = std::move(v);
+        }
+    }));
+    if (!found) {
+        return Status(ErrorCode::NotFound, "No variable, property or global of that name in this frame");
+    }
+    return *found;
 }
 
 Result<Variant> callFunctionTarget(void* target, cysokl::Span<const Variant> args) noexcept {
