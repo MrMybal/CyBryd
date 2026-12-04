@@ -1,0 +1,19 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "callHidden", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "call", "kind": "call", "type": "Counter", "method": "hiddenMethod"},
+        {"id": "ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "start.then", "to": "call.exec"},
+        {"from": "call.then", "to": "ret.exec"},
+        {"from": "start.c", "to": "call.self"},
+        {"from": "call.result", "to": "ret.value"}
+      ]
+    }
+  ]
+}

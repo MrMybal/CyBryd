@@ -1,0 +1,154 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "write", "params": [{"name": "b", "type": "Body"}],
+      "nodes": [
+        {"id": "write_start", "kind": "entry"},
+        {"id": "write_pos", "kind": "make", "type": "Vec3", "inputs": {"x": 1, "y": 2, "z": 3}},
+        {"id": "write_setPos", "kind": "set", "type": "Body", "field": "position"},
+        {"id": "write_size", "kind": "make", "type": "Vec2", "inputs": {"x": 5, "y": 6}},
+        {"id": "write_setSize", "kind": "set", "type": "Body", "field": "size"},
+        {"id": "write_color", "kind": "make", "type": "Vec4", "inputs": {"x": 0.25, "y": 0.5, "z": 0.75, "w": 1}},
+        {"id": "write_setColor", "kind": "set", "type": "Body", "field": "color"},
+        {"id": "write_rot", "kind": "make", "type": "Quat", "inputs": {"x": 0, "y": 0, "z": 0.6, "w": 0.8}},
+        {"id": "write_setRot", "kind": "set", "type": "Body", "field": "rotation"},
+        {"id": "write_world", "kind": "make", "type": "DVec3", "inputs": {"x": 4000000000000.5, "y": -2, "z": 3}},
+        {"id": "write_setWorld", "kind": "set", "type": "Body", "field": "world"},
+        {"id": "write_run", "kind": "enum", "type": "Mode", "value": "Run"},
+        {"id": "write_setMode", "kind": "set", "type": "Body", "field": "mode"},
+        {"id": "write_setTag", "kind": "set", "type": "Body", "field": "tag", "inputs": {"value": "hero"}},
+        {"id": "write_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "write_start.then", "to": "write_setPos.exec"},
+        {"from": "write_setPos.then", "to": "write_setSize.exec"},
+        {"from": "write_setSize.then", "to": "write_setColor.exec"},
+        {"from": "write_setColor.then", "to": "write_setRot.exec"},
+        {"from": "write_setRot.then", "to": "write_setWorld.exec"},
+        {"from": "write_setWorld.then", "to": "write_setMode.exec"},
+        {"from": "write_setMode.then", "to": "write_setTag.exec"},
+        {"from": "write_setTag.then", "to": "write_ret.exec"},
+        {"from": "write_start.b", "to": "write_setPos.self"},
+        {"from": "write_start.b", "to": "write_setSize.self"},
+        {"from": "write_start.b", "to": "write_setColor.self"},
+        {"from": "write_start.b", "to": "write_setRot.self"},
+        {"from": "write_start.b", "to": "write_setWorld.self"},
+        {"from": "write_start.b", "to": "write_setMode.self"},
+        {"from": "write_start.b", "to": "write_setTag.self"},
+        {"from": "write_pos.value", "to": "write_setPos.value"},
+        {"from": "write_size.value", "to": "write_setSize.value"},
+        {"from": "write_color.value", "to": "write_setColor.value"},
+        {"from": "write_rot.value", "to": "write_setRot.value"},
+        {"from": "write_world.value", "to": "write_setWorld.value"},
+        {"from": "write_run.value", "to": "write_setMode.value"}
+      ]
+    },
+    {
+      "name": "world", "params": [{"name": "b", "type": "Body"}],
+      "nodes": [
+        {"id": "world_start", "kind": "entry"},
+        {"id": "world_world", "kind": "get", "type": "Body", "field": "world"},
+        {"id": "world_x", "kind": "component", "component": "x"},
+        {"id": "world_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "world_start.then", "to": "world_ret.exec"},
+        {"from": "world_start.b", "to": "world_world.self"},
+        {"from": "world_world.value", "to": "world_x.value"},
+        {"from": "world_x.value", "to": "world_ret.value"}
+      ]
+    },
+    {
+      "name": "size", "params": [{"name": "b", "type": "Body"}],
+      "nodes": [
+        {"id": "size_start", "kind": "entry"},
+        {"id": "size_size", "kind": "get", "type": "Body", "field": "size"},
+        {"id": "size_x", "kind": "component", "component": "x"},
+        {"id": "size_y", "kind": "component", "component": "y"},
+        {"id": "size_sum", "kind": "op", "op": "add"},
+        {"id": "size_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "size_start.then", "to": "size_ret.exec"},
+        {"from": "size_start.b", "to": "size_size.self"},
+        {"from": "size_size.value", "to": "size_x.value"},
+        {"from": "size_size.value", "to": "size_y.value"},
+        {"from": "size_x.value", "to": "size_sum.a"},
+        {"from": "size_y.value", "to": "size_sum.b"},
+        {"from": "size_sum.value", "to": "size_ret.value"}
+      ]
+    },
+    {
+      "name": "rotation", "params": [{"name": "b", "type": "Body"}],
+      "nodes": [
+        {"id": "rotation_start", "kind": "entry"},
+        {"id": "rotation_rot", "kind": "get", "type": "Body", "field": "rotation"},
+        {"id": "rotation_w", "kind": "component", "component": "w"},
+        {"id": "rotation_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "rotation_start.then", "to": "rotation_ret.exec"},
+        {"from": "rotation_start.b", "to": "rotation_rot.self"},
+        {"from": "rotation_rot.value", "to": "rotation_w.value"},
+        {"from": "rotation_w.value", "to": "rotation_ret.value"}
+      ]
+    },
+    {
+      "name": "mode", "params": [{"name": "b", "type": "Body"}],
+      "nodes": [
+        {"id": "mode_start", "kind": "entry"},
+        {"id": "mode_mode", "kind": "get", "type": "Body", "field": "mode"},
+        {"id": "mode_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "mode_start.then", "to": "mode_ret.exec"},
+        {"from": "mode_start.b", "to": "mode_mode.self"},
+        {"from": "mode_mode.value", "to": "mode_ret.value"}
+      ]
+    },
+    {
+      "name": "cycle", "params": [{"name": "b", "type": "Body"}],
+      "nodes": [
+        {"id": "cycle_start", "kind": "entry"},
+        {"id": "cycle_cycle", "kind": "call", "type": "Body", "method": "cycle"},
+        {"id": "cycle_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "cycle_start.then", "to": "cycle_cycle.exec"},
+        {"from": "cycle_cycle.then", "to": "cycle_ret.exec"},
+        {"from": "cycle_start.b", "to": "cycle_cycle.self"},
+        {"from": "cycle_cycle.result", "to": "cycle_ret.value"}
+      ]
+    },
+    {
+      "name": "offset", "params": [{"name": "b", "type": "Body"}],
+      "nodes": [
+        {"id": "offset_start", "kind": "entry"},
+        {"id": "offset_by", "kind": "make", "type": "Vec3", "inputs": {"x": 1, "y": 1, "z": 1}},
+        {"id": "offset_offset", "kind": "call", "type": "Body", "method": "offset"},
+        {"id": "offset_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "offset_start.then", "to": "offset_offset.exec"},
+        {"from": "offset_offset.then", "to": "offset_ret.exec"},
+        {"from": "offset_start.b", "to": "offset_offset.self"},
+        {"from": "offset_by.value", "to": "offset_offset.by"},
+        {"from": "offset_offset.result", "to": "offset_ret.value"}
+      ]
+    },
+    {
+      "name": "tag", "params": [{"name": "b", "type": "Body"}],
+      "nodes": [
+        {"id": "tag_start", "kind": "entry"},
+        {"id": "tag_tag", "kind": "get", "type": "Body", "field": "tag"},
+        {"id": "tag_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "tag_start.then", "to": "tag_ret.exec"},
+        {"from": "tag_start.b", "to": "tag_tag.self"},
+        {"from": "tag_tag.value", "to": "tag_ret.value"}
+      ]
+    }
+  ]
+}

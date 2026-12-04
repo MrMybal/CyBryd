@@ -1,0 +1,20 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "useUntagged",
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "make", "kind": "new", "type": "Untagged"},
+        {"id": "x", "kind": "get", "type": "Untagged", "field": "x"},
+        {"id": "ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "start.then", "to": "make.exec"},
+        {"from": "make.then", "to": "ret.exec"},
+        {"from": "make.result", "to": "x.self"},
+        {"from": "x.value", "to": "ret.value"}
+      ]
+    }
+  ]
+}

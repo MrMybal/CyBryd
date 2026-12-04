@@ -1,0 +1,15 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "main",
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "ret", "kind": "return", "inputs": {"value": 42}}
+      ],
+      "links": [
+        {"from": "start.then", "to": "ret.exec"}
+      ]
+    }
+  ]
+}

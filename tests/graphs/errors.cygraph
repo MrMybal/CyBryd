@@ -1,0 +1,69 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "variables": [
+    {"name": "nobody", "type": "Counter"},
+    {"name": "nothing"}
+  ],
+  "functions": [
+    {
+      "name": "nilSelf",
+      "nodes": [
+        {"id": "nilSelf_start", "kind": "entry"},
+        {"id": "nilSelf_who", "kind": "var.get", "variable": "nobody"},
+        {"id": "nilSelf_bump", "kind": "call", "type": "Counter", "method": "add", "inputs": {"amount": 1}},
+        {"id": "nilSelf_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "nilSelf_start.then", "to": "nilSelf_bump.exec"},
+        {"from": "nilSelf_bump.then", "to": "nilSelf_ret.exec"},
+        {"from": "nilSelf_who.value", "to": "nilSelf_bump.self"}
+      ]
+    },
+    {
+      "name": "arith",
+      "nodes": [
+        {"id": "arith_start", "kind": "entry"},
+        {"id": "arith_none", "kind": "var.get", "variable": "nothing"},
+        {"id": "arith_plus", "kind": "op", "op": "add", "inputs": {"b": 1}},
+        {"id": "arith_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "arith_start.then", "to": "arith_ret.exec"},
+        {"from": "arith_none.value", "to": "arith_plus.a"},
+        {"from": "arith_plus.value", "to": "arith_ret.value"}
+      ]
+    },
+    {
+      "name": "failing",
+      "nodes": [
+        {"id": "failing_start", "kind": "entry"},
+        {"id": "failing_boom", "kind": "fail", "inputs": {"message": "custom failure"}}
+      ],
+      "links": [
+        {"from": "failing_start.then", "to": "failing_boom.exec"}
+      ]
+    },
+    {
+      "name": "compare",
+      "nodes": [
+        {"id": "compare_start", "kind": "entry"},
+        {"id": "compare_lt", "kind": "op", "op": "lt", "inputs": {"a": 1, "b": "one"}},
+        {"id": "compare_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "compare_start.then", "to": "compare_ret.exec"},
+        {"from": "compare_lt.value", "to": "compare_ret.value"}
+      ]
+    },
+    {
+      "name": "fine",
+      "nodes": [
+        {"id": "fine_start", "kind": "entry"},
+        {"id": "fine_ret", "kind": "return", "inputs": {"value": 3}}
+      ],
+      "links": [
+        {"from": "fine_start.then", "to": "fine_ret.exec"}
+      ]
+    }
+  ]
+}

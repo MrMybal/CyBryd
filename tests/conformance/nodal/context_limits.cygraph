@@ -1,0 +1,26 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "variables": [
+    {"name": "n", "type": "number", "value": 0}
+  ],
+  "functions": [
+    {
+      "name": "spin",
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "loop", "kind": "while", "inputs": {"cond": true}},
+        {"id": "n", "kind": "var.get", "variable": "n"},
+        {"id": "plus1", "kind": "op", "op": "add", "inputs": {"b": 1}},
+        {"id": "count", "kind": "var.set", "variable": "n"},
+        {"id": "ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "start.then", "to": "loop.exec"},
+        {"from": "loop.body", "to": "count.exec"},
+        {"from": "loop.done", "to": "ret.exec"},
+        {"from": "n.value", "to": "plus1.a"},
+        {"from": "plus1.value", "to": "count.value"}
+      ]
+    }
+  ]
+}

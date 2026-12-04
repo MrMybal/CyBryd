@@ -1,0 +1,24 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "main",
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "make", "kind": "new", "type": "DerivedCounter"},
+        {"id": "add4", "kind": "call", "type": "Counter", "method": "add", "inputs": {"amount": 4}},
+        {"id": "double", "kind": "call", "type": "DerivedCounter", "method": "doubleValue"},
+        {"id": "ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "start.then", "to": "make.exec"},
+        {"from": "make.then", "to": "add4.exec"},
+        {"from": "add4.then", "to": "double.exec"},
+        {"from": "double.then", "to": "ret.exec"},
+        {"from": "make.result", "to": "add4.self"},
+        {"from": "make.result", "to": "double.self"},
+        {"from": "double.result", "to": "ret.value"}
+      ]
+    }
+  ]
+}

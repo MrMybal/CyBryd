@@ -1,0 +1,24 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "main",
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "make", "kind": "new", "type": "Counter"},
+        {"id": "add5", "kind": "call", "type": "Counter", "method": "add", "inputs": {"amount": 5}},
+        {"id": "add23", "kind": "call", "type": "Counter", "method": "add", "inputs": {"amount": 2, "times": 3}},
+        {"id": "ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "start.then", "to": "make.exec"},
+        {"from": "make.then", "to": "add5.exec"},
+        {"from": "add5.then", "to": "add23.exec"},
+        {"from": "add23.then", "to": "ret.exec"},
+        {"from": "make.result", "to": "add5.self"},
+        {"from": "make.result", "to": "add23.self"},
+        {"from": "add23.result", "to": "ret.value"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "variables": [
+    {"name": "owned", "type": "Counter"}
+  ],
+  "functions": [
+    {
+      "name": "make",
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "make", "kind": "new", "type": "Counter"},
+        {"id": "own", "kind": "var.set", "variable": "owned"},
+        {"id": "ret", "kind": "return", "inputs": {"value": 1}}
+      ],
+      "links": [
+        {"from": "start.then", "to": "make.exec"},
+        {"from": "make.then", "to": "own.exec"},
+        {"from": "own.then", "to": "ret.exec"},
+        {"from": "make.result", "to": "own.value"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "main", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "value", "kind": "get", "type": "Counter", "field": "value"},
+        {"id": "plus1", "kind": "op", "op": "add", "inputs": {"b": 1}},
+        {"id": "store", "kind": "set", "type": "Counter", "field": "value"},
+        {"id": "add10", "kind": "call", "type": "Counter", "method": "add", "inputs": {"amount": 10}},
+        {"id": "id", "kind": "get", "type": "Counter", "field": "id"},
+        {"id": "ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "start.then", "to": "store.exec"},
+        {"from": "store.then", "to": "add10.exec"},
+        {"from": "add10.then", "to": "ret.exec"},
+        {"from": "start.c", "to": "value.self"},
+        {"from": "value.value", "to": "plus1.a"},
+        {"from": "start.c", "to": "store.self"},
+        {"from": "plus1.value", "to": "store.value"},
+        {"from": "start.c", "to": "add10.self"},
+        {"from": "start.c", "to": "id.self"},
+        {"from": "id.value", "to": "ret.value"}
+      ]
+    }
+  ]
+}

@@ -238,3 +238,55 @@ Phase P5 (Plugins and mods), 2026-12-04.
 - Not done in P5: native mods (refused with `NotSupported`); mod signing; the final manifest content (§ 15.2 of the
   plan); calls between mods (signals only); hot reload of mods; Linux and Android builds (not run on this
   machine).
+
+Phase P6 (Nodal), 2026-12-04.
+
+- Added: `CyBryd::Graph` (`CYBRYD_WITH_GRAPH`, now ON by default) and the `nodal` runtime, registered by
+  `registerEnabledRuntimes()`. `cybryd/graph/Graph.h`: the graph model and its JSON format (`cybryd.graph`,
+  version 1, `.cygraph`; strict members, `ui` allowed everywhere for the editor; a newer version is refused with
+  `VersionMismatch`, older ones go through a migration hook), `Graph::parse`, `check(graph, surface)` and
+  `transpileToLuau`. A graph is a set of functions (exported or not) and variables; each function is a node graph
+  with one entry, exec links and data links. Node kinds: entry, return, const, var.get / var.set, branch, while,
+  for, op (arithmetic, comparisons, lazy and / or, not, concat), call, get, set, new, function (a function value),
+  connect, make / component (Vec2 to DVec3), enum, fail.
+- Checks, at every load and in `check()`: format, unique node ids, pins and links (an exec output feeds one node,
+  one source per data input, required inputs given, method defaults), exec and data cycles (loops are while / for
+  nodes), pin types, and the profile (types, members, signals, enums, read-only fields, constructibility). Every
+  issue names its function and node (`GraphIssue`, codes `nodal:*`); one unresolved node does not cascade into link
+  errors.
+- Semantics shared by both modes (Luau values: nil, boolean, one f64 number type, string, math values, objects,
+  functions; only nil and false are false): pure nodes are evaluated on demand, depth first in pin order, at most
+  once per running exec node; and / or are lazy; runtime type errors fail at their node.
+- Interpreter: runs graphs node by node; instruction quota (nodes run or evaluated), time quota, `maxCallDepth`
+  (graph activations, `Overflow`), per execution context; node breakpoints with Continue, StepOver / StepInto,
+  StepOut and Abort (`Cancelled`). Objects held through the object table, callables of graph functions tracked and
+  invalidated on unload or reload, signal connections released with the script.
+- Transpiled execution: the graph is converted to Luau (one `do` block per exec node, a helper per merge point) and
+  run by a private Luau runtime; a source map links each generated line to its node, so errors in transpiled code
+  name the node, the graph's path and the `nodal` runtime like the interpreter's.
+- Live coding: hot reload of a running graph keeps its variables by name, without restart; with
+  `liveEditInterprets` (default) a transpiled graph runs interpreted after a live edit, until
+  `INodalRuntime::setExecution` sends it back (variables kept across mode switches). `LiveEditPolicy::ProfileRight`
+  restricts live edits to contexts whose profile has `ProfileRights::LiveEditing` (`PermissionDenied` otherwise).
+  A graph may choose its mode (`"execution"`); the runtime option gives the default.
+- Palette: `buildPalette(surface)` lists the nodes a profile offers (built-in nodes, then per type: new, call, get,
+  set, connect, enum values; pure methods as pure nodes; `EditorMeta` category, display name and tooltip), as JSON
+  through the codegen target `graph.palette` (`cybrydc codegen graph.palette`).
+- Compiler: `host.compile("nodal", ...)` checks a graph against a profile and returns the Luau with its source map,
+  or diagnostics with node ids (`cybrydc compile --runtime nodal`).
+- `LuauRuntimeOptions::runtimeName` names a Luau runtime in its diagnostics (used by the private runtime of
+  transpiled graphs).
+- Tests: `cybryd_graph_tests`: the conformance suite (16 cases, graphs in `tests/conformance/nodal`, one graph per
+  visibility probe) interpreted and transpiled; parse and check issues with their node; the palette per profile;
+  the transpiler and its source map; 31 calls (loops, branches, merges, lazy logic, floored modulo, division by
+  zero, string comparisons, type errors) giving the same values and errors in both modes; runtime errors naming
+  their node in both modes; live edits keeping variables, mode switches, the ProfileRight policy; breakpoints and
+  stepping; the compiler. Without Luau, transpiled execution is refused with `NotSupported`.
+- Validated (P6): clang++ Release (three Wasm engines, then each alone, without Wasm, without Luau, without
+  AngelScript and plugins, without the graph module), MSVC `cl` Release static and shared, clang-cl RelWithDebInfo
+  with ASan and UBSan; warnings as errors.
+- Not done in P6: graph families and their schemas (behaviour trees, dialogues, state machines, plan section 7.3);
+  a node calling another function of the graph directly (sub-graphs run through function values and C++
+  callables); latent nodes (delay, async); values shown on links while running; transpiling to AngelScript or Wasm;
+  breakpoints in transpiled graphs (they run without stopping); memory quotas in the interpreter; Linux and Android
+  builds (not run on this machine).

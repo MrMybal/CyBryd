@@ -1,5 +1,5 @@
 // CyBryd - core/Json.h (internal)
-// A small strict JSON reader for mod manifests: RFC 8259 values, no comments or trailing commas, duplicate keys and
+// A small strict JSON reader for mod manifests and graphs (CyBryd::Graph uses it too, hence the export): RFC 8259 values, no comments or trailing commas, duplicate keys and
 // control characters refused, depth and size bounded (a manifest is untrusted input).
 //
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
@@ -44,6 +44,6 @@ struct Limits {
 };
 
 /// InvalidData on malformed input or a limit hit; `error` gets "line:column: message".
-[[nodiscard]] Result<Value> parse(std::string_view text, std::string* error = nullptr, Limits limits = {});
+[[nodiscard]] CYBRYD_CORE_API Result<Value> parse(std::string_view text, std::string* error = nullptr, Limits limits = {});
 
 } // namespace cybryd::json

@@ -41,6 +41,7 @@
 #include "cybryd/core/Config.h"
 
 #include <memory>
+#include <string>
 #include <string_view>
 
 namespace cybryd::luau {
@@ -57,6 +58,9 @@ struct LuauRuntimeOptions {
     int optimizationLevel = 1;
     /// Luau debug level for source loaded at runtime (0: none, 1: line info, 2: full).
     int debugLevel = 1;
+    /// The runtime's name (runtimeName(), diagnostics, owner of its signal connections). Another name lets a
+    /// second Luau runtime live beside the registered one: the nodal runtime runs transpiled graphs in one.
+    std::string runtimeName = std::string(kRuntimeName);
 };
 
 /// A new Luau runtime, to register with BrydHost::registerRuntime.

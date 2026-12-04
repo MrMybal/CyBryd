@@ -1,0 +1,1729 @@
+// CyBryd - graph/NodalRuntime.cpp
+// The "nodal" runtime: the graph interpreter, transpiled graphs run by a Luau runtime of its own, live editing and
+// node breakpoints. See NodalRuntime.h for the contract and Graph.h for the semantics both modes share.
+//
+// Interpreter
+//   Values are those of Luau: every number is an f64; a number crosses to C++ as i64 when it is an integer within
+//   2^53, as f64 otherwise (as the Luau runtime does). Objects are ObjectHandles: a script holds one reference per
+//   object it has seen (GraphScript::held); when no call of the script is running, the references that no variable
+//   keeps are released.
+//   A function call is an Activation: frame slots for the outputs of exec nodes, a cache of pure values that is
+//   cleared for every node that runs, and a stack of the while / for loops in progress.
+//
+// Copyright (c) 2026 MrMybal CyberAlien - MIT License
+#include "cybryd/graph/NodalRuntime.h"
+
+#include "cybryd/graph/Palette.h"
+#include "cybryd/sdk/Binder.h"
+#include "cybryd/sdk/CallableTracker.h"
+
+#include "Program.h"
+#include "Transpiler.h"
+
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+#include "cybryd/luau/LuauRuntime.h"
+#endif
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace cybryd::graph {
+namespace {
+
+using cysigyr::ScriptCallable;
+using cysigyr::ScriptModuleHandle;
+using detail::Function;
+using detail::Input;
+using detail::kNone;
+using detail::Node;
+using detail::Op;
+using detail::Program;
+using Clock = std::chrono::steady_clock;
+
+constexpr double kMaxExactInteger = 9007199254740992.0; // 2^53
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+constexpr std::string_view kInnerRuntimeName = "nodal.luau";
+constexpr std::string_view kInnerPrefix = "nodal:";
+#endif
+constexpr const char* kScriptError = "Graph script error (see the diagnostics)";
+
+// --- Values -------------------------------------------------------------------------------------------------------
+
+struct Value {
+    Variant v;      ///< nil, boolean, f64, string, math value, function
+    u64 object = 0; ///< ObjectHandle bits when the value is an object
+
+    [[nodiscard]] bool isObject() const noexcept { return object != 0; }
+};
+
+Value number(f64 d) { return Value{Variant(d), 0}; }
+
+bool truthy(const Value& v) {
+    if (v.isObject()) {
+        return true;
+    }
+    if (v.v.kind() == cysigyr::VariantKind::Void) {
+        return false;
+    }
+    if (v.v.kind() == cysigyr::VariantKind::Bool) {
+        return v.v.asBool().value_or(false);
+    }
+    return true;
+}
+
+std::optional<f64> asNumber(const Value& v) {
+    if (v.isObject() || v.v.kind() != cysigyr::VariantKind::F64) {
+        return std::nullopt;
+    }
+    return v.v.asF64();
+}
+
+std::optional<std::string_view> asString(const Value& v) {
+    if (v.isObject() || v.v.kind() != cysigyr::VariantKind::OwnedString) {
+        return std::nullopt;
+    }
+    return v.v.asStringView();
+}
+
+std::string typeName(const Value& v) {
+    using K = cysigyr::VariantKind;
+    if (v.isObject()) {
+        return "object";
+    }
+    switch (v.v.kind()) {
+    case K::Void:
+        return "nil";
+    case K::Bool:
+        return "boolean";
+    case K::F64:
+        return "number";
+    case K::OwnedString:
+        return "string";
+    case K::Vec2f:
+        return "Vec2";
+    case K::Vec3f:
+        return "vector";
+    case K::Vec4f:
+        return "Vec4";
+    case K::Quatf:
+        return "Quat";
+    case K::DVec3:
+        return "DVec3";
+    case K::Callable:
+        return "function";
+    default:
+        break;
+    }
+    return "value";
+}
+
+bool equal(const Value& a, const Value& b) {
+    using K = cysigyr::VariantKind;
+    if (a.isObject() || b.isObject()) {
+        return a.object == b.object;
+    }
+    if (a.v.kind() != b.v.kind()) {
+        return false;
+    }
+    switch (a.v.kind()) {
+    case K::Void:
+        return true;
+    case K::Bool:
+        return a.v.asBool() == b.v.asBool();
+    case K::F64:
+        return a.v.asF64().value_or(0.0) == b.v.asF64().value_or(0.0);
+    case K::OwnedString:
+        return a.v.asStringView() == b.v.asStringView();
+    case K::Vec2f: {
+        const auto x = a.v.tryGet<cysigyr::Vec2f>().value_or(cysigyr::Vec2f{});
+        const auto y = b.v.tryGet<cysigyr::Vec2f>().value_or(cysigyr::Vec2f{});
+        return x.x == y.x && x.y == y.y;
+    }
+    case K::Vec3f: {
+        const auto x = a.v.tryGet<cysigyr::Vec3f>().value_or(cysigyr::Vec3f{});
+        const auto y = b.v.tryGet<cysigyr::Vec3f>().value_or(cysigyr::Vec3f{});
+        return x.x == y.x && x.y == y.y && x.z == y.z;
+    }
+    case K::Vec4f: {
+        const auto x = a.v.tryGet<cysigyr::Vec4f>().value_or(cysigyr::Vec4f{});
+        const auto y = b.v.tryGet<cysigyr::Vec4f>().value_or(cysigyr::Vec4f{});
+        return x.x == y.x && x.y == y.y && x.z == y.z && x.w == y.w;
+    }
+    case K::Quatf: {
+        const auto x = a.v.tryGet<cysigyr::Quatf>().value_or(cysigyr::Quatf{});
+        const auto y = b.v.tryGet<cysigyr::Quatf>().value_or(cysigyr::Quatf{});
+        return x.x == y.x && x.y == y.y && x.z == y.z && x.w == y.w;
+    }
+    case K::DVec3: {
+        const auto x = a.v.tryGet<cysigyr::DVec3>().value_or(cysigyr::DVec3{});
+        const auto y = b.v.tryGet<cysigyr::DVec3>().value_or(cysigyr::DVec3{});
+        return x.x == y.x && x.y == y.y && x.z == y.z;
+    }
+    case K::Callable: {
+        const auto x = a.v.tryGet<ScriptCallable>();
+        const auto y = b.v.tryGet<ScriptCallable>();
+        return x && y && x->target() == y->target();
+    }
+    default:
+        break;
+    }
+    return false;
+}
+
+/// Component `index` (x y z w) of a math value.
+std::optional<f64> component(const Value& v, u32 index) {
+    using K = cysigyr::VariantKind;
+    if (v.isObject()) {
+        return std::nullopt;
+    }
+    switch (v.v.kind()) {
+    case K::Vec2f: {
+        const auto x = v.v.tryGet<cysigyr::Vec2f>().value_or(cysigyr::Vec2f{});
+        const f32 c[] = {x.x, x.y};
+        return index < 2 ? std::optional<f64>(c[index]) : std::nullopt;
+    }
+    case K::Vec3f: {
+        const auto x = v.v.tryGet<cysigyr::Vec3f>().value_or(cysigyr::Vec3f{});
+        const f32 c[] = {x.x, x.y, x.z};
+        return index < 3 ? std::optional<f64>(c[index]) : std::nullopt;
+    }
+    case K::Vec4f: {
+        const auto x = v.v.tryGet<cysigyr::Vec4f>().value_or(cysigyr::Vec4f{});
+        const f32 c[] = {x.x, x.y, x.z, x.w};
+        return std::optional<f64>(c[index & 3u]);
+    }
+    case K::Quatf: {
+        const auto x = v.v.tryGet<cysigyr::Quatf>().value_or(cysigyr::Quatf{});
+        const f32 c[] = {x.x, x.y, x.z, x.w};
+        return std::optional<f64>(c[index & 3u]);
+    }
+    case K::DVec3: {
+        const auto x = v.v.tryGet<cysigyr::DVec3>().value_or(cysigyr::DVec3{});
+        const f64 c[] = {x.x, x.y, x.z};
+        return index < 3 ? std::optional<f64>(c[index]) : std::nullopt;
+    }
+    default:
+        break;
+    }
+    return std::nullopt;
+}
+
+// --- Scripts --------------------------------------------------------------------------------------------------------
+
+struct Connection {
+    ObjectHandle object;
+    std::string signal;
+    cysigyr::SignalConnectionId id{};
+};
+
+struct InnerScript {
+    std::string path; ///< the graph's path
+    std::shared_ptr<const TranspiledGraph> code;
+};
+
+struct GraphScript {
+    ScriptModuleHandle handle;
+    std::string path;
+    ScriptContextId context = kDefaultContext;
+    ModuleId owner = cysigyr::kDefaultModuleId;
+    Graph graph;
+    std::shared_ptr<const Program> program;
+    std::optional<Binder> binder;
+    Execution mode = Execution::Interpreted;
+    u64 generation = 1;
+    u32 active = 0; ///< calls of this script in progress
+
+    // Interpreted
+    std::vector<Value> variables;
+    std::unordered_set<u64> held;
+    std::vector<Connection> connections;
+    std::vector<ScriptCallable> callables; ///< per function, made on first use
+
+    // Transpiled
+    ScriptModuleHandle inner{};
+    std::string innerPath;
+    std::shared_ptr<const TranspiledGraph> code;
+};
+
+class NodalRuntime;
+
+struct FunctionTarget {
+    NodalRuntime* runtime = nullptr;
+    u64 script = 0;
+    u32 function = 0;
+    u64 generation = 0;
+};
+
+Result<Variant> callTarget(void* target, cysokl::Span<const Variant> args) noexcept;
+void destroyTarget(void* target) noexcept { delete static_cast<FunctionTarget*>(target); }
+std::string_view describeTarget(const void*) noexcept { return "graph function"; }
+constexpr cysigyr::ScriptCallableOps kFunctionOps{&callTarget, &destroyTarget, &describeTarget};
+
+class MappingHook final : public cysigyr::IScriptDebugHook {
+public:
+    explicit MappingHook(NodalRuntime& runtime) noexcept : runtime_(runtime) {}
+    cysigyr::ScriptDebugAction onBreakpoint(std::string_view, const cysigyr::ScriptStackFrame&,
+                                            cysokl::Span<const cysigyr::ScriptStackFrame>) noexcept override {
+        return cysigyr::ScriptDebugAction::Continue;
+    }
+    void onDiagnostic(const cysigyr::ScriptDiagnostic& diagnostic) noexcept override;
+    void onLimitExceeded(std::string_view runtimeName, std::string_view reason) noexcept override;
+
+private:
+    NodalRuntime& runtime_;
+};
+
+struct Prepared {
+    Graph graph;
+    std::shared_ptr<const Program> program;
+    std::shared_ptr<const ApiSurface> surface;
+};
+
+// --- The runtime ----------------------------------------------------------------------------------------------------
+
+class Activation;
+
+class NodalRuntime final : public INodalRuntime {
+public:
+    explicit NodalRuntime(const NodalRuntimeOptions& options) : options_(options), mappingHook_(*this) {}
+    ~NodalRuntime() override { shutdown(); }
+
+    // --- IBrydRuntime -------------------------------------------------------------------------------------------
+
+    void attach(BrydHost& host) noexcept override {
+        host_ = &host;
+        compiler_ = createGraphCompiler(host);
+    }
+    [[nodiscard]] IScriptCompiler* compiler() noexcept override { return compiler_.get(); }
+    [[nodiscard]] const ICodegenTarget* codegen() const noexcept override { return &paletteTarget(); }
+
+    [[nodiscard]] std::string_view runtimeName() const noexcept override { return kRuntimeName; }
+    [[nodiscard]] std::string_view fileExtension() const noexcept override { return kExtension; }
+    [[nodiscard]] cysigyr::ScriptRuntimeCapabilities capabilities() const noexcept override {
+        using C = cysigyr::ScriptRuntimeCapabilities;
+        return C::HotReload | C::InstructionQuotas | C::ExecutionContexts | C::Breakpoints | C::NodeDebugging;
+    }
+
+    [[nodiscard]] Status initialize(cysigyr::TypeRegistry& registry) override {
+        if (host_ == nullptr) {
+            return Status(ErrorCode::InvalidState, "The nodal runtime must be registered through BrydHost");
+        }
+        registry_ = &registry;
+        return Status::success();
+    }
+
+    void shutdown() noexcept override {
+        std::scoped_lock lock(mutex_);
+        for (auto& [id, script] : scripts_) {
+            teardownInterpreted(*script, /*keepObjects=*/false);
+            teardownTranspiled(*script);
+        }
+        scripts_.clear();
+        (void)tracker_.invalidateAll();
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+        if (luau_ != nullptr) {
+            luau_->shutdown();
+            luau_.reset();
+        }
+#endif
+        inner_.clear();
+        budgets_.clear();
+    }
+
+    [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
+        std::scoped_lock lock(mutex_);
+        CY_TRY_ASSIGN(Prepared prepared, prepare(request));
+        auto script = std::make_unique<GraphScript>();
+        script->handle = ScriptModuleHandle(++nextHandle_);
+        script->path = std::string(request.virtualPath);
+        script->context = request.context;
+        script->owner = request.ownerModule;
+        const Execution mode = prepared.program->hasExecution ? prepared.program->execution : options_.execution;
+        install(*script, std::move(prepared));
+        if (mode == Execution::Transpiled) {
+            CY_TRY(startTranspiled(*script, false));
+            script->mode = Execution::Transpiled;
+        } else {
+            resetVariables(*script);
+        }
+        const ScriptModuleHandle handle = script->handle;
+        scripts_.emplace(handle.value(), std::move(script));
+        return handle;
+    }
+
+    [[nodiscard]] Status hotReloadScript(ScriptModuleHandle handle, const cysigyr::ScriptLoadRequest& request) override {
+        std::scoped_lock lock(mutex_);
+        GraphScript* s = find(handle);
+        if (s == nullptr) {
+            return Status(ErrorCode::NotFound, "Unknown graph");
+        }
+        if (s->active != 0) {
+            return Status(ErrorCode::InvalidState, "A graph cannot be reloaded while it runs");
+        }
+        if (options_.liveEdit == LiveEditPolicy::ProfileRight) {
+            CY_TRY_ASSIGN(const std::shared_ptr<const ApiSurface> surface, host_->surface(s->context));
+            if (!surface->profile().has(ProfileRights::LiveEditing)) {
+                report(diagnostic(*s, {}, {}, "nodal:live-edit",
+                                  "live editing is not a right of the profile '" + surface->profile().desc.name + "'"));
+                return Status(ErrorCode::PermissionDenied, "Live editing is not a right of this graph's profile");
+            }
+        }
+        cysigyr::ScriptLoadRequest r = request;
+        r.context = s->context;
+        CY_TRY_ASSIGN(Prepared prepared, prepare(r));
+        Execution target = prepared.program->hasExecution ? prepared.program->execution : s->mode;
+        if (s->mode == Execution::Transpiled && options_.liveEditInterprets) {
+            target = Execution::Interpreted;
+        }
+        return replace(*s, std::move(prepared), target);
+    }
+
+    [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
+        std::scoped_lock lock(mutex_);
+        const auto it = scripts_.find(handle.value());
+        if (it == scripts_.end()) {
+            return Status(ErrorCode::NotFound, "Unknown graph");
+        }
+        if (it->second->active != 0) {
+            return Status(ErrorCode::InvalidState, "A graph cannot be unloaded while it runs");
+        }
+        teardownInterpreted(*it->second, false);
+        teardownTranspiled(*it->second);
+        scripts_.erase(it);
+        return Status::success();
+    }
+
+    void tick(f32 deltaSeconds) override {
+        std::scoped_lock lock(mutex_);
+        (void)tracker_.prune();
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+        if (luau_ != nullptr) {
+            luau_->tick(deltaSeconds);
+        }
+#else
+        (void)deltaSeconds;
+#endif
+    }
+
+    [[nodiscard]] Result<Variant> invokeExport(ScriptModuleHandle handle, std::string_view exportName,
+                                               cysokl::Span<const Variant> args) override {
+        std::scoped_lock lock(mutex_);
+        GraphScript* s = find(handle);
+        if (s == nullptr) {
+            return Status(ErrorCode::NotFound, "Unknown graph");
+        }
+        if (exportName.starts_with("__")) {
+            return Status(ErrorCode::NotFound, "Unknown export");
+        }
+        invocations_.fetch_add(1, std::memory_order_relaxed);
+        if (s->mode == Execution::Transpiled) {
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+            return luau_->invokeExport(s->inner, exportName, args);
+#endif
+        }
+        const u32 fn = s->program->findFunction(exportName);
+        if (fn == kNone || !s->program->functions[fn].exported) {
+            return Status(ErrorCode::NotFound, "Unknown export");
+        }
+        return invoke(*s, fn, args);
+    }
+
+    void setLimits(const cysigyr::ScriptLimits& limits) noexcept override {
+        std::scoped_lock lock(mutex_);
+        limits_[kDefaultContext] = limits;
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+        if (luau_ != nullptr) {
+            luau_->setLimits(limits);
+        }
+#endif
+    }
+
+    void setContextLimits(ScriptContextId context, const cysigyr::ScriptLimits& limits) override {
+        std::scoped_lock lock(mutex_);
+        limits_[context] = limits;
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+        if (luau_ != nullptr) {
+            luau_->setContextLimits(context, limits);
+        }
+#endif
+    }
+
+    void clearContextLimits(ScriptContextId context) noexcept override {
+        std::scoped_lock lock(mutex_);
+        if (context != kDefaultContext) {
+            limits_.erase(context);
+            if (const auto it = budgets_.find(context); it != budgets_.end() && it->second.depth == 0) {
+                budgets_.erase(it);
+            }
+        }
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+        if (luau_ != nullptr) {
+            luau_->clearContextLimits(context);
+        }
+#endif
+    }
+
+    void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override { hook_.store(hook, std::memory_order_release); }
+
+    void addBreakpoint(const cysigyr::ScriptBreakpoint& bp) override {
+        if (bp.nodeId.empty()) {
+            return; // line breakpoints belong to text languages
+        }
+        std::scoped_lock lock(mutex_);
+        breakpoints_.push_back(bp);
+    }
+
+    void clearBreakpoints() noexcept override {
+        std::scoped_lock lock(mutex_);
+        breakpoints_.clear();
+        stepping_ = Stepping::None;
+    }
+
+    void onModuleUnregistered(ModuleId moduleId) noexcept override {
+        // Interpreted graphs rebuild their program against the new surface on their next call.
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+        std::scoped_lock lock(mutex_);
+        if (luau_ != nullptr) {
+            luau_->onModuleUnregistered(moduleId);
+        }
+#else
+        (void)moduleId;
+#endif
+    }
+
+    [[nodiscard]] cysigyr::ScriptRuntimeStats stats() const noexcept override {
+        cysigyr::ScriptRuntimeStats s{};
+        {
+            std::scoped_lock lock(mutex_);
+            s.loadedModules = scripts_.size();
+        }
+        s.totalInvocations = invocations_.load(std::memory_order_relaxed);
+        s.limitViolations = violations_.load(std::memory_order_relaxed);
+        return s;
+    }
+
+    // --- INodalRuntime ------------------------------------------------------------------------------------------
+
+    [[nodiscard]] Result<Execution> execution(ScriptModuleHandle handle) const override {
+        std::scoped_lock lock(mutex_);
+        const auto it = scripts_.find(handle.value());
+        if (it == scripts_.end()) {
+            return Status(ErrorCode::NotFound, "Unknown graph");
+        }
+        return it->second->mode;
+    }
+
+    [[nodiscard]] Status setExecution(ScriptModuleHandle handle, Execution mode) override {
+        std::scoped_lock lock(mutex_);
+        GraphScript* s = find(handle);
+        if (s == nullptr) {
+            return Status(ErrorCode::NotFound, "Unknown graph");
+        }
+        if (s->active != 0) {
+            return Status(ErrorCode::InvalidState, "A graph cannot change mode while it runs");
+        }
+        if (s->mode == mode) {
+            return Status::success();
+        }
+        Prepared same{s->graph, s->program, s->program->surface};
+        return replace(*s, std::move(same), mode);
+    }
+
+    // --- Used by activations, callables and the mapping hook ------------------------------------------------------
+
+    enum class Stepping : u8 { None, Next, Out };
+
+    struct Budget {
+        u32 depth = 0;
+        u64 steps = 0;
+        bool hit = false;
+        ErrorCode code = ErrorCode::Timeout;
+        Clock::time_point deadline{};
+        cysigyr::ScriptLimits limits{};
+    };
+
+    [[nodiscard]] BrydHost& host() const noexcept { return *host_; }
+
+    Status step(GraphScript& s) {
+        Budget& b = budgets_[s.context];
+        if (b.hit) {
+            return limitStatus(b);
+        }
+        ++b.steps;
+        if (b.limits.maxInstructions != 0 && b.steps > b.limits.maxInstructions) {
+            return limitHit(b, ErrorCode::Timeout, "instruction budget");
+        }
+        if (b.limits.maxExecutionTimeUs != 0 && (b.steps & 63u) == 0 && Clock::now() > b.deadline) {
+            return limitHit(b, ErrorCode::Timeout, "time budget");
+        }
+        return Status::success();
+    }
+
+    /// Before an exec node runs: breakpoints and stepping.
+    Status maybeStop(const GraphScript& s, const Node& n) {
+        if (breakpoints_.empty() && stepping_ == Stepping::None) {
+            return Status::success();
+        }
+        bool stop = stepping_ == Stepping::Next || (stepping_ == Stepping::Out && frames_.size() < stepOutDepth_);
+        for (const cysigyr::ScriptBreakpoint& bp : breakpoints_) {
+            stop = stop || (bp.enabled && bp.nodeId == n.id && (bp.virtualPath.empty() || bp.virtualPath == s.path));
+        }
+        if (!stop) {
+            return Status::success();
+        }
+        cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire);
+        if (hook == nullptr) {
+            stepping_ = Stepping::None;
+            return Status::success();
+        }
+        std::vector<cysigyr::ScriptStackFrame> stack(frames_.rbegin(), frames_.rend());
+        const cysigyr::ScriptDebugAction action =
+            hook->onBreakpoint(kRuntimeName, stack.front(), cysokl::Span<const cysigyr::ScriptStackFrame>(stack.data(), stack.size()));
+        switch (action) {
+        case cysigyr::ScriptDebugAction::Continue:
+            stepping_ = Stepping::None;
+            break;
+        case cysigyr::ScriptDebugAction::StepOver:
+        case cysigyr::ScriptDebugAction::StepInto:
+            stepping_ = Stepping::Next;
+            break;
+        case cysigyr::ScriptDebugAction::StepOut:
+            stepping_ = Stepping::Out;
+            stepOutDepth_ = frames_.size();
+            break;
+        case cysigyr::ScriptDebugAction::Abort:
+            stepping_ = Stepping::None;
+            return Status(ErrorCode::Cancelled, "Graph run aborted by the debugger");
+        }
+        return Status::success();
+    }
+
+    std::vector<cysigyr::ScriptStackFrame>& frames() noexcept { return frames_; }
+
+    /// A C++ value entering a script.
+    Result<Value> fromCpp(GraphScript& s, const Variant& v) {
+        using K = cysigyr::VariantKind;
+        switch (v.kind()) {
+        case K::TypedPtr:
+        case K::ConstTypedPtr: {
+            CY_TRY_ASSIGN(Binder::Wrapped w, s.binder->wrapResult(v, Ownership::Engine));
+            if (!w.handle.isValid()) {
+                return Value{};
+            }
+            adopt(s, w.handle);
+            return Value{Variant(), w.handle.bits()};
+        }
+        case K::Void:
+        case K::Bool:
+        case K::I8:
+        case K::I16:
+        case K::I32:
+        case K::I64:
+        case K::U8:
+        case K::U16:
+        case K::U32:
+        case K::U64:
+        case K::F32:
+        case K::F64:
+        case K::StringView:
+        case K::OwnedString:
+        case K::Name:
+        case K::Enum:
+        case K::Vec2f:
+        case K::Vec3f:
+        case K::Vec4f:
+        case K::Quatf:
+        case K::DVec3:
+        case K::Callable:
+            return Value{detail::normalizeLiteral(v), 0};
+        default:
+            break;
+        }
+        return Status(ErrorCode::NotSupported, "This C++ value cannot cross to a graph yet");
+    }
+
+    /// A script value leaving for C++.
+    Result<Variant> toCpp(GraphScript& s, const Value& v) {
+        if (v.isObject()) {
+            return s.binder->objectArg(ObjectHandle::fromBits(v.object));
+        }
+        if (v.v.kind() == cysigyr::VariantKind::F64) {
+            const f64 d = v.v.asF64().value_or(0.0);
+            if (std::floor(d) == d && std::abs(d) <= kMaxExactInteger) {
+                return Variant(static_cast<i64>(d));
+            }
+        }
+        return v.v;
+    }
+
+    /// One reference per object per script: an extra one is given back.
+    void adopt(GraphScript& s, ObjectHandle h) {
+        if (!s.held.insert(h.bits()).second) {
+            (void)host_->objects().release(h);
+        }
+    }
+
+    Result<ScriptCallable> callableFor(GraphScript& s, u32 function) {
+        if (s.callables.size() < s.program->functions.size()) {
+            s.callables.resize(s.program->functions.size());
+        }
+        ScriptCallable& c = s.callables[function];
+        if (c.isNull() || !c.isValid()) {
+            auto* target = new FunctionTarget{this, s.handle.value(), function, s.generation};
+            CY_TRY_ASSIGN(c, tracker_.make(s.handle, kFunctionOps, target)); // destroys target on failure
+        }
+        return c;
+    }
+
+    Status connect(GraphScript& s, const ExposedType& type, std::string_view signal, ObjectHandle self,
+                   ScriptCallable handler) {
+        const ModuleId owner = CallableTracker::ownerOf(kRuntimeName, s.handle);
+        CY_TRY_ASSIGN(const cysigyr::SignalConnectionId id, s.binder->connect(type, signal, self, std::move(handler), owner));
+        CY_TRY(host_->objects().retain(self)); // the connection keeps its own reference
+        s.connections.push_back(Connection{self, std::string(signal), id});
+        return Status::success();
+    }
+
+    Result<Variant> callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args) {
+        std::scoped_lock lock(mutex_);
+        GraphScript* s = find(ScriptModuleHandle(target.script));
+        if (s == nullptr || s->generation != target.generation || s->mode != Execution::Interpreted ||
+            target.function >= s->program->functions.size()) {
+            return Status(ErrorCode::InvalidState, "This graph function belongs to a graph that was reloaded or unloaded");
+        }
+        return invoke(*s, target.function, args);
+    }
+
+    void innerDiagnostic(cysigyr::ScriptDiagnostic d) {
+        if (const auto it = inner_.find(d.virtualPath); it != inner_.end()) {
+            d.virtualPath = it->second.path;
+            if (it->second.code != nullptr) {
+                d.nodeId = std::string(it->second.code->nodeAt(d.line));
+            }
+            d.line = 0;
+            d.column = 0;
+            if (d.code.starts_with("luau:")) {
+                d.code = "nodal:" + d.code.substr(5);
+            }
+        }
+        d.runtimeName = std::string(kRuntimeName);
+        report(d);
+    }
+
+    void innerLimit(std::string_view reason) {
+        violations_.fetch_add(1, std::memory_order_relaxed);
+        if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
+            hook->onLimitExceeded(kRuntimeName, reason);
+        }
+    }
+
+private:
+    friend class Activation;
+
+    GraphScript* find(ScriptModuleHandle handle) const noexcept {
+        const auto it = scripts_.find(handle.value());
+        return it != scripts_.end() ? it->second.get() : nullptr;
+    }
+
+    cysigyr::ScriptLimits limitsFor(ScriptContextId context) const {
+        if (const auto it = limits_.find(context); it != limits_.end()) {
+            return it->second;
+        }
+        if (const auto it = limits_.find(kDefaultContext); it != limits_.end()) {
+            return it->second;
+        }
+        return cysigyr::ScriptLimits::sandboxed();
+    }
+
+    Status limitStatus(const Budget& b) const {
+        return b.code == ErrorCode::Overflow ? Status(ErrorCode::Overflow, "Graph exceeded its call depth limit")
+                                             : Status(ErrorCode::Timeout, "Graph exceeded its execution limits");
+    }
+
+    Status limitHit(Budget& b, ErrorCode code, std::string_view reason) {
+        b.hit = true;
+        b.code = code;
+        violations_.fetch_add(1, std::memory_order_relaxed);
+        if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
+            hook->onLimitExceeded(kRuntimeName, reason);
+        }
+        return limitStatus(b);
+    }
+
+    void report(const cysigyr::ScriptDiagnostic& d) const {
+        if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
+            hook->onDiagnostic(d);
+        }
+    }
+
+    static cysigyr::ScriptDiagnostic diagnostic(std::string_view path, std::string_view function, std::string_view node,
+                                                std::string_view code, std::string_view message) {
+        cysigyr::ScriptDiagnostic d{};
+        d.severity = cysigyr::ScriptDiagnosticSeverity::Error;
+        d.runtimeName = std::string(kRuntimeName);
+        d.virtualPath = std::string(path);
+        d.nodeId = std::string(node);
+        d.code = std::string(code);
+        d.message = function.empty() ? std::string(message) : "function '" + std::string(function) + "': " + std::string(message);
+        return d;
+    }
+
+    static cysigyr::ScriptDiagnostic diagnostic(const GraphScript& s, std::string_view function, std::string_view node,
+                                                std::string_view code, std::string_view message) {
+        return diagnostic(s.path, function, node, code, message);
+    }
+
+    void reportIssues(std::string_view path, const std::vector<GraphIssue>& issues) const {
+        for (const GraphIssue& i : issues) {
+            report(diagnostic(path, i.function, i.nodeId, i.code, i.message));
+        }
+    }
+
+    /// Parses and checks a graph against the request's context.
+    Result<Prepared> prepare(const cysigyr::ScriptLoadRequest& request) {
+        if (host_ == nullptr) {
+            return Status(ErrorCode::InvalidState, "The nodal runtime is not attached to a BrydHost");
+        }
+        if (request.kind == cysigyr::ScriptSourceKind::PrecompiledBytecode) {
+            return Status(ErrorCode::NotSupported, "Graphs are loaded from their JSON (TextSource or GraphJson)");
+        }
+        const std::string_view text(reinterpret_cast<const char*>(request.payload.data()), request.payload.size());
+        std::vector<GraphIssue> issues;
+        Result<Graph> graph = Graph::parse(text, &issues);
+        if (graph.failed()) {
+            reportIssues(request.virtualPath, issues);
+            return graph.status();
+        }
+        CY_TRY_ASSIGN(std::shared_ptr<const ApiSurface> surface, host_->surface(request.context));
+        std::unique_ptr<Program> program = detail::buildProgram(graph.value(), *surface, issues);
+        if (!issues.empty()) {
+            reportIssues(request.virtualPath, issues);
+            return Status(ErrorCode::InvalidData, "Invalid graph (see the diagnostics)");
+        }
+        program->surface = surface;
+        return Prepared{std::move(graph).value(), std::shared_ptr<const Program>(std::move(program)), std::move(surface)};
+    }
+
+    void install(GraphScript& s, Prepared prepared) {
+        s.graph = std::move(prepared.graph);
+        s.program = std::move(prepared.program);
+        s.binder.emplace(*host_, std::move(prepared.surface));
+    }
+
+    void resetVariables(GraphScript& s) {
+        s.variables.clear();
+        for (const detail::Variable& v : s.program->variables) {
+            s.variables.push_back(Value{v.initial, 0});
+        }
+    }
+
+    /// Rebuilds the program when the profile's surface changed (a C++ module or library went away, for example).
+    Status refreshProgram(GraphScript& s) {
+        CY_TRY(s.binder->refresh());
+        if (s.binder->sharedSurface() == s.program->surface) {
+            return Status::success();
+        }
+        std::vector<GraphIssue> issues;
+        std::unique_ptr<Program> program = detail::buildProgram(s.graph, *s.binder->sharedSurface(), issues);
+        if (!issues.empty()) {
+            reportIssues(s.path, issues);
+            return Status(ErrorCode::InvalidState, "The graph no longer matches its profile (see the diagnostics)");
+        }
+        program->surface = s.binder->sharedSurface();
+        s.program = std::shared_ptr<const Program>(std::move(program));
+        return Status::success();
+    }
+
+    Result<Variant> invoke(GraphScript& s, u32 function, cysokl::Span<const Variant> args);
+
+    /// Releases the references no variable keeps (no call of the script is running).
+    void sweep(GraphScript& s) {
+        std::unordered_set<u64> keep;
+        for (const Value& v : s.variables) {
+            if (v.isObject()) {
+                keep.insert(v.object);
+            }
+        }
+        for (auto it = s.held.begin(); it != s.held.end();) {
+            if (!keep.contains(*it)) {
+                (void)host_->objects().release(ObjectHandle::fromBits(*it));
+                it = s.held.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    /// Releases connections and callables, and the object references unless `keepObjects`.
+    void teardownInterpreted(GraphScript& s, bool keepObjects) noexcept {
+        for (const Connection& c : s.connections) {
+            if (auto type = s.binder->typeOf(c.object); type.ok()) {
+                (void)s.binder->disconnect(*type.value(), c.signal, c.object, c.id);
+            }
+            (void)host_->objects().release(c.object);
+        }
+        s.connections.clear();
+        (void)tracker_.invalidateModule(s.handle);
+        s.callables.clear();
+        if (!keepObjects) {
+            for (const u64 h : s.held) {
+                (void)host_->objects().release(ObjectHandle::fromBits(h));
+            }
+            s.held.clear();
+            s.variables.clear();
+        }
+    }
+
+    void teardownTranspiled(GraphScript& s) noexcept {
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+        if (s.inner.isValid() && luau_ != nullptr) {
+            (void)luau_->unloadScript(s.inner);
+        }
+#endif
+        if (!s.innerPath.empty()) {
+            inner_.erase(s.innerPath);
+        }
+        s.inner = {};
+        s.code.reset();
+    }
+
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+    Status ensureLuau() {
+        if (luau_ != nullptr) {
+            return Status::success();
+        }
+        if (registry_ == nullptr) {
+            return Status(ErrorCode::InvalidState, "The nodal runtime is not initialized");
+        }
+        luau::LuauRuntimeOptions options{};
+        options.runtimeName = std::string(kInnerRuntimeName);
+        options.allowBytecode = false;
+        std::unique_ptr<IBrydRuntime> rt = luau::createLuauRuntime(options);
+        rt->attach(*host_);
+        CY_TRY(rt->initialize(*registry_));
+        rt->setDebugHook(&mappingHook_);
+        for (const auto& [context, limits] : limits_) {
+            if (context == kDefaultContext) {
+                rt->setLimits(limits);
+            } else {
+                rt->setContextLimits(context, limits);
+            }
+        }
+        luau_ = std::move(rt);
+        return Status::success();
+    }
+#endif
+
+    /// Transpiles the script's program and loads it (or hot reloads it when `reload`).
+    Status startTranspiled(GraphScript& s, bool reload) {
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+        CY_TRY(ensureLuau());
+        std::vector<GraphIssue> issues;
+        TranspileOptions options{};
+        options.sourcePath = s.path;
+        Result<TranspiledGraph> code = detail::transpile(*s.program, options, issues);
+        if (code.failed()) {
+            reportIssues(s.path, issues);
+            return code.status();
+        }
+        auto shared = std::make_shared<const TranspiledGraph>(std::move(code).value());
+        const std::string innerPath = std::string(kInnerPrefix) + std::to_string(s.handle.value());
+        cysigyr::ScriptLoadRequest r{};
+        r.virtualPath = innerPath;
+        r.payload = cysokl::ByteSpan(reinterpret_cast<const std::byte*>(shared->luau.data()), shared->luau.size());
+        r.kind = cysigyr::ScriptSourceKind::TextSource;
+        r.ownerModule = s.owner;
+        r.context = s.context;
+        const auto previous = inner_.find(innerPath);
+        std::optional<InnerScript> saved;
+        if (previous != inner_.end()) {
+            saved = previous->second;
+        }
+        inner_[innerPath] = InnerScript{s.path, shared};
+        if (reload) {
+            if (Status st = luau_->hotReloadScript(s.inner, r); st.failed()) {
+                if (saved) {
+                    inner_[innerPath] = *saved;
+                }
+                return st;
+            }
+        } else {
+            Result<ScriptModuleHandle> h = luau_->loadScript(r);
+            if (h.failed()) {
+                if (saved) {
+                    inner_[innerPath] = *saved;
+                } else {
+                    inner_.erase(innerPath);
+                }
+                return h.status();
+            }
+            s.inner = h.value();
+        }
+        s.innerPath = innerPath;
+        s.code = std::move(shared);
+        return Status::success();
+#else
+        (void)reload;
+        report(diagnostic(s, {}, {}, "nodal:transpile", "this build has no Luau: transpiled graphs cannot run"));
+        return Status(ErrorCode::NotSupported, "This build has no Luau: transpiled graphs cannot run");
+#endif
+    }
+
+    /// The values of the script's variables, by name (functions are not carried).
+    std::vector<std::pair<std::string, Value>> takeVariables(GraphScript& s) {
+        std::vector<std::pair<std::string, Value>> out;
+        for (usize i = 0; i < s.program->variables.size(); ++i) {
+            const std::string& name = s.program->variables[i].name;
+            Value v{};
+            if (s.mode == Execution::Interpreted) {
+                if (i < s.variables.size()) {
+                    v = s.variables[i];
+                }
+            } else {
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+                const Variant key = Variant::fromOwnedString(name);
+                Result<Variant> r = luau_->invokeExport(s.inner, "__cybryd_get", cysokl::Span<const Variant>(&key, 1));
+                if (r.failed()) {
+                    continue;
+                }
+                Result<Value> value = fromCpp(s, r.value());
+                if (value.failed()) {
+                    continue;
+                }
+                v = std::move(value).value();
+#endif
+            }
+            if (v.v.kind() == cysigyr::VariantKind::Callable) {
+                v = Value{};
+            }
+            out.emplace_back(name, std::move(v));
+        }
+        return out;
+    }
+
+    void putVariables(GraphScript& s, const std::vector<std::pair<std::string, Value>>& values) {
+        for (const auto& [name, value] : values) {
+            const u32 i = s.program->findVariable(name);
+            if (i == kNone) {
+                continue;
+            }
+            const detail::PinType t = s.program->variables[i].type;
+            const bool fits = t.kind == detail::VType::Any || value.v.kind() == cysigyr::VariantKind::Void ||
+                              (t.kind == detail::VType::Object) == value.isObject();
+            if (!fits) {
+                continue;
+            }
+            if (s.mode == Execution::Interpreted) {
+                s.variables[i] = value;
+            } else {
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+                Result<Variant> v = toCpp(s, value);
+                if (v.ok()) {
+                    const Variant args[] = {Variant::fromOwnedString(name), std::move(v).value()};
+                    (void)luau_->invokeExport(s.inner, "__cybryd_set", cysokl::Span<const Variant>(args, 2));
+                }
+#endif
+            }
+        }
+    }
+
+    /// New program and/or mode for a loaded script; the variables keep their values. On failure the script keeps
+    /// running its previous version.
+    Status replace(GraphScript& s, Prepared prepared, Execution target) {
+        std::vector<std::pair<std::string, Value>> carried = takeVariables(s);
+        if (target == Execution::Interpreted) {
+            teardownInterpreted(s, /*keepObjects=*/true);
+            if (s.mode == Execution::Transpiled) {
+                teardownTranspiled(s);
+            }
+            install(s, std::move(prepared));
+            s.mode = Execution::Interpreted;
+            ++s.generation;
+            resetVariables(s);
+            putVariables(s, carried);
+            sweep(s);
+            return Status::success();
+        }
+        // Transpiled: load the new code before dropping the old state.
+        GraphScript next{};
+        next.handle = s.handle;
+        next.path = s.path;
+        next.context = s.context;
+        next.owner = s.owner;
+        next.inner = s.inner;
+        install(next, std::move(prepared));
+        if (Status st = startTranspiled(next, /*reload=*/s.mode == Execution::Transpiled); st.failed()) {
+            return st;
+        }
+        teardownInterpreted(s, /*keepObjects=*/true);
+        s.graph = std::move(next.graph);
+        s.program = std::move(next.program);
+        s.binder = std::move(next.binder);
+        s.inner = next.inner;
+        s.innerPath = next.innerPath;
+        s.code = std::move(next.code);
+        s.mode = Execution::Transpiled;
+        ++s.generation;
+        putVariables(s, carried);
+        carried.clear();
+        s.variables.clear();
+        sweep(s); // the Luau VM holds its own references now
+        return Status::success();
+    }
+
+    NodalRuntimeOptions options_;
+    BrydHost* host_ = nullptr;
+    cysigyr::TypeRegistry* registry_ = nullptr;
+    std::unique_ptr<IScriptCompiler> compiler_;
+    CallableTracker tracker_;
+    MappingHook mappingHook_;
+    std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
+    std::atomic<u64> invocations_{0};
+    std::atomic<u64> violations_{0};
+    mutable std::recursive_mutex mutex_; // graphs call C++, which may call back (callables, nested loads)
+    std::unordered_map<u64, std::unique_ptr<GraphScript>> scripts_;
+    u64 nextHandle_ = 0;
+    std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
+    std::unordered_map<ScriptContextId, Budget> budgets_;
+    std::vector<cysigyr::ScriptBreakpoint> breakpoints_;
+    Stepping stepping_ = Stepping::None;
+    usize stepOutDepth_ = 0;
+    std::vector<cysigyr::ScriptStackFrame> frames_;
+    std::unordered_map<std::string, InnerScript> inner_;
+#if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
+    std::unique_ptr<IBrydRuntime> luau_;
+#endif
+};
+
+// --- One call of a graph function -------------------------------------------------------------------------------------
+
+class Activation {
+public:
+    Activation(NodalRuntime& rt, GraphScript& s, std::shared_ptr<const Program> program, u32 function)
+        : rt_(rt), s_(s), program_(std::move(program)), f_(program_->functions[function]) {}
+
+    u32 failed = kNone;
+    std::string message;
+
+    [[nodiscard]] const Function& function() const noexcept { return f_; }
+
+    Result<Value> run(const std::vector<Value>& params) {
+        if (f_.entry == kNone) {
+            return Value{};
+        }
+        auto& frames = rt_.frames();
+        cysigyr::ScriptStackFrame frame{};
+        frame.functionName = f_.name;
+        frame.virtualPath = s_.path;
+        frame.frameId = frames.size() + 1;
+        frames.push_back(std::move(frame));
+        frameIndex_ = frames.size() - 1;
+        Result<Value> r = body(params);
+        frames.pop_back();
+        return r;
+    }
+
+private:
+    struct Loop {
+        u32 node = kNone;
+        f64 i = 0.0;
+        f64 last = 0.0;
+    };
+
+    Result<Value> body(const std::vector<Value>& params) {
+        slots_.assign(f_.slotCount, Value{});
+        mark_.assign(f_.nodes.size(), 0);
+        cache_.assign(f_.nodes.size(), Value{});
+        const Node& entry = f_.nodes[f_.entry];
+        for (usize i = 0; i < entry.outputs.size(); ++i) {
+            slots_[entry.slots[i]] = i < params.size() ? params[i] : Value{};
+        }
+        std::vector<Loop> loops;
+        u32 cur = entry.next[0];
+        for (;;) {
+            if (cur == kNone) {
+                if (loops.empty()) {
+                    return Value{};
+                }
+                const u32 index = loops.back().node;
+                const Node& n = f_.nodes[index];
+                if (Status st = enter(index, false); st.failed()) {
+                    return st;
+                }
+                if (n.kind == NodeKind::While) {
+                    Result<Value> c = input(n, 0);
+                    if (c.failed()) {
+                        return fail(index, c.status());
+                    }
+                    if (truthy(c.value())) {
+                        cur = n.next[0];
+                    } else {
+                        loops.pop_back();
+                        cur = n.next[1];
+                    }
+                } else {
+                    Loop& l = loops.back();
+                    l.i += 1.0;
+                    if (l.i <= l.last) {
+                        slots_[n.slots[0]] = number(l.i);
+                        cur = n.next[0];
+                    } else {
+                        loops.pop_back();
+                        cur = n.next[1];
+                    }
+                }
+                continue;
+            }
+            const u32 index = cur;
+            const Node& n = f_.nodes[index];
+            if (Status st = enter(index, true); st.failed()) {
+                return st;
+            }
+            cur = kNone;
+            switch (n.kind) {
+            case NodeKind::Return: {
+                if (n.inputs[0].from == Input::From::Nothing) {
+                    return Value{};
+                }
+                Result<Value> v = input(n, 0);
+                if (v.failed()) {
+                    return fail(index, v.status());
+                }
+                return v;
+            }
+            case NodeKind::VarSet: {
+                Result<Value> v = input(n, 0);
+                if (v.failed()) {
+                    return fail(index, v.status());
+                }
+                s_.variables[n.index] = v.value();
+                slots_[n.slots[0]] = std::move(v).value();
+                cur = n.next[0];
+                break;
+            }
+            case NodeKind::Branch: {
+                Result<Value> c = input(n, 0);
+                if (c.failed()) {
+                    return fail(index, c.status());
+                }
+                cur = truthy(c.value()) ? n.next[0] : n.next[1];
+                break;
+            }
+            case NodeKind::While: {
+                Result<Value> c = input(n, 0);
+                if (c.failed()) {
+                    return fail(index, c.status());
+                }
+                if (truthy(c.value())) {
+                    loops.push_back(Loop{index, 0.0, 0.0});
+                    cur = n.next[0];
+                } else {
+                    cur = n.next[1];
+                }
+                break;
+            }
+            case NodeKind::For: {
+                Result<Value> a = input(n, 0);
+                if (a.failed()) {
+                    return fail(index, a.status());
+                }
+                Result<Value> b = input(n, 1);
+                if (b.failed()) {
+                    return fail(index, b.status());
+                }
+                const std::optional<f64> first = asNumber(a.value());
+                const std::optional<f64> last = asNumber(b.value());
+                if (!first || !last) {
+                    return fail(index, scriptError("number expected for 'for' " + std::string(!first ? "first" : "last") +
+                                                   ", got " + typeName(!first ? a.value() : b.value())));
+                }
+                if (*first <= *last) {
+                    loops.push_back(Loop{index, *first, *last});
+                    slots_[n.slots[0]] = number(*first);
+                    cur = n.next[0];
+                } else {
+                    cur = n.next[1];
+                }
+                break;
+            }
+            case NodeKind::Call: {
+                Result<Value> r = call(n);
+                if (r.failed()) {
+                    return fail(index, r.status());
+                }
+                if (n.hasResult) {
+                    slots_[n.slots[0]] = std::move(r).value();
+                }
+                cur = n.next[0];
+                break;
+            }
+            case NodeKind::Set: {
+                Result<ObjectHandle> self = object(n);
+                if (self.failed()) {
+                    return fail(index, self.status());
+                }
+                Result<Value> v = input(n, 1);
+                if (v.failed()) {
+                    return fail(index, v.status());
+                }
+                Result<Variant> cpp = rt_.toCpp(s_, v.value());
+                if (cpp.failed()) {
+                    return fail(index, api(cpp.status()));
+                }
+                if (Status st = s_.binder->set(*n.type, n.member, self.value(), cpp.value()); st.failed()) {
+                    return fail(index, api(st));
+                }
+                cur = n.next[0];
+                break;
+            }
+            case NodeKind::New: {
+                Result<ObjectHandle> h = s_.binder->construct(*n.type);
+                if (h.failed()) {
+                    return fail(index, api(h.status()));
+                }
+                rt_.adopt(s_, h.value());
+                slots_[n.slots[0]] = Value{Variant(), h.value().bits()};
+                cur = n.next[0];
+                break;
+            }
+            case NodeKind::Connect: {
+                Result<ObjectHandle> self = object(n);
+                if (self.failed()) {
+                    return fail(index, self.status());
+                }
+                Result<Value> handler = input(n, 1);
+                if (handler.failed()) {
+                    return fail(index, handler.status());
+                }
+                std::optional<ScriptCallable> fn = handler.value().isObject()
+                                                       ? std::nullopt
+                                                       : handler.value().v.tryGet<ScriptCallable>();
+                if (!fn || fn->isNull()) {
+                    return fail(index, scriptError("connect needs a function, got " + typeName(handler.value())));
+                }
+                if (Status st = rt_.connect(s_, *n.type, n.member, self.value(), std::move(*fn)); st.failed()) {
+                    return fail(index, api(st));
+                }
+                cur = n.next[0];
+                break;
+            }
+            case NodeKind::Fail: {
+                Result<Value> m = input(n, 0);
+                if (m.failed()) {
+                    return fail(index, m.status());
+                }
+                const std::optional<std::string_view> text = asString(m.value());
+                return fail(index, scriptError(text ? std::string(*text) : "graph failure (" + typeName(m.value()) + ")"));
+            }
+            default:
+                break;
+            }
+        }
+    }
+
+    /// A node starts running: budget, breakpoint, fresh pure values.
+    Status enter(u32 index, bool fresh) {
+        ++gen_;
+        touched_.clear();
+        rt_.frames()[frameIndex_].nodeId = f_.nodes[index].id;
+        if (Status st = rt_.step(s_); st.failed()) {
+            return fail(index, st);
+        }
+        if (fresh) {
+            if (Status st = rt_.maybeStop(s_, f_.nodes[index]); st.failed()) {
+                message = st.message();
+                return fail(index, st);
+            }
+        }
+        return Status::success();
+    }
+
+    Status fail(u32 index, Status status) {
+        if (failed == kNone) {
+            failed = index;
+        }
+        if (message.empty()) {
+            message = status.message() != nullptr ? status.message() : "error";
+        }
+        return status;
+    }
+
+    Status scriptError(std::string text) {
+        message = std::move(text);
+        return Status(ErrorCode::Internal, kScriptError);
+    }
+
+    Status api(Status status) {
+        message = status.message() != nullptr ? status.message() : "API call failed";
+        return status;
+    }
+
+    Result<Value> input(const Node& n, u32 i) {
+        const Input& in = n.inputs[i];
+        switch (in.from) {
+        case Input::From::Nothing:
+            return Value{};
+        case Input::From::Literal:
+        case Input::From::Default:
+            return Value{in.literal, 0};
+        case Input::From::Node:
+            break;
+        }
+        const Node& p = f_.nodes[in.node];
+        if (p.exec) {
+            return slots_[p.slots[in.pin]];
+        }
+        return pure(in.node);
+    }
+
+    Result<Value> pure(u32 index) {
+        if (mark_[index] == gen_) {
+            return cache_[index];
+        }
+        if (Status st = rt_.step(s_); st.failed()) {
+            return fail(index, st);
+        }
+        Result<Value> r = evaluate(f_.nodes[index]);
+        if (r.failed()) {
+            return fail(index, r.status());
+        }
+        mark_[index] = gen_;
+        cache_[index] = r.value();
+        touched_.push_back(index);
+        return r;
+    }
+
+    Result<Value> evaluate(const Node& n) {
+        switch (n.kind) {
+        case NodeKind::Const:
+        case NodeKind::Enum:
+            return Value{n.constant, 0};
+        case NodeKind::VarGet:
+            return s_.variables[n.index];
+        case NodeKind::Function: {
+            CY_TRY_ASSIGN(ScriptCallable c, rt_.callableFor(s_, n.index));
+            return Value{Variant(std::move(c)), 0};
+        }
+        case NodeKind::Get: {
+            CY_TRY_ASSIGN(const ObjectHandle self, object(n));
+            Result<Variant> v = s_.binder->get(*n.type, n.member, self);
+            if (v.failed()) {
+                return api(v.status());
+            }
+            Result<Value> value = rt_.fromCpp(s_, v.value());
+            if (value.failed()) {
+                return api(value.status());
+            }
+            return value;
+        }
+        case NodeKind::Call:
+            return call(n);
+        case NodeKind::Make: {
+            f64 c[4] = {0, 0, 0, 0};
+            for (u32 k = 0; k < n.inputs.size(); ++k) {
+                CY_TRY_ASSIGN(const Value v, input(n, k));
+                const std::optional<f64> d = asNumber(v);
+                if (!d) {
+                    return scriptError("number expected for make, got " + typeName(v));
+                }
+                c[k] = *d;
+            }
+            const auto f = [&c](u32 k) { return static_cast<f32>(c[k]); };
+            switch (n.math) {
+            case detail::MathKind::Vec2:
+                return Value{Variant(cysigyr::Vec2f{f(0), f(1)}), 0};
+            case detail::MathKind::Vec3:
+                return Value{Variant(cysigyr::Vec3f{f(0), f(1), f(2)}), 0};
+            case detail::MathKind::Vec4:
+                return Value{Variant(cysigyr::Vec4f{f(0), f(1), f(2), f(3)}), 0};
+            case detail::MathKind::Quat:
+                return Value{Variant(cysigyr::Quatf{f(0), f(1), f(2), f(3)}), 0};
+            case detail::MathKind::DVec3:
+                return Value{Variant(cysigyr::DVec3{c[0], c[1], c[2]}), 0};
+            }
+            return Value{};
+        }
+        case NodeKind::Component: {
+            CY_TRY_ASSIGN(const Value v, input(n, 0));
+            const std::optional<f64> d = component(v, n.index);
+            if (!d) {
+                return scriptError("attempt to index " + typeName(v) + " with '" + n.member + "'");
+            }
+            return number(*d);
+        }
+        case NodeKind::Op:
+            return op(n);
+        default:
+            break;
+        }
+        return Value{};
+    }
+
+    Result<Value> op(const Node& n) {
+        if (n.op == Op::And || n.op == Op::Or) {
+            CY_TRY_ASSIGN(Value a, input(n, 0));
+            if ((n.op == Op::And) != truthy(a)) {
+                return a;
+            }
+            const usize mark = touched_.size();
+            Result<Value> b = input(n, 1);
+            for (usize k = mark; k < touched_.size(); ++k) {
+                mark_[touched_[k]] = 0; // pure values met only on the lazy side are not kept
+            }
+            touched_.resize(mark);
+            return b;
+        }
+        CY_TRY_ASSIGN(const Value a, input(n, 0));
+        if (n.op == Op::Not) {
+            return Value{Variant(!truthy(a)), 0};
+        }
+        if (n.op == Op::Neg) {
+            const std::optional<f64> x = asNumber(a);
+            if (!x) {
+                return scriptError("attempt to perform arithmetic (neg) on " + typeName(a));
+            }
+            return number(-*x);
+        }
+        CY_TRY_ASSIGN(const Value b, input(n, 1));
+        switch (n.op) {
+        case Op::Eq:
+            return Value{Variant(equal(a, b)), 0};
+        case Op::Ne:
+            return Value{Variant(!equal(a, b)), 0};
+        case Op::Lt:
+        case Op::Le:
+        case Op::Gt:
+        case Op::Ge: {
+            const bool swap = n.op == Op::Gt || n.op == Op::Ge;
+            const Value& l = swap ? b : a;
+            const Value& r = swap ? a : b;
+            const bool orEqual = n.op == Op::Le || n.op == Op::Ge;
+            if (const auto x = asNumber(l), y = asNumber(r); x && y) {
+                return Value{Variant(orEqual ? *x <= *y : *x < *y), 0};
+            }
+            if (const auto x = asString(l), y = asString(r); x && y) {
+                return Value{Variant(orEqual ? *x <= *y : *x < *y), 0};
+            }
+            return scriptError("attempt to compare " + typeName(l) + (orEqual ? " <= " : " < ") + typeName(r));
+        }
+        case Op::Concat: {
+            const auto x = asString(a);
+            const auto y = asString(b);
+            if (!x || !y) {
+                return scriptError("attempt to concatenate " + typeName(a) + " with " + typeName(b));
+            }
+            std::string s(*x);
+            s += *y;
+            return Value{Variant::fromOwnedString(s), 0};
+        }
+        default:
+            break;
+        }
+        const auto x = asNumber(a);
+        const auto y = asNumber(b);
+        static constexpr std::string_view names[] = {"add", "sub", "mul", "div", "mod", "pow"};
+        if (!x || !y) {
+            return scriptError("attempt to perform arithmetic (" + std::string(names[static_cast<u32>(n.op)]) + ") on " +
+                               typeName(a) + " and " + typeName(b));
+        }
+        switch (n.op) {
+        case Op::Add:
+            return number(*x + *y);
+        case Op::Sub:
+            return number(*x - *y);
+        case Op::Mul:
+            return number(*x * *y);
+        case Op::Div:
+            return number(*x / *y);
+        case Op::Mod:
+            return number(*x - std::floor(*x / *y) * *y);
+        case Op::Pow:
+            return number(std::pow(*x, *y));
+        default:
+            break;
+        }
+        return Value{};
+    }
+
+    Result<ObjectHandle> object(const Node& n) {
+        CY_TRY_ASSIGN(const Value v, input(n, 0));
+        if (!v.isObject()) {
+            return scriptError("attempt to use " + typeName(v) + " as a " + std::string(n.type->scriptName) + " ('" +
+                               n.member + "')");
+        }
+        return ObjectHandle::fromBits(v.object);
+    }
+
+    Result<Value> call(const Node& n) {
+        ObjectHandle self{};
+        usize first = 0;
+        if (n.instance) {
+            CY_TRY_ASSIGN(self, object(n));
+            first = 1;
+        }
+        std::vector<Variant> args;
+        args.reserve(n.inputs.size());
+        for (usize i = first; i < n.inputs.size(); ++i) {
+            if (n.inputs[i].from == Input::From::Default) {
+                break;
+            }
+            CY_TRY_ASSIGN(const Value v, input(n, static_cast<u32>(i)));
+            Result<Variant> cpp = rt_.toCpp(s_, v);
+            if (cpp.failed()) {
+                return api(cpp.status());
+            }
+            args.push_back(std::move(cpp).value());
+        }
+        Result<Variant> r = s_.binder->call(*n.type, *n.method, self, std::span<const Variant>(args.data(), args.size()));
+        if (r.failed()) {
+            return api(r.status());
+        }
+        Result<Value> v = rt_.fromCpp(s_, r.value());
+        if (v.failed()) {
+            return api(v.status());
+        }
+        return v;
+    }
+
+    NodalRuntime& rt_;
+    GraphScript& s_;
+    std::shared_ptr<const Program> program_;
+    const Function& f_;
+    usize frameIndex_ = 0;
+    std::vector<Value> slots_;
+    std::vector<u32> mark_;
+    std::vector<Value> cache_;
+    std::vector<u32> touched_;
+    u32 gen_ = 0;
+};
+
+Result<Variant> NodalRuntime::invoke(GraphScript& s, u32 function, cysokl::Span<const Variant> args) {
+    Budget& b = budgets_[s.context];
+    if (b.depth == 0) {
+        b.limits = limitsFor(s.context);
+        b.steps = 0;
+        b.hit = false;
+        b.code = ErrorCode::Timeout;
+        b.deadline = Clock::now() + std::chrono::microseconds(b.limits.maxExecutionTimeUs);
+    }
+    struct Scope {
+        Budget& budget;
+        GraphScript& script;
+        NodalRuntime& rt;
+        ~Scope() {
+            --budget.depth;
+            if (--script.active == 0) {
+                rt.sweep(script);
+            }
+        }
+    };
+    ++b.depth;
+    ++s.active;
+    Scope scope{b, s, *this};
+    if (s.active == 1) {
+        CY_TRY(refreshProgram(s));
+    }
+    if (b.limits.maxCallDepth != 0 && b.depth > b.limits.maxCallDepth) {
+        return limitHit(b, ErrorCode::Overflow, "call depth");
+    }
+    std::vector<Value> params;
+    params.reserve(args.size());
+    for (const Variant& a : args) {
+        CY_TRY_ASSIGN(Value v, fromCpp(s, a));
+        params.push_back(std::move(v));
+    }
+    Activation activation(*this, s, s.program, function);
+    Result<Value> r = activation.run(params);
+    if (r.failed()) {
+        const Function& f = activation.function();
+        const std::string node = activation.failed != kNone ? f.nodes[activation.failed].id : std::string();
+        const bool limit = r.status().code() == ErrorCode::Timeout || r.status().code() == ErrorCode::Overflow;
+        report(diagnostic(s, f.name, node, limit ? "nodal:limit" : "nodal:runtime",
+                          activation.message.empty() ? std::string(r.status().message() ? r.status().message() : "error")
+                                                     : activation.message));
+        return r.status();
+    }
+    return toCpp(s, r.value());
+}
+
+Result<Variant> callTarget(void* target, cysokl::Span<const Variant> args) noexcept {
+    const auto* t = static_cast<const FunctionTarget*>(target);
+    return t->runtime->callFunction(*t, args);
+}
+
+void MappingHook::onDiagnostic(const cysigyr::ScriptDiagnostic& diagnostic) noexcept { runtime_.innerDiagnostic(diagnostic); }
+
+void MappingHook::onLimitExceeded(std::string_view, std::string_view reason) noexcept { runtime_.innerLimit(reason); }
+
+// --- The compiler -----------------------------------------------------------------------------------------------------
+
+class GraphCompiler final : public IScriptCompiler {
+public:
+    explicit GraphCompiler(BrydHost& host) noexcept : host_(host) {}
+
+    [[nodiscard]] CompilerCapabilities capabilities() const noexcept override {
+        return CompilerCapabilities::InProcess | CompilerCapabilities::OnDevice | CompilerCapabilities::TypeCheck |
+               CompilerCapabilities::SourceMaps;
+    }
+
+    [[nodiscard]] Result<CompileOutput> compile(const CompileInput& input) override {
+        CompileOutput out{};
+        out.kind = cysigyr::ScriptSourceKind::TextSource;
+        const std::string_view text(reinterpret_cast<const char*>(input.source.data()), input.source.size());
+        std::vector<GraphIssue> issues;
+        Result<Graph> graph = Graph::parse(text, &issues);
+        if (graph.ok()) {
+            CY_TRY_ASSIGN(const std::shared_ptr<const ApiSurface> surface, host_.surface(input.context));
+            std::unique_ptr<Program> program = detail::buildProgram(graph.value(), *surface, issues);
+            if (issues.empty()) {
+                TranspileOptions options{};
+                options.sourcePath = std::string(input.virtualPath);
+                Result<TranspiledGraph> code = detail::transpile(*program, options, issues);
+                if (code.ok()) {
+                    const std::string& luau = code.value().luau;
+                    out.artifact.resize(luau.size());
+                    for (usize i = 0; i < luau.size(); ++i) {
+                        out.artifact[i] = static_cast<std::byte>(luau[i]);
+                    }
+                    out.sourceMap = std::move(code).value().sourceMap;
+                }
+            }
+        }
+        for (const GraphIssue& i : issues) {
+            cysigyr::ScriptDiagnostic d{};
+            d.severity = cysigyr::ScriptDiagnosticSeverity::Error;
+            d.runtimeName = std::string(kRuntimeName);
+            d.virtualPath = std::string(input.virtualPath);
+            d.nodeId = i.nodeId;
+            d.code = i.code;
+            d.message = i.function.empty() ? i.message : "function '" + i.function + "': " + i.message;
+            out.diagnostics.push_back(std::move(d));
+        }
+        return out;
+    }
+
+private:
+    BrydHost& host_;
+};
+
+} // namespace
+
+std::unique_ptr<INodalRuntime> createNodalRuntime(const NodalRuntimeOptions& options) {
+    return std::make_unique<NodalRuntime>(options);
+}
+
+INodalRuntime* findNodalRuntime(BrydHost& host) { return dynamic_cast<INodalRuntime*>(host.findRuntime(kRuntimeName)); }
+
+std::unique_ptr<IScriptCompiler> createGraphCompiler(BrydHost& host) { return std::make_unique<GraphCompiler>(host); }
+
+} // namespace cybryd::graph

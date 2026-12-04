@@ -1,0 +1,18 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "main", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "boom", "kind": "call", "type": "Counter", "method": "explode"},
+        {"id": "ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "start.then", "to": "boom.exec"},
+        {"from": "boom.then", "to": "ret.exec"},
+        {"from": "start.c", "to": "boom.self"}
+      ]
+    }
+  ]
+}

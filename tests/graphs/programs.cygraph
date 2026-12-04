@@ -1,0 +1,292 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "variables": [
+    {"name": "total", "type": "number", "value": 0},
+    {"name": "label", "type": "string", "value": ""},
+    {"name": "cur", "type": "number", "value": 0},
+    {"name": "steps", "type": "number", "value": 0},
+    {"name": "missing"}
+  ],
+  "functions": [
+    {
+      "name": "sumOdd", "params": [{"name": "n", "type": "number"}],
+      "nodes": [
+        {"id": "sumOdd_start", "kind": "entry"},
+        {"id": "sumOdd_reset", "kind": "var.set", "variable": "total", "inputs": {"value": 0}},
+        {"id": "sumOdd_loop", "kind": "for", "inputs": {"first": 1}},
+        {"id": "sumOdd_mod", "kind": "op", "op": "mod", "inputs": {"b": 2}},
+        {"id": "sumOdd_odd", "kind": "op", "op": "eq", "inputs": {"b": 1}},
+        {"id": "sumOdd_isOdd", "kind": "branch"},
+        {"id": "sumOdd_tot", "kind": "var.get", "variable": "total"},
+        {"id": "sumOdd_sum", "kind": "op", "op": "add"},
+        {"id": "sumOdd_acc", "kind": "var.set", "variable": "total"},
+        {"id": "sumOdd_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "sumOdd_start.then", "to": "sumOdd_reset.exec"},
+        {"from": "sumOdd_reset.then", "to": "sumOdd_loop.exec"},
+        {"from": "sumOdd_loop.body", "to": "sumOdd_isOdd.exec"},
+        {"from": "sumOdd_isOdd.true", "to": "sumOdd_acc.exec"},
+        {"from": "sumOdd_loop.done", "to": "sumOdd_ret.exec"},
+        {"from": "sumOdd_start.n", "to": "sumOdd_loop.last"},
+        {"from": "sumOdd_loop.index", "to": "sumOdd_mod.a"},
+        {"from": "sumOdd_mod.value", "to": "sumOdd_odd.a"},
+        {"from": "sumOdd_odd.value", "to": "sumOdd_isOdd.cond"},
+        {"from": "sumOdd_tot.value", "to": "sumOdd_sum.a"},
+        {"from": "sumOdd_loop.index", "to": "sumOdd_sum.b"},
+        {"from": "sumOdd_sum.value", "to": "sumOdd_acc.value"},
+        {"from": "sumOdd_tot.value", "to": "sumOdd_ret.value"}
+      ]
+    },
+    {
+      "name": "classify", "params": [{"name": "x", "type": "number"}],
+      "nodes": [
+        {"id": "classify_start", "kind": "entry"},
+        {"id": "classify_neg", "kind": "op", "op": "lt", "inputs": {"b": 0}},
+        {"id": "classify_b1", "kind": "branch"},
+        {"id": "classify_setNeg", "kind": "var.set", "variable": "label", "inputs": {"value": "negative"}},
+        {"id": "classify_zero", "kind": "op", "op": "eq", "inputs": {"b": 0}},
+        {"id": "classify_b2", "kind": "branch"},
+        {"id": "classify_setZero", "kind": "var.set", "variable": "label", "inputs": {"value": "zero"}},
+        {"id": "classify_setPos", "kind": "var.set", "variable": "label", "inputs": {"value": "positive"}},
+        {"id": "classify_lab", "kind": "var.get", "variable": "label"},
+        {"id": "classify_bang", "kind": "op", "op": "concat", "inputs": {"b": "!"}},
+        {"id": "classify_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "classify_start.then", "to": "classify_b1.exec"},
+        {"from": "classify_b1.true", "to": "classify_setNeg.exec"},
+        {"from": "classify_b1.false", "to": "classify_b2.exec"},
+        {"from": "classify_b2.true", "to": "classify_setZero.exec"},
+        {"from": "classify_b2.false", "to": "classify_setPos.exec"},
+        {"from": "classify_setNeg.then", "to": "classify_ret.exec"},
+        {"from": "classify_setZero.then", "to": "classify_ret.exec"},
+        {"from": "classify_setPos.then", "to": "classify_ret.exec"},
+        {"from": "classify_start.x", "to": "classify_neg.a"},
+        {"from": "classify_neg.value", "to": "classify_b1.cond"},
+        {"from": "classify_start.x", "to": "classify_zero.a"},
+        {"from": "classify_zero.value", "to": "classify_b2.cond"},
+        {"from": "classify_lab.value", "to": "classify_bang.a"},
+        {"from": "classify_bang.value", "to": "classify_ret.value"}
+      ]
+    },
+    {
+      "name": "choose", "params": [{"name": "a"}, {"name": "b"}],
+      "nodes": [
+        {"id": "choose_start", "kind": "entry"},
+        {"id": "choose_both", "kind": "op", "op": "and"},
+        {"id": "choose_either", "kind": "op", "op": "or", "inputs": {"b": "none"}},
+        {"id": "choose_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "choose_start.then", "to": "choose_ret.exec"},
+        {"from": "choose_start.a", "to": "choose_both.a"},
+        {"from": "choose_start.b", "to": "choose_both.b"},
+        {"from": "choose_both.value", "to": "choose_either.a"},
+        {"from": "choose_either.value", "to": "choose_ret.value"}
+      ]
+    },
+    {
+      "name": "safe", "params": [{"name": "x"}],
+      "nodes": [
+        {"id": "safe_start", "kind": "entry"},
+        {"id": "safe_missing", "kind": "var.get", "variable": "missing"},
+        {"id": "safe_minus", "kind": "op", "op": "neg"},
+        {"id": "safe_either", "kind": "op", "op": "or"},
+        {"id": "safe_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "safe_start.then", "to": "safe_ret.exec"},
+        {"from": "safe_start.x", "to": "safe_either.a"},
+        {"from": "safe_missing.value", "to": "safe_minus.a"},
+        {"from": "safe_minus.value", "to": "safe_either.b"},
+        {"from": "safe_either.value", "to": "safe_ret.value"}
+      ]
+    },
+    {
+      "name": "collatz", "params": [{"name": "n", "type": "number"}],
+      "nodes": [
+        {"id": "collatz_start", "kind": "entry"},
+        {"id": "collatz_init", "kind": "var.set", "variable": "cur"},
+        {"id": "collatz_clear", "kind": "var.set", "variable": "steps", "inputs": {"value": 0}},
+        {"id": "collatz_loop", "kind": "while"},
+        {"id": "collatz_c", "kind": "var.get", "variable": "cur"},
+        {"id": "collatz_notOne", "kind": "op", "op": "ne", "inputs": {"b": 1}},
+        {"id": "collatz_m", "kind": "op", "op": "mod", "inputs": {"b": 2}},
+        {"id": "collatz_isEven", "kind": "op", "op": "eq", "inputs": {"b": 0}},
+        {"id": "collatz_even", "kind": "branch"},
+        {"id": "collatz_half", "kind": "op", "op": "div", "inputs": {"b": 2}},
+        {"id": "collatz_setHalf", "kind": "var.set", "variable": "cur"},
+        {"id": "collatz_tri", "kind": "op", "op": "mul", "inputs": {"b": 3}},
+        {"id": "collatz_triPlus", "kind": "op", "op": "add", "inputs": {"b": 1}},
+        {"id": "collatz_setTri", "kind": "var.set", "variable": "cur"},
+        {"id": "collatz_s", "kind": "var.get", "variable": "steps"},
+        {"id": "collatz_s1", "kind": "op", "op": "add", "inputs": {"b": 1}},
+        {"id": "collatz_count", "kind": "var.set", "variable": "steps"},
+        {"id": "collatz_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "collatz_start.then", "to": "collatz_init.exec"},
+        {"from": "collatz_init.then", "to": "collatz_clear.exec"},
+        {"from": "collatz_clear.then", "to": "collatz_loop.exec"},
+        {"from": "collatz_loop.body", "to": "collatz_even.exec"},
+        {"from": "collatz_even.true", "to": "collatz_setHalf.exec"},
+        {"from": "collatz_even.false", "to": "collatz_setTri.exec"},
+        {"from": "collatz_setHalf.then", "to": "collatz_count.exec"},
+        {"from": "collatz_setTri.then", "to": "collatz_count.exec"},
+        {"from": "collatz_loop.done", "to": "collatz_ret.exec"},
+        {"from": "collatz_start.n", "to": "collatz_init.value"},
+        {"from": "collatz_c.value", "to": "collatz_notOne.a"},
+        {"from": "collatz_notOne.value", "to": "collatz_loop.cond"},
+        {"from": "collatz_c.value", "to": "collatz_m.a"},
+        {"from": "collatz_m.value", "to": "collatz_isEven.a"},
+        {"from": "collatz_isEven.value", "to": "collatz_even.cond"},
+        {"from": "collatz_c.value", "to": "collatz_half.a"},
+        {"from": "collatz_half.value", "to": "collatz_setHalf.value"},
+        {"from": "collatz_c.value", "to": "collatz_tri.a"},
+        {"from": "collatz_tri.value", "to": "collatz_triPlus.a"},
+        {"from": "collatz_triPlus.value", "to": "collatz_setTri.value"},
+        {"from": "collatz_s.value", "to": "collatz_s1.a"},
+        {"from": "collatz_s1.value", "to": "collatz_count.value"},
+        {"from": "collatz_s.value", "to": "collatz_ret.value"}
+      ]
+    },
+    {
+      "name": "mathy", "params": [{"name": "x", "type": "number"}],
+      "nodes": [
+        {"id": "mathy_start", "kind": "entry"},
+        {"id": "mathy_v", "kind": "make", "type": "Vec3", "inputs": {"y": 2, "z": 3}},
+        {"id": "mathy_vx", "kind": "component", "component": "x"},
+        {"id": "mathy_vy", "kind": "component", "component": "y"},
+        {"id": "mathy_sum", "kind": "op", "op": "add"},
+        {"id": "mathy_sq", "kind": "op", "op": "pow", "inputs": {"b": 2}},
+        {"id": "mathy_total", "kind": "op", "op": "add"},
+        {"id": "mathy_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "mathy_start.then", "to": "mathy_ret.exec"},
+        {"from": "mathy_start.x", "to": "mathy_v.x"},
+        {"from": "mathy_v.value", "to": "mathy_vx.value"},
+        {"from": "mathy_v.value", "to": "mathy_vy.value"},
+        {"from": "mathy_vx.value", "to": "mathy_sum.a"},
+        {"from": "mathy_vy.value", "to": "mathy_sum.b"},
+        {"from": "mathy_start.x", "to": "mathy_sq.a"},
+        {"from": "mathy_sum.value", "to": "mathy_total.a"},
+        {"from": "mathy_sq.value", "to": "mathy_total.b"},
+        {"from": "mathy_total.value", "to": "mathy_ret.value"}
+      ]
+    },
+    {
+      "name": "modulo", "params": [{"name": "a", "type": "number"}, {"name": "b", "type": "number"}],
+      "nodes": [
+        {"id": "modulo_start", "kind": "entry"},
+        {"id": "modulo_op", "kind": "op", "op": "mod"},
+        {"id": "modulo_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "modulo_start.then", "to": "modulo_ret.exec"},
+        {"from": "modulo_start.a", "to": "modulo_op.a"},
+        {"from": "modulo_start.b", "to": "modulo_op.b"},
+        {"from": "modulo_op.value", "to": "modulo_ret.value"}
+      ]
+    },
+    {
+      "name": "divide", "params": [{"name": "a", "type": "number"}, {"name": "b", "type": "number"}],
+      "nodes": [
+        {"id": "divide_start", "kind": "entry"},
+        {"id": "divide_op", "kind": "op", "op": "div"},
+        {"id": "divide_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "divide_start.then", "to": "divide_ret.exec"},
+        {"from": "divide_start.a", "to": "divide_op.a"},
+        {"from": "divide_start.b", "to": "divide_op.b"},
+        {"from": "divide_op.value", "to": "divide_ret.value"}
+      ]
+    },
+    {
+      "name": "less", "params": [{"name": "a"}, {"name": "b"}],
+      "nodes": [
+        {"id": "less_start", "kind": "entry"},
+        {"id": "less_op", "kind": "op", "op": "lt"},
+        {"id": "less_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "less_start.then", "to": "less_ret.exec"},
+        {"from": "less_start.a", "to": "less_op.a"},
+        {"from": "less_start.b", "to": "less_op.b"},
+        {"from": "less_op.value", "to": "less_ret.value"}
+      ]
+    },
+    {
+      "name": "same", "params": [{"name": "a"}, {"name": "b"}],
+      "nodes": [
+        {"id": "same_start", "kind": "entry"},
+        {"id": "same_op", "kind": "op", "op": "eq"},
+        {"id": "same_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "same_start.then", "to": "same_ret.exec"},
+        {"from": "same_start.a", "to": "same_op.a"},
+        {"from": "same_start.b", "to": "same_op.b"},
+        {"from": "same_op.value", "to": "same_ret.value"}
+      ]
+    },
+    {
+      "name": "negate", "params": [{"name": "a"}],
+      "nodes": [
+        {"id": "negate_start", "kind": "entry"},
+        {"id": "negate_op", "kind": "op", "op": "not"},
+        {"id": "negate_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "negate_start.then", "to": "negate_ret.exec"},
+        {"from": "negate_start.a", "to": "negate_op.a"},
+        {"from": "negate_op.value", "to": "negate_ret.value"}
+      ]
+    },
+    {
+      "name": "greet", "params": [{"name": "name"}],
+      "nodes": [
+        {"id": "greet_start", "kind": "entry"},
+        {"id": "greet_op", "kind": "op", "op": "concat", "inputs": {"a": "hi "}},
+        {"id": "greet_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "greet_start.then", "to": "greet_ret.exec"},
+        {"from": "greet_start.name", "to": "greet_op.b"},
+        {"from": "greet_op.value", "to": "greet_ret.value"}
+      ]
+    },
+    {
+      "name": "grid", "params": [{"name": "n", "type": "number"}],
+      "nodes": [
+        {"id": "grid_start", "kind": "entry"},
+        {"id": "grid_reset", "kind": "var.set", "variable": "total", "inputs": {"value": 0}},
+        {"id": "grid_rows", "kind": "for", "inputs": {"first": 1}},
+        {"id": "grid_cols", "kind": "for", "inputs": {"first": 1}},
+        {"id": "grid_tot", "kind": "var.get", "variable": "total"},
+        {"id": "grid_mul", "kind": "op", "op": "mul"},
+        {"id": "grid_sum", "kind": "op", "op": "add"},
+        {"id": "grid_acc", "kind": "var.set", "variable": "total"},
+        {"id": "grid_get", "kind": "var.get", "variable": "total"},
+        {"id": "grid_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "grid_start.then", "to": "grid_reset.exec"},
+        {"from": "grid_reset.then", "to": "grid_rows.exec"},
+        {"from": "grid_rows.body", "to": "grid_cols.exec"},
+        {"from": "grid_cols.body", "to": "grid_acc.exec"},
+        {"from": "grid_rows.done", "to": "grid_ret.exec"},
+        {"from": "grid_start.n", "to": "grid_rows.last"},
+        {"from": "grid_start.n", "to": "grid_cols.last"},
+        {"from": "grid_rows.index", "to": "grid_mul.a"},
+        {"from": "grid_cols.index", "to": "grid_mul.b"},
+        {"from": "grid_tot.value", "to": "grid_sum.a"},
+        {"from": "grid_mul.value", "to": "grid_sum.b"},
+        {"from": "grid_sum.value", "to": "grid_acc.value"},
+        {"from": "grid_get.value", "to": "grid_ret.value"}
+      ]
+    }
+  ]
+}

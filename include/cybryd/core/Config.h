@@ -58,6 +58,11 @@
 #else
 #define CYBRYD_CYBRYDC_API CY_DLL_IMPORT
 #endif
+#if defined(CYBRYD_GRAPH_BUILDING)
+#define CYBRYD_GRAPH_API CY_DLL_EXPORT
+#else
+#define CYBRYD_GRAPH_API CY_DLL_IMPORT
+#endif
 #else
 #define CYBRYD_CORE_API
 #define CYBRYD_SDK_API
@@ -67,6 +72,7 @@
 #define CYBRYD_WASM_API
 #define CYBRYD_CODEGEN_API
 #define CYBRYD_CYBRYDC_API
+#define CYBRYD_GRAPH_API
 #endif
 
 namespace cybryd {

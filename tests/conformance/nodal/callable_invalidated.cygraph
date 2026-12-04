@@ -1,0 +1,33 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "arm", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "arm_start", "kind": "entry"},
+        {"id": "arm_fn", "kind": "function", "function": "double"},
+        {"id": "arm_store", "kind": "call", "type": "Counter", "method": "store"},
+        {"id": "arm_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "arm_start.then", "to": "arm_store.exec"},
+        {"from": "arm_store.then", "to": "arm_ret.exec"},
+        {"from": "arm_start.c", "to": "arm_store.self"},
+        {"from": "arm_fn.value", "to": "arm_store.fn"}
+      ]
+    },
+    {
+      "name": "double", "export": false, "params": [{"name": "x", "type": "number"}],
+      "nodes": [
+        {"id": "double_start", "kind": "entry"},
+        {"id": "double_op", "kind": "op", "op": "mul", "inputs": {"b": 2}},
+        {"id": "double_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "double_start.then", "to": "double_ret.exec"},
+        {"from": "double_start.x", "to": "double_op.a"},
+        {"from": "double_op.value", "to": "double_ret.value"}
+      ]
+    }
+  ]
+}

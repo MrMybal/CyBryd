@@ -198,7 +198,7 @@ public:
     [[nodiscard]] IScriptCompiler* compiler() noexcept override { return compiler_.get(); }
     [[nodiscard]] const ICodegenTarget* codegen() const noexcept override { return &definitionsTarget(); }
 
-    [[nodiscard]] std::string_view runtimeName() const noexcept override { return kRuntimeName; }
+    [[nodiscard]] std::string_view runtimeName() const noexcept override { return options_.runtimeName; }
     [[nodiscard]] std::string_view fileExtension() const noexcept override { return kExtension; }
     [[nodiscard]] cysigyr::ScriptRuntimeCapabilities capabilities() const noexcept override {
         using C = cysigyr::ScriptRuntimeCapabilities;
@@ -344,7 +344,7 @@ public:
         vm.limitHit = true;
         violations_.fetch_add(1, std::memory_order_relaxed);
         if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
-            hook->onLimitExceeded(kRuntimeName, reason);
+            hook->onLimitExceeded(options_.runtimeName, reason);
         }
     }
 
@@ -397,8 +397,9 @@ private:
         }
     }
 
-    void report(const cysigyr::ScriptDiagnostic& diagnostic) const noexcept {
+    void report(cysigyr::ScriptDiagnostic diagnostic) const noexcept {
         if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
+            diagnostic.runtimeName = options_.runtimeName;
             hook->onDiagnostic(diagnostic);
         }
     }
@@ -444,7 +445,7 @@ private:
         if (code == LUA_ERRMEM) {
             violations_.fetch_add(1, std::memory_order_relaxed);
             if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
-                hook->onLimitExceeded(kRuntimeName, "memory quota");
+                hook->onLimitExceeded(options_.runtimeName, "memory quota");
             }
         }
         report(detail::diagnosticFromMessage(message, path, code == LUA_ERRMEM ? "luau:memory" : "luau:runtime"));
@@ -919,7 +920,7 @@ int signalNamecall(lua_State* L) {
         if (callable.failed()) {
             raise(L, callable.status());
         }
-        const ModuleId owner = CallableTracker::ownerOf(kRuntimeName, vm.current->handle);
+        const ModuleId owner = CallableTracker::ownerOf(vm.runtime->runtimeName(), vm.current->handle);
         auto id = vm.binder->connect(type, signal, self, std::move(callable).value(), owner);
         if (id.failed()) {
             raise(L, id.status());

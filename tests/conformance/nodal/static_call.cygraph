@@ -1,0 +1,31 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "main",
+      "nodes": [
+        {"id": "main_start", "kind": "entry"},
+        {"id": "main_add", "kind": "call", "type": "Math", "method": "add", "inputs": {"a": 40, "b": 2}},
+        {"id": "main_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "main_start.then", "to": "main_add.exec"},
+        {"from": "main_add.then", "to": "main_ret.exec"},
+        {"from": "main_add.result", "to": "main_ret.value"}
+      ]
+    },
+    {
+      "name": "lerp",
+      "nodes": [
+        {"id": "lerp_start", "kind": "entry"},
+        {"id": "lerp_lerp", "kind": "call", "type": "Math", "method": "lerp", "inputs": {"a": 0, "b": 10, "t": 0.5}},
+        {"id": "lerp_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "lerp_start.then", "to": "lerp_lerp.exec"},
+        {"from": "lerp_lerp.then", "to": "lerp_ret.exec"},
+        {"from": "lerp_lerp.result", "to": "lerp_ret.value"}
+      ]
+    }
+  ]
+}

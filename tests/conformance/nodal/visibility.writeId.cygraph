@@ -1,0 +1,18 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "writeId", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "write", "kind": "set", "type": "Counter", "field": "id", "inputs": {"value": 1}},
+        {"id": "ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "start.then", "to": "write.exec"},
+        {"from": "write.then", "to": "ret.exec"},
+        {"from": "start.c", "to": "write.self"}
+      ]
+    }
+  ]
+}

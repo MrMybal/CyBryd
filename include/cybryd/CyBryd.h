@@ -30,6 +30,11 @@
 #if defined(CYBRYD_WITH_WASM) && CYBRYD_WITH_WASM
 #include "cybryd/wasm/WasmRuntime.h"
 #endif
+#if defined(CYBRYD_WITH_GRAPH) && CYBRYD_WITH_GRAPH
+#include "cybryd/graph/Graph.h"
+#include "cybryd/graph/NodalRuntime.h"
+#include "cybryd/graph/Palette.h"
+#endif
 
 namespace cybryd {
 
@@ -46,6 +51,9 @@ namespace cybryd {
         CY_TRY_ASSIGN(auto wasm, wasm::createWasmRuntime());
         CY_TRY(host.registerRuntime(std::move(wasm)));
     }
+#endif
+#if defined(CYBRYD_WITH_GRAPH) && CYBRYD_WITH_GRAPH
+    CY_TRY(host.registerRuntime(graph::createNodalRuntime()));
 #endif
     return Status::success();
 }

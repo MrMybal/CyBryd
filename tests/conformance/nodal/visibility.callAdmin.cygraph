@@ -1,0 +1,18 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "callAdmin", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "start", "kind": "entry"},
+        {"id": "call", "kind": "call", "type": "Counter", "method": "adminReset"},
+        {"id": "ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "start.then", "to": "call.exec"},
+        {"from": "call.then", "to": "ret.exec"},
+        {"from": "start.c", "to": "call.self"}
+      ]
+    }
+  ]
+}

@@ -6,7 +6,7 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) à plusieurs langages de script à la fois, à partir d'une
 seule déclaration C++, et chaque projet choisit les langages qu'il prend en charge.
 
-> **État : phase P5 (plugins et mods).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
+> **État : phase P6 (nodal).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
 > conformance et trois langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
 > mathématiques et les définitions `.d.luau` générées par profil), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, activé
 > par défaut, avec le bytecode et les déclarations `.as` générées par profil) et **WebAssembly** (`CYBRYD_WITH_WASM`,
@@ -19,6 +19,10 @@ seule déclaration C++, et chaque projet choisit les langages qu'il prend en cha
 > Les runtimes se chargent en **plugins** derrière un descripteur C qui refuse proprement un build incompatible
 > ([Plugin.h](include/cybryd/core/Plugin.h)), et les **mods** (`mod.cybryd.json`) s'exécutent isolés, une VM ou une
 > instance par mod sous le profil accordé par l'hôte ([Mod.h](include/cybryd/core/Mod.h), `cybrydc mod check`).
+> Les **graphes nodaux** (`CYBRYD_WITH_GRAPH`, activé par défaut) s'exécutent dans le runtime `nodal`, interprétés ou
+> transpilés en Luau avec le même comportement, des erreurs qui pointent leur nœud, et se modifient pendant que le
+> jeu tourne ([Graph.h](include/cybryd/graph/Graph.h), [NodalRuntime.h](include/cybryd/graph/NodalRuntime.h) ; la
+> palette de nœuds d'un profil avec `cybrydc codegen graph.palette`).
 > Les autres langages suivent (voir [docs/ExecutionPlan.md](docs/ExecutionPlan.md), section 14, et
 > [docs/Architecture.md](docs/Architecture.md)).
 

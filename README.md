@@ -6,7 +6,7 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) to several script languages at once, from a single C++
 declaration, and lets each project choose which languages it supports.
 
-> **Status: phase P5 (plugins and mods).** The core (host, API libraries and profiles, object handles, binder), the
+> **Status: phase P6 (nodal).** The core (host, API libraries and profiles, object handles, binder), the
 > conformance suite and three languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
 > `.d.luau` definitions generated per profile), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, on by default, with
 > bytecode and `.as` declarations generated per profile) and **WebAssembly** (`CYBRYD_WITH_WASM`, off by default:
@@ -18,6 +18,10 @@ declaration, and lets each project choose which languages it supports.
 > Runtimes load as **plugins** behind a C descriptor that refuses an incompatible build cleanly
 > ([Plugin.h](include/cybryd/core/Plugin.h)), and **mods** (`mod.cybryd.json`) run isolated, one VM or instance per
 > mod under the profile the host grants ([Mod.h](include/cybryd/core/Mod.h), `cybrydc mod check`).
+> **Node graphs** (`CYBRYD_WITH_GRAPH`, on by default) run in the `nodal` runtime, interpreted or transpiled to Luau
+> with the same behaviour, errors pointing at their node, and can be edited while the game runs
+> ([Graph.h](include/cybryd/graph/Graph.h), [NodalRuntime.h](include/cybryd/graph/NodalRuntime.h); the node palette
+> of a profile with `cybrydc codegen graph.palette`).
 > Other languages follow (see [docs/ExecutionPlan.md](docs/ExecutionPlan.md), section 14, and
 > [docs/Architecture.md](docs/Architecture.md)).
 

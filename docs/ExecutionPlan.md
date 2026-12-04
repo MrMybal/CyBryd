@@ -517,6 +517,21 @@ l'exécution et le débogage. Une famille peut être fournie par un plugin.
 
 L'éditeur visuel lui-même appartient à CyngineEditor ; CyBryd fournit le modèle et l'exécution.
 
+**Réalisé en P6** (`include/cybryd/graph/`). Format JSON `cybryd.graph` version 1 (`.cygraph`), membres stricts,
+`ui` libre pour l'éditeur, crochet de migration pour les versions futures. Les broches sont typées par les valeurs
+de Luau (nil, booléen, nombre f64, chaîne, valeurs maths, objet d'un type exposé, fonction) plutôt que par `TypeId` :
+c'est ce qui rend l'interprété et le transpilé identiques. Les fonctions d'un graphe tiennent lieu de
+sous-graphes (valeurs de fonction passées au C++ ou branchées sur un signal). Validation complète à chaque
+chargement, chaque problème nommant son nœud. L'interpréteur et le code Luau généré suivent les mêmes règles
+(évaluation des nœuds purs à la demande, une fois par nœud d'exécution ; `and` / `or` paresseux ; erreurs de type
+au nœud fautif), vérifiées par la suite de conformance et 31 appels comparés dans les deux modes. Le mode se
+choisit par graphe ; une édition en direct garde les variables et repasse un graphe transpilé en interprété
+(`setExecution` pour le retranspiler) ; `LiveEditPolicy::ProfileRight` réserve le live coding aux profils qui ont
+`ProfileRights::LiveEditing`. Palette générée (cible `graph.palette`), compilateur `nodal` (Luau + source map).
+Non faits : familles de graphes et schémas (§ 7.3), nœud d'appel direct d'une fonction du graphe, nœuds latents,
+valeurs affichées sur les liens, transpilation vers AngelScript ou Wasm, points d'arrêt en mode transpilé, quotas
+mémoire de l'interpréteur.
+
 ---
 
 ## 8. Extensibilité : ajouter un langage

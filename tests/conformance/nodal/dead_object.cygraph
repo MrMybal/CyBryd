@@ -1,0 +1,35 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "variables": [
+    {"name": "kept", "type": "Counter"}
+  ],
+  "functions": [
+    {
+      "name": "keep", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "keep_start", "kind": "entry"},
+        {"id": "keep_remember", "kind": "var.set", "variable": "kept"},
+        {"id": "keep_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "keep_start.then", "to": "keep_remember.exec"},
+        {"from": "keep_remember.then", "to": "keep_ret.exec"},
+        {"from": "keep_start.c", "to": "keep_remember.value"}
+      ]
+    },
+    {
+      "name": "poke",
+      "nodes": [
+        {"id": "poke_start", "kind": "entry"},
+        {"id": "poke_kept", "kind": "var.get", "variable": "kept"},
+        {"id": "poke_value", "kind": "get", "type": "Counter", "field": "value"},
+        {"id": "poke_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "poke_start.then", "to": "poke_ret.exec"},
+        {"from": "poke_kept.value", "to": "poke_value.self"},
+        {"from": "poke_value.value", "to": "poke_ret.value"}
+      ]
+    }
+  ]
+}

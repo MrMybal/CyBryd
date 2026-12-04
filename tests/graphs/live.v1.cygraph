@@ -1,0 +1,37 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "variables": [
+    {"name": "count", "type": "number", "value": 0}
+  ],
+  "functions": [
+    {
+      "name": "inc",
+      "nodes": [
+        {"id": "inc_start", "kind": "entry"},
+        {"id": "inc_get", "kind": "var.get", "variable": "count"},
+        {"id": "inc_plus", "kind": "op", "op": "add", "inputs": {"b": 1}},
+        {"id": "inc_bump", "kind": "var.set", "variable": "count"},
+        {"id": "inc_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "inc_start.then", "to": "inc_bump.exec"},
+        {"from": "inc_bump.then", "to": "inc_ret.exec"},
+        {"from": "inc_get.value", "to": "inc_plus.a"},
+        {"from": "inc_plus.value", "to": "inc_bump.value"},
+        {"from": "inc_bump.value", "to": "inc_ret.value"}
+      ]
+    },
+    {
+      "name": "get",
+      "nodes": [
+        {"id": "get_start", "kind": "entry"},
+        {"id": "get_get", "kind": "var.get", "variable": "count"},
+        {"id": "get_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "get_start.then", "to": "get_ret.exec"},
+        {"from": "get_get.value", "to": "get_ret.value"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "variables": [
+    {"name": "seen", "type": "number", "value": -1}
+  ],
+  "functions": [
+    {
+      "name": "bind", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "bind_start", "kind": "entry"},
+        {"id": "bind_fn", "kind": "function", "function": "onChanged"},
+        {"id": "bind_connect", "kind": "connect", "type": "Counter", "signal": "changed"},
+        {"id": "bind_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "bind_start.then", "to": "bind_connect.exec"},
+        {"from": "bind_connect.then", "to": "bind_ret.exec"},
+        {"from": "bind_start.c", "to": "bind_connect.self"},
+        {"from": "bind_fn.value", "to": "bind_connect.handler"}
+      ]
+    },
+    {
+      "name": "onChanged", "export": false, "params": [{"name": "value", "type": "number"}],
+      "nodes": [
+        {"id": "onChanged_start", "kind": "entry"},
+        {"id": "onChanged_remember", "kind": "var.set", "variable": "seen"},
+        {"id": "onChanged_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "onChanged_start.then", "to": "onChanged_remember.exec"},
+        {"from": "onChanged_remember.then", "to": "onChanged_ret.exec"},
+        {"from": "onChanged_start.value", "to": "onChanged_remember.value"}
+      ]
+    },
+    {
+      "name": "last",
+      "nodes": [
+        {"id": "last_start", "kind": "entry"},
+        {"id": "last_seen", "kind": "var.get", "variable": "seen"},
+        {"id": "last_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "last_start.then", "to": "last_ret.exec"},
+        {"from": "last_seen.value", "to": "last_ret.value"}
+      ]
+    }
+  ]
+}
