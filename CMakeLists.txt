@@ -66,7 +66,7 @@ if(NOT TARGET CySokl::CySokl)
     find_package(CySokl 0.3.1 CONFIG REQUIRED)
 endif()
 if(NOT TARGET CySigyr::CySigyr)
-    find_package(CySigyr 0.2.0 CONFIG REQUIRED)
+    find_package(CySigyr 0.2.1 CONFIG REQUIRED)
 endif()
 
 # ---------------------------------------------------------------------------

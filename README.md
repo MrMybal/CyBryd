@@ -31,7 +31,7 @@ declaration, and lets each project choose which languages it supports.
 > [docs/Architecture.md](docs/Architecture.md)).
 
 - License: MIT. Platforms: Windows x64, Linux x64, Android arm64. C++20, CMake 3.24+.
-- Depends on CySokl 0.3.1 and CySigyr 0.2.0.
+- Depends on CySokl 0.3.1 and CySigyr 0.2.1 (validated with CySkalyr 0.12.0 and CyKive 0.5.0).
 
 ## Build
 

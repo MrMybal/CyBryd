@@ -4,6 +4,16 @@ Current library version: **0.1.0**, **in development**.
 
 ## Unreleased
 
+Dependency update, 2026-12-04. Requires CySokl 0.3.1 and CySigyr 0.2.1; no change to CyBryd's interface or
+behaviour.
+
+- Validated against the official prefixes of CySokl 0.3.1 (`a2a6c2db879d62883dbf362215f814ddb6dfc73e`), CySigyr 0.2.1
+  (`bf20c06c1f2be16e856ddb64c3e40fae5cd861b4`), CySkalyr 0.12.0 (`a1414a456c77c6c38cd94f8012d2d67cb36ef8bf`) and
+  CyKive 0.5.0 (`66360a64f3577ac2f4da02e3fe56f77870a0cf01`): `find_package(CySigyr 0.2.1)` and `scripts/build.py`
+  ask for 0.2.1. CySkalyr 0.12.0 only adds header types (`Vec3A`, `Vec3Wide`, `Mat3Wide`), which CyBryd does not
+  map yet; its maths types reach scripts as before.
+- Validated: the 14 configurations of the P7 build matrix (clang++, MSVC `cl` static and shared, with and without tracing, clang-cl with ASan and UBSan, each Wasm engine, without each optional module), static and shared prefixes.
+
 Phase P0 (skeleton), 2026-12-04. Requires CySokl 0.3.1 and CySigyr 0.2.0.
 
 - Added: CMake project, options for every planned runtime and module (each refuses to configure until it

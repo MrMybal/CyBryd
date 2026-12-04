@@ -33,7 +33,7 @@ seule déclaration C++, et chaque projet choisit les langages qu'il prend en cha
 > [docs/Architecture.md](docs/Architecture.md)).
 
 - Licence : MIT. Plateformes : Windows x64, Linux x64, Android arm64. C++20, CMake 3.24+.
-- Dépend de CySokl 0.3.1 et CySigyr 0.2.0.
+- Dépend de CySokl 0.3.1 et CySigyr 0.2.1 (validé avec CySkalyr 0.12.0 et CyKive 0.5.0).
 
 ## Compiler
 
