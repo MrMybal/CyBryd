@@ -23,6 +23,10 @@
 //   codegen <target> --profile P --out DIR [--name N] [--library L]...
 //   compile --runtime R --profile P --out FILE [--no-debug] [--no-optimize] SOURCE
 //   check   --runtime R --profile P SOURCE                diagnostics only
+//   mod check [--default-profile P] [--grant P]... [--fallback] [--plugin LIB]... DIR...
+//                                                        the checks of ModLoader, entry points compiled, without
+//                                                        loading; DIR is a mod or a folder of mods
+//   plugin check LIB                                     reads and checks a plugin library without running it
 //
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #pragma once

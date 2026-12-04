@@ -1,0 +1,7 @@
+{
+  "id": "com.cyngine.test.undeclared",
+  "version": "1.0.0",
+  "runtimes": ["luau"],
+  "libraries": { "cy.unknown": "^1.0" },
+  "entryPoints": [ { "file": "scripts/main.luau" } ]
+}

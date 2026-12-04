@@ -113,7 +113,8 @@ Objectifs :
 | `CYBRYD_FETCH_DEPS` | OFF | Récupération figée des sources tierces |
 
 Chaque runtime est produit sous deux formes : une **bibliothèque statique** (`cybryd_luau.lib`) et un
-**plugin** (`cybryd_luau_plugin.dll/.so`), mince enveloppe qui exporte le descripteur C (§ 8.3).
+**plugin** (`cybryd_luau_plugin.dll/.so`), mince enveloppe qui exporte le descripteur C (§ 8.3). En P5, le plugin
+n'est produit qu'en build partagé (`CYBRYD_BUILD_SHARED`), la bibliothèque étant alors partagée elle aussi.
 
 ### 3.3 Arborescence
 
@@ -580,6 +581,14 @@ CYBRYD_PLUGIN_EXPORT const cybryd_plugin_desc_t* cybryd_plugin_query(void);
 * Un plugin de langage est **du code natif de confiance**, installé avec le jeu ou l'éditeur. Ce n'est
   pas un mod.
 
+**Réalisé en P5** (`include/cybryd/c_api/cybryd_plugin.h`, `include/cybryd/core/Plugin.h`). Le descripteur
+ajoute la version de CyBryd (major.minor doit correspondre) et le texte de l'empreinte de toolchain, pour que le
+message de refus nomme les deux côtés. L'empreinte couvre compilateur, ABI C++, bibliothèque standard, runtime C,
+architecture, ASan et CyBryd statique ou partagé. Les plugins de runtime (`cybryd_<lang>_plugin`) ne sont produits
+qu'en build partagé : un plugin lié à une copie statique de CyBryd ne partagerait pas les registres de l'hôte.
+`registerStaticPlugin` accepte un descripteur lié dans le binaire (plugins statiques). `CYBRYD_PLUGINS=OFF` retire le
+chargement dynamique (`NotSupported`).
+
 ---
 
 ## 9. Mods
@@ -621,6 +630,12 @@ Au chargement, `ModLoader` :
 
 `cybrydc mod check` fait les mêmes vérifications hors ligne.
 
+**Réalisé en P5** (`include/cybryd/core/Mod.h`). Le manifeste ajoute `name` et `description` ; JSON strict
+(membres inconnus ou dupliqués refusés). L'isolation passe par un contexte d'exécution par mod
+(`BrydHost::createContext`) : chaque runtime y crée sa VM Luau, son moteur AngelScript et ses instances Wasm, sous les
+quotas du profil attribué. `ModPolicy` décrit ce que l'hôte accorde (profil par défaut, profils accordables, refus
+ou profil réduit). Un mod en échec est déchargé entièrement et ses dépendants refusés ; les autres se chargent.
+
 ### 9.3 Règles de sécurité
 
 * **Pas de bytecode Lua, LuaJIT ou AngelScript venant d'un mod** : ces VM ne valident pas leur bytecode,
@@ -628,7 +643,8 @@ Au chargement, `ModLoader` :
   (validé par conception).
 * Le bytecode reste permis pour le contenu de confiance du jeu (signé ou embarqué).
 * Les mods contenant du code natif ne sont acceptés qu'avec `CYBRYD_ALLOW_NATIVE_MODS=ON` **et** un
-  accord explicite de l'hôte ; ils ne sont pas sandboxés.
+  accord explicite de l'hôte ; ils ne sont pas sandboxés. **En P5**, ils restent refusés : `PermissionDenied`
+  par défaut, `NotSupported` quand l'option et la politique les autorisent (non implémentés).
 * FFI de LuaJIT et E/S fichiers ou réseau toujours interdites dans le profil `Mod`.
 
 ---

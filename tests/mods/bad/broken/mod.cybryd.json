@@ -1,0 +1,5 @@
+{
+  "id": "com.cyngine.test.broken",
+  "version": "1.0.0",
+  "entryPoints": [ { "file": "main.luau" } ],
+}

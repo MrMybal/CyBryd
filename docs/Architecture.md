@@ -1,7 +1,8 @@
 # CyBryd Architecture
 
-> Status: **phase P4** — the core, the conformance suite, Luau, AngelScript, code generation (`cybrydc`, static
-> bindings) and the Wasm runtime (WAMR, Wasm3, Wasmtime; C/C++ and Rust guest SDKs) are implemented (see
+> Status: **phase P5** — the core, the conformance suite, Luau, AngelScript, code generation (`cybrydc`, static
+> bindings), the Wasm runtime (WAMR, Wasm3, Wasmtime; C/C++ and Rust guest SDKs), dynamic plugins and mods
+> (`ModLoader`, `cybrydc mod check`) are implemented (see
 > [VERSION.md](../VERSION.md)); the other modules below are still design. The complete specification, decisions
 > and roadmap live in [ExecutionPlan.md](ExecutionPlan.md) (French).
 

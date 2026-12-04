@@ -103,7 +103,51 @@ std::optional<ApiProfile> ApiProfileRegistry::find(ScriptContextId context) cons
             return p;
         }
     }
+    for (const AddedContext& a : added_) {
+        if (a.context != context) {
+            continue;
+        }
+        for (const ApiProfile& p : profiles_) {
+            if (p.desc.name == a.profile) {
+                ApiProfile copy = p;
+                copy.context = context;
+                return copy;
+            }
+        }
+        return std::nullopt;
+    }
     return std::nullopt;
+}
+
+Result<ScriptContextId> ApiProfileRegistry::addContext(std::string_view name) {
+    std::unique_lock lock(mutex_);
+    const bool known = std::any_of(profiles_.begin(), profiles_.end(),
+                                   [&](const ApiProfile& p) { return p.desc.name == name; });
+    if (!known) {
+        return Status(ErrorCode::NotFound, "Unknown API profile");
+    }
+    if (nextContext_ == 0) {
+        return Status(ErrorCode::Overflow, "No script context id left");
+    }
+    const ScriptContextId context = nextContext_++;
+    added_.push_back(AddedContext{context, std::string(name)});
+    return context;
+}
+
+bool ApiProfileRegistry::removeContext(ScriptContextId context) {
+    std::unique_lock lock(mutex_);
+    const auto it = std::find_if(added_.begin(), added_.end(),
+                                 [&](const AddedContext& a) { return a.context == context; });
+    if (it == added_.end()) {
+        return false;
+    }
+    added_.erase(it);
+    return true;
+}
+
+bool ApiProfileRegistry::isAddedContext(ScriptContextId context) const {
+    std::shared_lock lock(mutex_);
+    return std::any_of(added_.begin(), added_.end(), [&](const AddedContext& a) { return a.context == context; });
 }
 
 std::vector<ApiProfile> ApiProfileRegistry::all() const {

@@ -16,6 +16,7 @@
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -350,8 +351,10 @@ public:
         if (it->second->state) {
             teardown(*it->second->state);
         }
+        const ScriptContextId context = it->second->cx != nullptr ? it->second->cx->context : kDefaultContext;
         scripts_.erase(it);
         (void)tracker_.prune();
+        closeIfReleased(context);
         return Status::success();
     }
 
@@ -373,13 +376,22 @@ public:
         } catch (...) {
             return;
         }
+        std::erase(released_, context);
         refreshLimits();
     }
 
     void clearContextLimits(ScriptContextId context) noexcept override {
         std::scoped_lock lock(mutex_);
         limits_.erase(context);
+        if (context != kDefaultContext) {
+            try {
+                released_.push_back(context); // BrydHost::releaseContext: closed once it has no script left
+            } catch (...) {
+                return;
+            }
+        }
         refreshLimits();
+        closeIfReleased(context);
     }
 
     void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override { hook_.store(hook, std::memory_order_release); }
@@ -489,6 +501,23 @@ private:
         }
     }
 
+    /// Drops the state of a released context (clearContextLimits) once no script of it is left.
+    void closeIfReleased(ScriptContextId context) noexcept {
+        if (std::find(released_.begin(), released_.end(), context) == released_.end()) {
+            return;
+        }
+        const auto it = contexts_.find(context);
+        if (it != contexts_.end()) {
+            for (const auto& [id, script] : scripts_) {
+                if (script->cx == it->second.get()) {
+                    return;
+                }
+            }
+            contexts_.erase(it);
+        }
+        std::erase(released_, context);
+    }
+
     Result<ContextState*> context(ScriptContextId id) {
         if (const auto it = contexts_.find(id); it != contexts_.end()) {
             return it->second.get();
@@ -538,6 +567,7 @@ private:
     mutable std::recursive_mutex mutex_; // guests call back into C++, which may call guests again
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextState>> contexts_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
+    std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, state still held
     std::unordered_map<u64, std::unique_ptr<WasmScript>> scripts_;
     u64 nextHandle_ = 0;
 

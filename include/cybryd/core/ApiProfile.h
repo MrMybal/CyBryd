@@ -1,7 +1,8 @@
 // CyBryd - ApiProfile.h
 // API profiles: what a script context may see (versioned libraries), its limits and its rights.
 //
-// Every profile owns one cysigyr::ScriptContextId. Context 0 is the implicit "default" profile: every scriptable
+// Every profile owns one cysigyr::ScriptContextId, and may get more (addContext): a context of its own per mod, with
+// the profile's libraries, limits and rights, so that runtimes give each mod VMs of its own. Context 0 is the implicit "default" profile: every scriptable
 // type and member whatever its library (types without a library included), with the ScriptHost's global
 // limits. A named profile only sees the libraries it lists; types without a library are not part of it.
 //
@@ -68,8 +69,17 @@ public:
     /// NotFound (library not declared), VersionMismatch (declared version outside the range), InvalidArgument
     /// (empty name or duplicate library), AlreadyExists (name taken, "default" included).
     [[nodiscard]] CYBRYD_CORE_API Result<ScriptContextId> define(ApiProfileDesc desc, const ApiLibraryRegistry& libraries);
-    /// Removes a named profile (never the default one). Its context id is never reused.
+    /// Removes a named profile (never the default one). Its context id is never reused; contexts added to it with
+    /// addContext no longer resolve.
     CYBRYD_CORE_API bool remove(std::string_view name);
+
+    /// A further context of the profile `name`: find(context) gives the profile with that context. NotFound for an
+    /// unknown profile, Overflow when no context id is left. Does not change revision().
+    [[nodiscard]] CYBRYD_CORE_API Result<ScriptContextId> addContext(std::string_view name);
+    /// Removes a context added with addContext (false when `context` is not one). Its id is never reused.
+    CYBRYD_CORE_API bool removeContext(ScriptContextId context);
+    /// Whether `context` was added with addContext and not removed.
+    [[nodiscard]] CYBRYD_CORE_API bool isAddedContext(ScriptContextId context) const;
 
     [[nodiscard]] CYBRYD_CORE_API std::optional<ApiProfile> find(std::string_view name) const;
     [[nodiscard]] CYBRYD_CORE_API std::optional<ApiProfile> find(ScriptContextId context) const;
@@ -84,6 +94,11 @@ public:
 private:
     mutable std::shared_mutex mutex_;
     std::vector<ApiProfile> profiles_; ///< [0] is the default profile
+    struct AddedContext {
+        ScriptContextId context = kDefaultContext;
+        std::string profile;
+    };
+    std::vector<AddedContext> added_;
     ScriptContextId nextContext_ = 1;
     std::atomic<u64> revision_{1};
 };

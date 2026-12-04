@@ -71,6 +71,26 @@ Result<ScriptContextId> BrydHost::contextOf(std::string_view profileName) const 
     return profile->context;
 }
 
+Result<ScriptContextId> BrydHost::createContext(std::string_view profileName) {
+    const auto profile = profiles_.find(profileName);
+    if (!profile) {
+        return Status(ErrorCode::NotFound, "Unknown API profile");
+    }
+    CY_TRY_ASSIGN(const ScriptContextId context, profiles_.addContext(profileName));
+    scriptHost_.setContextLimits(context, profile->desc.limits);
+    return context;
+}
+
+Status BrydHost::releaseContext(ScriptContextId context) {
+    if (!profiles_.removeContext(context)) {
+        return Status(ErrorCode::NotFound, "Not a context made by createContext");
+    }
+    scriptHost_.clearContextLimits(context);
+    std::lock_guard lock(surfacesMutex_);
+    surfaces_.erase(context);
+    return Status::success();
+}
+
 Result<std::shared_ptr<const ApiSurface>> BrydHost::surface(ScriptContextId context) {
     if (registry_ == nullptr) {
         return Status(ErrorCode::InvalidState, "BrydHost is not initialized");

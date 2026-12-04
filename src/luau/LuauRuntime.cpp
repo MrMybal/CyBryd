@@ -20,6 +20,7 @@
 #include "lua.h"
 #include "lualib.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -267,9 +268,11 @@ public:
             return Status(ErrorCode::NotFound, "Unknown Luau script");
         }
         ContextVm& vm = *it->second->vm;
+        const ScriptContextId context = vm.context;
         teardown(*it->second);
         scripts_.erase(it);
         collect(vm); // releases the objects the script held, now rather than at some later GC step
+        closeIfReleased(context);
         return Status::success();
     }
 
@@ -294,13 +297,22 @@ public:
         } catch (...) {
             return;
         }
+        std::erase(released_, context);
         refreshLimits();
     }
 
     void clearContextLimits(ScriptContextId context) noexcept override {
         std::scoped_lock lock(mutex_);
         limits_.erase(context);
+        if (context != kDefaultContext) {
+            try {
+                released_.push_back(context); // BrydHost::releaseContext: closed once it has no script left
+            } catch (...) {
+                return;
+            }
+        }
         refreshLimits();
+        closeIfReleased(context);
     }
 
     void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override { hook_.store(hook, std::memory_order_release); }
@@ -495,6 +507,29 @@ private:
         }
     }
 
+    /// Closes the VM of a released context (clearContextLimits) once no script of it is left.
+    void closeIfReleased(ScriptContextId context) noexcept {
+        if (std::find(released_.begin(), released_.end(), context) == released_.end()) {
+            return;
+        }
+        const auto it = vms_.find(context);
+        if (it == vms_.end()) {
+            std::erase(released_, context);
+            return;
+        }
+        if (it->second->depth != 0) {
+            return;
+        }
+        for (const auto& [id, script] : scripts_) {
+            if (script->vm == it->second.get()) {
+                return;
+            }
+        }
+        closeVm(*it->second);
+        vms_.erase(it);
+        std::erase(released_, context);
+    }
+
     void closeVm(ContextVm& vm) noexcept {
         {
             std::scoped_lock lock(vm.anchor->mutex);
@@ -518,6 +553,7 @@ private:
     mutable std::recursive_mutex mutex_; // scripts call back into C++, which may call scripts again
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextVm>> vms_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
+    std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, VM still open
     std::unordered_map<u64, std::unique_ptr<LuauScript>> scripts_;
     u64 nextHandle_ = 0;
 };

@@ -6,7 +6,7 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) to several script languages at once, from a single C++
 declaration, and lets each project choose which languages it supports.
 
-> **Status: phase P4 (Wasm).** The core (host, API libraries and profiles, object handles, binder), the
+> **Status: phase P5 (plugins and mods).** The core (host, API libraries and profiles, object handles, binder), the
 > conformance suite and three languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
 > `.d.luau` definitions generated per profile), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, on by default, with
 > bytecode and `.as` declarations generated per profile) and **WebAssembly** (`CYBRYD_WITH_WASM`, off by default:
@@ -15,6 +15,9 @@ declaration, and lets each project choose which languages it supports.
 > typed guest bindings generated per profile). They link side by side in one binary. Code generation targets are
 > registrable, the **`cybrydc`** tool compiles scripts and runs them, and **static bindings** (C++ calls without
 > `Variant`, generated at build time with `cybryd_add_static_bindings()`) give the same results as the dynamic path.
+> Runtimes load as **plugins** behind a C descriptor that refuses an incompatible build cleanly
+> ([Plugin.h](include/cybryd/core/Plugin.h)), and **mods** (`mod.cybryd.json`) run isolated, one VM or instance per
+> mod under the profile the host grants ([Mod.h](include/cybryd/core/Mod.h), `cybrydc mod check`).
 > Other languages follow (see [docs/ExecutionPlan.md](docs/ExecutionPlan.md), section 14, and
 > [docs/Architecture.md](docs/Architecture.md)).
 
@@ -34,6 +37,9 @@ python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wa
 The Wasm engines are chosen with `CYBRYD_WASM_WAMR` (ON), `CYBRYD_WASM_WASM3` (ON) and `CYBRYD_WASM_WASMTIME` (OFF,
 prebuilt C API, Windows x64 and Linux). The Wasm tests compile their guest modules at build time: clang with the
 wasm32 target (an LLVM release) and, for the Rust module, rustc with `wasm32-unknown-unknown`.
+
+`CYBRYD_PLUGINS` (ON) enables dynamic plugin loading (in shared builds each runtime is also built as a plugin
+module); `CYBRYD_ALLOW_NATIVE_MODS` (OFF) is reserved for native mods, not implemented yet.
 
 Dependencies are taken from the official install prefixes of the sibling checkouts
 (`../CySokl/build/install`, `../CySigyr/build/install`, ...), or from `CMAKE_PREFIX_PATH`.

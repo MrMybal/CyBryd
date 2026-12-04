@@ -42,6 +42,8 @@ option(CYBRYD_BUILD_TOOLS "Build the cybrydc command-line tool" ON)
 option(CYBRYD_SANITIZE_ADDRESS "Build with AddressSanitizer (+ UBSan where supported)" OFF)
 option(CYBRYD_WARNINGS_AS_ERRORS "Treat compiler warnings as errors for CyBryd targets" OFF)
 option(CYBRYD_BUILD_SHARED "Build CyBryd as shared libraries (needs shared CySokl and CySigyr)" ${BUILD_SHARED_LIBS})
+option(CYBRYD_PLUGINS "Dynamic loading of language plugins; with CYBRYD_BUILD_SHARED, the runtimes are also built as plugins" ON)
+option(CYBRYD_ALLOW_NATIVE_MODS "Allow mods with native code (not sandboxed), with the host's consent (ModPolicy)" OFF)
 option(CYBRYD_INSTALL "Generate install and find_package(CyBryd) export rules" ${PROJECT_IS_TOP_LEVEL})
 
 foreach(_lang IN ITEMS CSHARP LUAJIT PYTHON)
@@ -202,7 +204,16 @@ cybryd_add_library(cybryd_core Core
         src/core/ObjectTable.cpp
         src/core/StaticBinding.cpp
         src/core/BrydHost.cpp
+        src/core/Json.cpp
+        src/core/Mod.cpp
+        src/core/Plugin.cpp
     DEPS CySigyr::CySigyr CySokl::CySokl)
+target_compile_definitions(cybryd_core PRIVATE
+    CYBRYD_PLUGINS=$<BOOL:${CYBRYD_PLUGINS}>
+    CYBRYD_ALLOW_NATIVE_MODS=$<BOOL:${CYBRYD_ALLOW_NATIVE_MODS}>)
+if(CYBRYD_PLUGINS AND CMAKE_DL_LIBS)
+    target_link_libraries(cybryd_core PRIVATE ${CMAKE_DL_LIBS})
+endif()
 
 cybryd_add_library(cybryd_sdk SDK
     SOURCES
@@ -284,6 +295,35 @@ if(CYBRYD_WITH_WASM)
         endif()
     endforeach()
     list(APPEND _cybryd_export_targets ${_cybryd_wasm_engines} cybryd_wasm)
+endif()
+
+# Each runtime as a dynamic plugin (cybryd_<lang>_plugin), a thin wrapper exporting the C descriptor. Only in shared
+# builds: a plugin shares the host's CyBryd and CySigyr. Not linked by anything; installed in <libdir>/cybryd/plugins.
+set(_cybryd_plugin_targets)
+if(CYBRYD_PLUGINS AND CYBRYD_BUILD_SHARED)
+    foreach(_rt IN ITEMS luau angelscript wasm)
+        if(TARGET cybryd_${_rt})
+            set(_src_luau LuauPlugin.cpp)
+            set(_src_angelscript AngelScriptPlugin.cpp)
+            set(_src_wasm WasmPlugin.cpp)
+            add_library(cybryd_${_rt}_plugin MODULE src/plugins/${_src_${_rt}})
+            cybryd_apply_compiler_flags(cybryd_${_rt}_plugin)
+            target_link_libraries(cybryd_${_rt}_plugin PRIVATE cybryd_${_rt})
+            set_target_properties(cybryd_${_rt}_plugin PROPERTIES
+                PREFIX ""
+                CXX_VISIBILITY_PRESET hidden
+                VISIBILITY_INLINES_HIDDEN ON)
+            list(APPEND _cybryd_plugin_targets cybryd_${_rt}_plugin)
+            # A plugin is loaded without PATH (its folder, then the application's): in the build tree, put the
+            # prebuilt Wasmtime DLL beside it. Installed, it sits in bin/ with the other CyBryd DLLs.
+            if(WIN32 AND _rt STREQUAL "wasm" AND TARGET cybryd_wasm_wasmtime_api)
+                add_custom_command(TARGET cybryd_wasm_plugin POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "$<TARGET_FILE:cybryd_wasm_wasmtime_api>" "$<TARGET_FILE_DIR:cybryd_wasm_plugin>"
+                    VERBATIM)
+            endif()
+        endif()
+    endforeach()
 endif()
 
 add_library(cybryd INTERFACE)
@@ -402,6 +442,48 @@ if(CYBRYD_BUILD_TESTS)
                 CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/angelscript")
         endif()
     endif()
+    # Language plugins (P5): one test plugin per refusal case, plus the runtime plugins of a shared build.
+    set(_cybryd_test_plugins)
+    foreach(_v IN ITEMS good bad_abi bad_cybryd bad_cysigyr bad_toolchain small_desc no_name null_desc no_query
+                        name_mismatch create_fails)
+        add_library(cybryd_test_plugin_${_v} MODULE tests/plugins/TestPlugin.cpp)
+        cybryd_apply_compiler_flags(cybryd_test_plugin_${_v})
+        target_link_libraries(cybryd_test_plugin_${_v} PRIVATE cybryd_core)
+        target_compile_definitions(cybryd_test_plugin_${_v} PRIVATE CYBRYD_TEST_PLUGIN_VARIANT=${_v})
+        set_target_properties(cybryd_test_plugin_${_v} PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden
+                                                                  VISIBILITY_INLINES_HIDDEN ON)
+        list(APPEND _cybryd_test_plugins cybryd_test_plugin_${_v})
+    endforeach()
+    cybryd_add_test(cybryd_plugin_tests tests/PluginTests.cpp)
+    add_dependencies(cybryd_plugin_tests ${_cybryd_test_plugins} ${_cybryd_plugin_targets})
+    target_compile_definitions(cybryd_plugin_tests PRIVATE
+        CYBRYD_TEST_PLUGIN_DIR="$<TARGET_FILE_DIR:cybryd_test_plugin_good>"
+        CYBRYD_TEST_PLUGIN_SUFFIX="${CMAKE_SHARED_MODULE_SUFFIX}"
+        CYBRYD_TEST_DYNAMIC_PLUGINS=$<BOOL:${CYBRYD_PLUGINS}>
+        CYBRYD_TEST_NOT_A_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+    if(_cybryd_plugin_targets AND TARGET cybryd_conformance)
+        list(GET _cybryd_plugin_targets 0 _first_plugin)
+        target_link_libraries(cybryd_plugin_tests PRIVATE CyBryd::Conformance)
+        target_compile_definitions(cybryd_plugin_tests PRIVATE
+            CYBRYD_TEST_RUNTIME_PLUGIN_DIR="$<TARGET_FILE_DIR:${_first_plugin}>"
+            $<$<TARGET_EXISTS:cybryd_luau_plugin>:CYBRYD_TEST_LUAU_SCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/luau">
+            $<$<TARGET_EXISTS:cybryd_angelscript_plugin>:CYBRYD_TEST_ANGELSCRIPT_SCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/angelscript">
+            $<$<TARGET_EXISTS:cybryd_wasm_plugin>:CYBRYD_TEST_HAVE_WASM_PLUGIN=1>)
+    endif()
+
+    # Mods (P5): manifests, ModLoader, isolation, mods on disk, cybrydc mod check.
+    if(CYBRYD_WITH_LUAU)
+        cybryd_add_test(cybryd_mod_tests tests/ModTests.cpp)
+        target_link_libraries(cybryd_mod_tests PRIVATE CyBryd::Cybrydc)
+        target_compile_definitions(cybryd_mod_tests PRIVATE
+            CYBRYD_TEST_MODS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/mods")
+        if(CYBRYD_TEST_MOD_WASM_ENTRY)
+            add_dependencies(cybryd_mod_tests cybryd_wasm_guest_modules)
+            target_compile_definitions(cybryd_mod_tests PRIVATE
+                CYBRYD_TEST_MOD_WASM_ENTRY="${CYBRYD_TEST_MOD_WASM_ENTRY}")
+        endif()
+    endif()
+
     if(TARGET cybrydc)
         add_test(NAME cybrydc_info COMMAND cybrydc info)
         cybryd_test_path(cybrydc_info)
@@ -420,6 +502,11 @@ if(CYBRYD_INSTALL)
         INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     )
     install(DIRECTORY include/cybryd DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    if(_cybryd_plugin_targets)
+        install(TARGETS ${_cybryd_plugin_targets}
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/cybryd/plugins
+            RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/cybryd/plugins)
+    endif()
     install(EXPORT CyBrydTargets
         FILE CyBrydTargets.cmake
         NAMESPACE CyBryd::

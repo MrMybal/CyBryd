@@ -188,3 +188,53 @@ Wasmtime 51.0.0 C API (Apache-2.0 with LLVM exception, prebuilt Windows x64 DLL)
 - Not done in P4: Linux and Android builds (not run on this machine; the Wasmtime Linux library is not vendored);
   WAMR AOT (`wamrc`); `maxCallDepth` (the engine stack traps instead); the deadline inside guest code on WAMR and
   Wasmtime; Zig and AssemblyScript SDKs.
+
+Phase P5 (Plugins and mods), 2026-12-04.
+
+- Added: per-mod execution contexts: `BrydHost::createContext(profile)` / `releaseContext` give a new context under
+  a named profile's API and limits; the Luau, AngelScript and Wasm runtimes keep one VM, engine or set of
+  instances per context, so each such context gets its own, closed once released and empty.
+- Added: the plugin C ABI v1 (`cybryd/c_api/cybryd_plugin.h`): `cybryd_plugin_query` returns a
+  `cybryd_plugin_desc_t` (size, ABI version, runtime name, version, extensions, capabilities, SPDX license, CyBryd
+  version, CySigyr ABI configuration, toolchain fingerprint and its text, `create_runtime` / `destroy_runtime`).
+  `cybryd/core/Plugin.h`: `checkPlugin`, `loadPlugin` (LoadLibraryEx / dlopen), `probePlugin`,
+  `registerStaticPlugin`, and `CYBRYD_DEFINE_RUNTIME_PLUGIN` for plugin authors. Checks in order: descriptor size,
+  ABI version, CyBryd major.minor, CySigyr ABI configuration (epoch, editor, script, serialization), toolchain
+  fingerprint (compiler, C++ ABI, standard library, C runtime, architecture, ASan, static or shared CyBryd), then
+  name, functions and extensions; a refusal names both sides ("toolchain: plugin X, host Y") and unloads the
+  library. The library stays loaded while its runtime lives.
+- Added: in shared builds, each runtime also as a plugin module (`cybryd_luau_plugin`,
+  `cybryd_angelscript_plugin`, `cybryd_wasm_plugin`), installed in `<libdir>/cybryd/plugins`. Option
+  `CYBRYD_PLUGINS` (ON): with OFF, dynamic loading returns `NotSupported` and static plugins still work.
+- Added: mods (`cybryd/core/Mod.h`): the `mod.cybryd.json` manifest (strict JSON: duplicate members, unknown
+  members, invalid UTF-8 refused; id, version, CyBryd range, dependencies, runtimes, API libraries with semver
+  ranges, requested profile, entry points, `files` globs), mods on disk (`modDirectory`) or embedded
+  (`modMemory`), `ModPolicy` (default profile, grantable profiles, refusal or reduced profile for the others, file
+  count and size limits) and `ModLoader`: checks, dependency order (cycles refused), one context per mod under its
+  granted profile, entry points loaded in order with their export called, unload dependents first. A failing mod
+  is unloaded entirely and its dependents refused; the others load. Luau and AngelScript entry points must be
+  source (bytecode from a mod is refused), Wasm is validated by its engine, native code is refused
+  (`PermissionDenied`; `NotSupported` when `CYBRYD_ALLOW_NATIVE_MODS` and the policy allow it, as native mods are
+  not implemented).
+- Added: `cybrydc mod check [--default-profile P] [--grant P]... [--fallback] [--plugin LIB]... DIR...` (the
+  loader's checks and compilation without loading; one line per mod, issues as `origin/file: error: message`,
+  the load order; exit 1 when a mod is refused) and `cybrydc plugin check LIB`.
+- Tests: `cybryd_plugin_tests`: fingerprints, a compatible plugin loaded, used and unloaded, eleven incompatible
+  or broken plugins each refused with its status and message (ABI, CyBryd version, CySigyr configuration,
+  toolchain, short descriptor, no name, null descriptor, no query symbol, name mismatch, failing factory, not a
+  library, missing file), static plugins; in shared builds the conformance suite through the Luau and AngelScript
+  plugins and a Wasm module through the Wasm plugin. `cybryd_mod_tests`: manifest parsing and refusals, paths and
+  globs, dependency order, a separate context per mod, a memory quota per mod (a mod that fills its quota does
+  not take another's), refusals (runtime, library, versions, profiles, dependencies, cycles, files, bytecode,
+  native code), reduced profile, failed load refusing dependents, an AngelScript mod, two Wasm mods with separate
+  instances, mods on disk and `cybrydc mod check`.
+- Plugins are loaded from their own folder, then the application's (not from `PATH`): in the build tree the
+  prebuilt Wasmtime DLL is copied beside `cybryd_wasm_plugin`. Windows load errors are reported in UTF-8, and a
+  missing dependency of an existing plugin is named as such.
+- Validated (P5): clang++ Release (three Wasm engines, then each alone, then without Wasm, without Luau, and with
+  `CYBRYD_PLUGINS=OFF`), MSVC `cl` Release static and shared (the conformance suite through the Luau and
+  AngelScript plugins, a Wasm module through the Wasm plugin), clang-cl RelWithDebInfo with ASan and UBSan; warnings
+  as errors.
+- Not done in P5: native mods (refused with `NotSupported`); mod signing; the final manifest content (§ 15.2 of the
+  plan); calls between mods (signals only); hot reload of mods; Linux and Android builds (not run on this
+  machine).

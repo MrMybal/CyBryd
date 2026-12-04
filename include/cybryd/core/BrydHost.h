@@ -64,6 +64,12 @@ public:
     /// Defines a profile, gives it a new context and forwards its limits to every runtime.
     [[nodiscard]] CYBRYD_CORE_API Result<ScriptContextId> defineProfile(ApiProfileDesc desc);
     [[nodiscard]] CYBRYD_CORE_API Result<ScriptContextId> contextOf(std::string_view profileName) const;
+    /// A context of its own with the API, limits and rights of `profileName` (ModLoader gives one to each mod, so
+    /// every mod gets VMs of its own). NotFound for an unknown profile. Give it back with releaseContext.
+    [[nodiscard]] CYBRYD_CORE_API Result<ScriptContextId> createContext(std::string_view profileName);
+    /// Releases a context from createContext: its limits are cleared and its surface dropped; each runtime closes
+    /// the context's VM once no script of it is left. NotFound when `context` is not such a context.
+    [[nodiscard]] CYBRYD_CORE_API Status releaseContext(ScriptContextId context);
 
     /// The API surface of a context, rebuilt when the registry, the libraries or the profiles changed.
     [[nodiscard]] CYBRYD_CORE_API Result<std::shared_ptr<const ApiSurface>> surface(ScriptContextId context);

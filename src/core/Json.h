@@ -1,0 +1,49 @@
+// CyBryd - core/Json.h (internal)
+// A small strict JSON reader for mod manifests: RFC 8259 values, no comments or trailing commas, duplicate keys and
+// control characters refused, depth and size bounded (a manifest is untrusted input).
+//
+// Copyright (c) 2026 MrMybal CyberAlien - MIT License
+#pragma once
+
+#include "cybryd/core/Config.h"
+
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace cybryd::json {
+
+struct Value {
+    enum class Kind : u8 { Null, Bool, Number, String, Array, Object };
+
+    Kind kind = Kind::Null;
+    bool boolean = false;
+    f64 number = 0.0;
+    std::string string;
+    std::vector<Value> array;
+    std::vector<std::pair<std::string, Value>> object; ///< in document order
+
+    [[nodiscard]] bool isObject() const noexcept { return kind == Kind::Object; }
+    [[nodiscard]] bool isArray() const noexcept { return kind == Kind::Array; }
+    [[nodiscard]] bool isString() const noexcept { return kind == Kind::String; }
+    /// The member `key` of an object, or nullptr.
+    [[nodiscard]] const Value* find(std::string_view key) const noexcept {
+        for (const auto& [k, v] : object) {
+            if (k == key) {
+                return &v;
+            }
+        }
+        return nullptr;
+    }
+};
+
+struct Limits {
+    usize maxBytes = 1u << 20;
+    u32 maxDepth = 32;
+};
+
+/// InvalidData on malformed input or a limit hit; `error` gets "line:column: message".
+[[nodiscard]] Result<Value> parse(std::string_view text, std::string* error = nullptr, Limits limits = {});
+
+} // namespace cybryd::json

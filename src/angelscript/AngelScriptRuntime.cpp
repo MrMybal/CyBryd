@@ -20,6 +20,7 @@
 #include <scriptarray/scriptarray.h>
 #include <scriptstdstring/scriptstdstring.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -299,9 +300,11 @@ public:
             return Status(ErrorCode::NotFound, "Unknown AngelScript script");
         }
         ContextEngine& ce = *it->second->ce;
+        const ScriptContextId context = ce.context;
         teardown(*it->second);
         scripts_.erase(it);
         collect(ce);
+        closeIfReleased(context);
         return Status::success();
     }
 
@@ -326,13 +329,22 @@ public:
         } catch (...) {
             return;
         }
+        std::erase(released_, context);
         refreshLimits();
     }
 
     void clearContextLimits(ScriptContextId context) noexcept override {
         std::scoped_lock lock(mutex_);
         limits_.erase(context);
+        if (context != kDefaultContext) {
+            try {
+                released_.push_back(context); // BrydHost::releaseContext: closed once it has no script left
+            } catch (...) {
+                return;
+            }
+        }
         refreshLimits();
+        closeIfReleased(context);
     }
 
     void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override { hook_.store(hook, std::memory_order_release); }
@@ -466,6 +478,29 @@ private:
         }
     }
 
+    /// Closes the engine of a released context (clearContextLimits) once no script of it is left.
+    void closeIfReleased(ScriptContextId context) noexcept {
+        if (std::find(released_.begin(), released_.end(), context) == released_.end()) {
+            return;
+        }
+        const auto it = engines_.find(context);
+        if (it == engines_.end()) {
+            std::erase(released_, context);
+            return;
+        }
+        if (it->second->depth != 0) {
+            return;
+        }
+        for (const auto& [id, script] : scripts_) {
+            if (script->ce == it->second.get()) {
+                return;
+            }
+        }
+        closeEngine(*it->second);
+        engines_.erase(it);
+        std::erase(released_, context);
+    }
+
     void closeEngine(ContextEngine& ce) noexcept {
         dropPendingReleases(ce);
         {
@@ -489,6 +524,7 @@ private:
     mutable std::recursive_mutex mutex_; // scripts call back into C++, which may call scripts again
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextEngine>> engines_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
+    std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, engine still open
     std::unordered_map<u64, std::unique_ptr<AsScript>> scripts_;
     u64 nextHandle_ = 0;
 

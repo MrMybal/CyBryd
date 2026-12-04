@@ -4,6 +4,8 @@
 #include "cybryd/cybrydc/Cybrydc.h"
 
 #include "cybryd/codegen/Codegen.h"
+#include "cybryd/core/Mod.h"
+#include "cybryd/core/Plugin.h"
 
 #include <filesystem>
 #include <fstream>
@@ -25,7 +27,9 @@ constexpr std::string_view kUsageText =
     "  info                                                 runtimes, codegen targets, profiles\n"
     "  codegen <target> --profile P --out DIR [--name N] [--library L]...\n"
     "  compile --runtime R --profile P --out FILE [--no-debug] [--no-optimize] SOURCE\n"
-    "  check   --runtime R --profile P SOURCE\n";
+    "  check   --runtime R --profile P SOURCE\n"
+    "  mod check [--default-profile P] [--grant P]... [--fallback] [--plugin LIB]... DIR...\n"
+    "  plugin check LIB\n";
 
 struct Args {
     std::vector<std::string_view> positional;
@@ -34,6 +38,10 @@ struct Args {
     std::optional<std::string_view> name;
     std::optional<std::string_view> runtime;
     std::vector<std::string> libraries;
+    std::optional<std::string_view> defaultProfile;
+    std::vector<std::string> grants;
+    std::vector<std::string> plugins;
+    bool fallback = false;
     bool debug = true;
     bool optimize = true;
 };
@@ -52,19 +60,30 @@ std::optional<Args> parse(std::span<const std::string_view> args, std::ostream& 
             return true;
         };
         std::optional<std::string_view> library;
-        std::optional<std::string_view>* slot = arg == "--profile"   ? &a.profile
-                                                : arg == "--out"     ? &a.out
-                                                : arg == "--name"    ? &a.name
-                                                : arg == "--runtime" ? &a.runtime
-                                                : arg == "--library" ? &library
-                                                                     : nullptr;
+        std::optional<std::string_view> grant;
+        std::optional<std::string_view> plugin;
+        std::optional<std::string_view>* slot = arg == "--profile"           ? &a.profile
+                                                : arg == "--out"             ? &a.out
+                                                : arg == "--name"            ? &a.name
+                                                : arg == "--runtime"         ? &a.runtime
+                                                : arg == "--library"         ? &library
+                                                : arg == "--default-profile" ? &a.defaultProfile
+                                                : arg == "--grant"           ? &grant
+                                                : arg == "--plugin"          ? &plugin
+                                                                             : nullptr;
         if (slot != nullptr) {
             if (!value(*slot)) {
                 return std::nullopt;
             }
             if (slot == &library) {
                 a.libraries.emplace_back(*library);
+            } else if (slot == &grant) {
+                a.grants.emplace_back(*grant);
+            } else if (slot == &plugin) {
+                a.plugins.emplace_back(*plugin);
             }
+        } else if (arg == "--fallback") {
+            a.fallback = true;
         } else if (arg == "--no-debug") {
             a.debug = false;
         } else if (arg == "--no-optimize") {
@@ -209,6 +228,86 @@ int compile(BrydHost& host, const Args& a, bool checkOnly, std::ostream& out, st
     return kOk;
 }
 
+int pluginCheck(const Args& a, std::ostream& out, std::ostream& err) {
+    if (a.positional.size() != 2 || a.positional[0] != "check") {
+        err << "cybrydc: plugin check needs one library\n" << kUsageText;
+        return kUsage;
+    }
+    std::string detail;
+    const auto info = probePlugin(a.positional[1], &detail);
+    if (info.failed()) {
+        err << "cybrydc: " << a.positional[1] << ": refused: " << describe(info.status());
+        if (!detail.empty()) {
+            err << ": " << detail;
+        }
+        err << "\n";
+        return kFailed;
+    }
+    const PluginInfo& p = info.value();
+    out << p.name << " " << p.version << " (" << p.license << ")";
+    for (const std::string& ext : p.extensions) {
+        out << " " << ext;
+    }
+    out << "\n";
+    return kOk;
+}
+
+/// Checks mods as ModLoader would load them (with the runtimes, libraries and profiles of this cybrydc), and
+/// compiles their entry points. Exit code 1 when any mod is refused.
+int modCheck(BrydHost& host, const Args& a, std::ostream& out, std::ostream& err) {
+    if (a.positional.size() < 2 || a.positional[0] != "check") {
+        err << "cybrydc: mod check needs at least one directory\n" << kUsageText;
+        return kUsage;
+    }
+    for (const std::string& lib : a.plugins) {
+        std::string detail;
+        const auto loaded = loadPlugin(host, lib, &detail);
+        if (loaded.failed()) {
+            err << "cybrydc: plugin " << lib << ": " << describe(loaded.status()) << (detail.empty() ? "" : ": ")
+                << detail << "\n";
+            return kFailed;
+        }
+    }
+    ModPolicy policy;
+    if (a.defaultProfile) {
+        policy.defaultProfile = std::string(*a.defaultProfile);
+    }
+    policy.grantableProfiles = a.grants;
+    policy.onDeniedProfile = a.fallback ? ModProfileFallback::DefaultProfile : ModProfileFallback::Refuse;
+    ModLoader loader(host, policy);
+    for (usize i = 1; i < a.positional.size(); ++i) {
+        const auto added = loader.addDirectory(a.positional[i]);
+        if (added.failed()) {
+            err << "cybrydc: " << a.positional[i] << ": " << describe(added.status()) << "\n";
+            return kFailed;
+        }
+    }
+    const std::vector<std::string> order = loader.check(/*compile=*/true);
+    bool allReady = true;
+    for (const ModRecord& m : loader.mods()) {
+        out << m.id;
+        if (m.manifest) {
+            out << " " << m.manifest->version.toString();
+        }
+        if (m.state == ModState::Ready) {
+            out << "  ok  profile " << m.grantedProfile << "  " << m.origin << "\n";
+            continue;
+        }
+        allReady = false;
+        out << "  " << toString(m.state) << ": " << describe(m.status) << "  " << m.origin << "\n";
+        for (const ModIssue& issue : m.issues) {
+            err << m.origin << "/" << (issue.file.empty() ? std::string(kModManifestFile) : issue.file) << ": error: "
+                << issue.message << "\n";
+        }
+    }
+    out << "load order:";
+    for (const std::string& id : order) {
+        out << " " << id;
+    }
+    out << "\n";
+    return allReady ? kOk : kFailed;
+}
+
 } // namespace
 
 int run(std::span<const std::string_view> args, const Configure& configure, std::ostream& out, std::ostream& err) {
@@ -217,13 +316,17 @@ int run(std::span<const std::string_view> args, const Configure& configure, std:
         return args.empty() ? kUsage : kOk;
     }
     const std::string_view command = args[0];
-    if (command != "info" && command != "codegen" && command != "compile" && command != "check") {
+    if (command != "info" && command != "codegen" && command != "compile" && command != "check" && command != "mod" &&
+        command != "plugin") {
         err << "cybrydc: unknown command " << command << "\n" << kUsageText;
         return kUsage;
     }
     const auto parsed = parse(args.subspan(1), err);
     if (!parsed) {
         return kUsage;
+    }
+    if (command == "plugin") {
+        return pluginCheck(*parsed, out, err);
     }
 
     cysigyr::TypeRegistry registry;
@@ -251,6 +354,8 @@ int run(std::span<const std::string_view> args, const Configure& configure, std:
             code = info(host, out);
         } else if (command == "codegen") {
             code = codegen(host, native, *parsed, out, err);
+        } else if (command == "mod") {
+            code = modCheck(host, *parsed, out, err);
         } else {
             code = compile(host, *parsed, command == "check", out, err);
         }
