@@ -700,6 +700,17 @@ void lineCallback(void* ctxArg, void* param) {
     }
 }
 
+/// AngelScript keeps data for each thread that runs a script; a thread other than the one releasing the last engine
+/// must free its own before it ends (asThreadCleanup). Touched before each run: freed when the thread exits.
+struct ThreadCleanup {
+    ~ThreadCleanup() { (void)asThreadCleanup(); }
+};
+
+void cleanupAtThreadExit() noexcept {
+    static thread_local ThreadCleanup cleanup;
+    (void)cleanup;
+}
+
 void exceptionCallback(void* ctxArg, void* param) {
     // AngelScript calls it through void (*)(void*, void*): the parameters are declared so (as for lineCallback).
     auto* ctx = static_cast<asIScriptContext*>(ctxArg);
@@ -1490,6 +1501,7 @@ Result<Variant> AngelScriptRuntime::invokeFunction(ContextEngine& ce, AsScript& 
     if (args.size() != function->GetParamCount()) {
         return Status(ErrorCode::InvalidArgument, "Wrong number of arguments for this AngelScript function");
     }
+    cleanupAtThreadExit();
     asIScriptContext* ctx = ce.engine->RequestContext();
     if (ctx == nullptr) {
         return Status(ErrorCode::OutOfMemory, "Could not get an AngelScript context");

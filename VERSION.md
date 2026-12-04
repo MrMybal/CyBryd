@@ -4,6 +4,45 @@ Current library version: **0.1.0**, **in development**.
 
 ## Unreleased
 
+Linux and Android validation of P0 to P7, 2026-12-04. Nothing changes for code that builds today; the fixes below
+are bugs the other platforms showed.
+
+- Fixed: `json::Value` (mod manifests, graphs) did not compile with Clang and libstdc++ (C++20 instantiates the
+  `constexpr` members of `std::vector<std::pair<std::string, Value>>` while `Value` is incomplete): its special
+  members are now defaulted below the class.
+- Fixed: AngelScript's per-thread data leaked for every thread other than the one releasing the last engine that
+  ran a script (the debugger's threads, a game's worker threads): the runtime now calls `asThreadCleanup` when
+  such a thread ends.
+- Fixed: the conformance case `dead_object` leaked its object when a runtime skipped it.
+- Fixed: `NativeConformanceLanguage` is exported as a class: its vtable was hidden from users of a shared
+  `CyBryd::Conformance` on Linux.
+- Fixed: the DAP server's TCP transport on POSIX: `recv` / `send` lengths as `size_t`, and `MSG_NOSIGNAL` (a client
+  that disconnects is an error, not a SIGPIPE that ends the process).
+- Fixed: WAMR on Android links `liblog` (its `os_printf` writes to logcat).
+- Fixed: sanitizer builds with GCC: AngelScript and the Wasm engines skip the same UBSan checks as with Clang
+  (unaligned bytecode immediates by design; AngelScript also `nonnull-attribute`, for `memcpy(nullptr, nullptr, 0)`);
+  WAMR is built without ASan's use-after-return detection on Linux (its fake frames looked like a native stack
+  overflow to WAMR).
+- Fixed: a `-Wsign-conversion` error under GCC (static binding count).
+- Added: `scripts/build_android.py` (NDK cross-compilation; `--run-tests` copies the tests, libraries, plugins, Wasm
+  modules and test data to `/data/local/tmp/cybryd` on the device, runs them through adb, then removes the
+  directory); `scripts/build.py --no-build` (configure only).
+- Added: CMake `CYBRYD_TEST_DATA_ROOT` (where cross-compiled tests find their data on the target) and
+  `CYBRYD_HOST_TOOLS_DIR` (a native build tree whose `cybrydc_conformance` and `cybrydc_wasm` generate the bindings
+  of a cross-compiled build; without it, `cybryd_static_tests` is left out and the Wasm tests refuse to configure).
+- Validated on Linux (WSL Ubuntu 24.04, x86_64): GCC 13 and Clang 18 with libstdc++, static (13 tests), with
+  tracing, with ASan and UBSan (GCC and Clang), WAMR alone, Wasm3 alone, without the debugger, without plugins and
+  AngelScript, without Luau, without the graph module; shared with GCC, and shared with Clang and tracing (14
+  tests).
+- Validated on Android: NDK 27.2, arm64-v8a, API 28, run on a Meta Quest 3 (Android 14): 13/13 with Wasm (WAMR and
+  Wasm3, C and Rust guest modules), the graph module and the debugger (DAP over TCP on the device), 12/12 with the
+  default options.
+- Not validated: Linux shared builds against the official CyKive 0.5.0 Linux shared prefix, whose static archives
+  are not position-independent (`libcykive_json.a`: "recompile with -fPIC"); they pass against the same CyKive
+  commit rebuilt with `CMAKE_POSITION_INDEPENDENT_CODE=ON`. To fix in CyKive's Linux shared prefix.
+- Not validated: Wasmtime on Linux (its Linux C API is not vendored, `third_party/wasmtime/lib` holds Windows only);
+  Android shared builds (no shared Android prefix of CySigyr); Linux arm64; the VS Code UI.
+
 Dependency update, 2026-12-04. Requires CySokl 0.3.1 and CySigyr 0.2.1; no change to CyBryd's interface or
 behaviour.
 

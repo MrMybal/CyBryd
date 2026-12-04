@@ -295,8 +295,8 @@ private:
     }
 
     Outcome deadObject() {
-        auto* c = new Counter();
         CYBRYD_CONF_LOAD(s, "dead_object", kFullProfile);
+        auto* c = new Counter(); // after the load: a skipped or failed load returns early
         if (Result<Variant> r = s.invoke("keep", {Variant::fromPtr(c)}); r.failed()) {
             delete c;
             return fail("keep(c) failed: " + describe(r.status()));

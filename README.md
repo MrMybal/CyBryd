@@ -41,7 +41,14 @@ python scripts/build.py --asan          # AddressSanitizer (clang-cl on Windows)
 python scripts/build.py -D CYBRYD_WITH_LUAU=OFF   # without Luau
 python scripts/build.py -D CYBRYD_WITH_ANGELSCRIPT=OFF   # without AngelScript
 python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wasm: WAMR, Wasm3 and Wasmtime
+python3 scripts/build.py --compiler g++   # Linux (also clang++), dependencies from build/install-linux[-shared]
+python scripts/build_android.py --run-tests   # Android arm64-v8a (NDK), tests run on the device through adb
 ```
+
+`scripts/build_android.py` takes the dependencies from the `build/install-android-arm64-v8a` prefixes and the newest
+NDK of the Android SDK. The tests generate code at build time: the script first builds those generators for the
+host (`--host-build`, passed as `CYBRYD_HOST_TOOLS_DIR`), and the tests read their data from the device directory
+`CYBRYD_TEST_DATA_ROOT` (`/data/local/tmp/cybryd`), which `--run-tests` fills, then removes (unless `--keep`).
 
 The Wasm engines are chosen with `CYBRYD_WASM_WAMR` (ON), `CYBRYD_WASM_WASM3` (ON) and `CYBRYD_WASM_WASMTIME` (OFF,
 prebuilt C API, Windows x64 and Linux). The Wasm tests compile their guest modules at build time: clang with the

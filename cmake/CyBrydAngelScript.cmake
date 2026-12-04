@@ -48,7 +48,9 @@ endif()
 #  - alignment: AngelScript bytecode is a stream of 32-bit words with 64-bit pointers stored inline (asBC_OBJTYPE,
 #    asBC_PshGPtr, ...), so those stores are 4-byte aligned by design; x64 and arm64 accept them;
 #  - signed-integer-overflow, shift: the VM computes script integer arithmetic with C++ signed operations, so a
-#    script whose `int` wraps (legal in AngelScript) would otherwise abort the host.
-if(CYBRYD_SANITIZE_ADDRESS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    target_compile_options(cybryd_angelscript_engine PRIVATE -fno-sanitize=alignment,signed-integer-overflow,shift)
+#    script whose `int` wraps (legal in AngelScript) would otherwise abort the host;
+#  - nonnull-attribute: the bytecode loader copies empty buffers with memcpy(nullptr, nullptr, 0) (glibc declares
+#    memcpy's pointers nonnull).
+if(CYBRYD_SANITIZE_ADDRESS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(cybryd_angelscript_engine PRIVATE -fno-sanitize=alignment,signed-integer-overflow,shift,nonnull-attribute)
 endif()

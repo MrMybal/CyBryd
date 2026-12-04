@@ -14,6 +14,7 @@
 #include <memory>
 #include <string_view>
 
+CYBRYD_DLL_CLASSES_BEGIN
 namespace cybryd::conformance {
 
 inline constexpr std::string_view kNativeRuntimeName = "native";
@@ -23,11 +24,13 @@ inline constexpr std::string_view kNativeExtension = ".native";
 [[nodiscard]] CYBRYD_CONFORMANCE_API std::unique_ptr<IBrydRuntime> createNativeRuntime();
 
 /// The conformance sources of the reference runtime.
-class NativeConformanceLanguage final : public IConformanceLanguage {
+/// Exported whole: its vtable lives in the library (hidden by -fvisibility=hidden otherwise).
+class CYBRYD_CONFORMANCE_API NativeConformanceLanguage final : public IConformanceLanguage {
 public:
     [[nodiscard]] std::string_view runtimeName() const noexcept override { return kNativeRuntimeName; }
     [[nodiscard]] std::string_view extension() const noexcept override { return kNativeExtension; }
-    [[nodiscard]] CYBRYD_CONFORMANCE_API std::optional<std::string> source(std::string_view caseId) const override;
+    [[nodiscard]] std::optional<std::string> source(std::string_view caseId) const override;
 };
 
 } // namespace cybryd::conformance
+CYBRYD_DLL_CLASSES_END

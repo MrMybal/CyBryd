@@ -151,6 +151,8 @@ private:
 
 #if defined(_WIN32)
 using Socket = SOCKET;
+using IoLength = int; // recv / send take an int length
+constexpr int kSendFlags = 0;
 constexpr Socket kNoSocket = INVALID_SOCKET;
 void closeSocket(Socket s) noexcept { (void)::closesocket(s); }
 void shutdownSocket(Socket s) noexcept { (void)::shutdown(s, SD_BOTH); }
@@ -163,6 +165,8 @@ bool startSockets() {
 }
 #else
 using Socket = int;
+using IoLength = size_t;
+constexpr int kSendFlags = MSG_NOSIGNAL; // a closed peer is an error, not SIGPIPE
 constexpr Socket kNoSocket = -1;
 void closeSocket(Socket s) noexcept { (void)::close(s); }
 void shutdownSocket(Socket s) noexcept { (void)::shutdown(s, SHUT_RDWR); }
@@ -197,7 +201,7 @@ public:
         if (closed_.load(std::memory_order_acquire)) {
             return usize{0};
         }
-        const auto n = ::recv(socket_, static_cast<char*>(data), static_cast<int>(std::min<usize>(size, 1u << 20)), 0);
+        const auto n = ::recv(socket_, static_cast<char*>(data), static_cast<IoLength>(std::min<usize>(size, 1u << 20)), 0);
         if (n < 0) {
             if (closed_.load(std::memory_order_acquire)) {
                 return usize{0};
@@ -213,7 +217,7 @@ public:
             if (closed_.load(std::memory_order_acquire)) {
                 return Status(ErrorCode::InvalidState, "The DAP stream is closed");
             }
-            const auto n = ::send(socket_, bytes, static_cast<int>(std::min<usize>(size, 1u << 20)), 0);
+            const auto n = ::send(socket_, bytes, static_cast<IoLength>(std::min<usize>(size, 1u << 20)), kSendFlags);
             if (n <= 0) {
                 return Status(ErrorCode::IoError, "Could not write the DAP connection");
             }

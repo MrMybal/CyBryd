@@ -766,6 +766,12 @@ d'expressions arbitraires ; points d'arrêt dans les graphes transpilés et les 
 
 Chaque phase se termine par sa validation (tests + conformance) sur Windows, Linux et Android.
 
+> **État au 2026-12-04** : P0 à P7 sont validées sur Windows, sur Linux (WSL Ubuntu 24.04, GCC 13 et Clang 18,
+> statique, partagé, trace, ASan/UBSan) et sur Android (NDK 27.2, arm64-v8a, tests exécutés sur un Quest 3 par
+> `scripts/build_android.py --run-tests`). Restent : Wasmtime sous Linux (API C Linux non fournie), builds partagés
+> Android (pas de préfixe partagé Android de CySigyr), et les builds partagés Linux contre le préfixe officiel de
+> CyKive 0.5.0, dont les archives ne sont pas compilées en PIC (voir VERSION.md).
+
 | Phase | Contenu | Critère d'acceptation |
 |---|---|---|
 | **P0 — Squelette** | CMake, presets, toolchains, `CyBryd::Core` (`BrydHost`, `ObjectTable`, registres de bibliothèques et de profils), `CyBryd::SDK`, conformance avec un runtime factice | conformance verte sur le runtime factice ; ASan propre |

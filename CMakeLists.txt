@@ -406,6 +406,33 @@ endif()
 if(CYBRYD_BUILD_TESTS)
     enable_testing()
 
+    # Where the tests find their data: the source and build trees, unless a cross-compiled build runs its tests on
+    # another machine (Android, scripts/build_android.py). CYBRYD_TEST_DATA_ROOT is then the directory the data is
+    # copied to there: <root>/tests and <root>/LICENSE (sources), <root>/plugins (plugins), <root>/wasm (modules).
+    set(CYBRYD_TEST_DATA_ROOT "" CACHE STRING "Cross-compiled tests: the directory of their data on the target")
+    # Cross-compiling: the code generators the tests run at build time come from a native CyBryd build tree.
+    set(CYBRYD_HOST_TOOLS_DIR "" CACHE PATH
+        "Cross-compiling: a native CyBryd build tree holding cybrydc_conformance and cybrydc_wasm")
+    if(CYBRYD_TEST_DATA_ROOT)
+        set(_cybryd_test_src "${CYBRYD_TEST_DATA_ROOT}")
+    else()
+        set(_cybryd_test_src "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+    # _cybryd_host_tool(<var> <name>): the generator <name> to run at build time (its target, or the host's copy).
+    function(_cybryd_host_tool var name)
+        if(NOT CMAKE_CROSSCOMPILING)
+            set(${var} ${name} PARENT_SCOPE)
+        elseif(CYBRYD_HOST_TOOLS_DIR)
+            set(_suffix "")
+            if(CMAKE_HOST_WIN32)
+                set(_suffix ".exe")
+            endif()
+            set(${var} "${CYBRYD_HOST_TOOLS_DIR}/${name}${_suffix}" PARENT_SCOPE)
+        else()
+            set(${var} "" PARENT_SCOPE)
+        endif()
+    endfunction()
+
     # DLLs the tests load from outside the build tree: the sanitizer runtime, Wasmtime.
     function(cybryd_test_path test)
         set(_mods)
@@ -445,21 +472,21 @@ if(CYBRYD_BUILD_TESTS)
             cybryd_add_test(cybryd_conformance_luau tests/ConformanceLuau.cpp)
             target_link_libraries(cybryd_conformance_luau PRIVATE CyBryd::Conformance cybryd_luau_engine) # Luau parser for the .d.luau test
             target_compile_definitions(cybryd_conformance_luau PRIVATE
-                CYBRYD_LUAU_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/luau")
+                CYBRYD_LUAU_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/luau")
         endif()
         if(CYBRYD_WITH_ANGELSCRIPT)
             cybryd_add_test(cybryd_conformance_angelscript tests/ConformanceAngelScript.cpp)
             target_link_libraries(cybryd_conformance_angelscript PRIVATE CyBryd::Conformance)
             target_compile_definitions(cybryd_conformance_angelscript PRIVATE
-                CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/angelscript")
+                CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/angelscript")
         endif()
         if(CYBRYD_WITH_LUAU AND CYBRYD_WITH_ANGELSCRIPT)
             # Both runtimes in one host and one binary: no symbol clash, both suites pass side by side.
             cybryd_add_test(cybryd_conformance_multi tests/ConformanceMulti.cpp)
             target_link_libraries(cybryd_conformance_multi PRIVATE CyBryd::Conformance)
             target_compile_definitions(cybryd_conformance_multi PRIVATE
-                CYBRYD_LUAU_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/luau"
-                CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/angelscript")
+                CYBRYD_LUAU_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/luau"
+                CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/angelscript")
         endif()
 
         # Code generation targets and cybrydc, in process.
@@ -480,17 +507,20 @@ if(CYBRYD_BUILD_TESTS)
             include(cmake/CyBrydWasmTests.cmake)
         endif()
 
-        if(CYBRYD_WITH_LUAU OR CYBRYD_WITH_ANGELSCRIPT)
+        _cybryd_host_tool(_cybryd_static_generator cybrydc_conformance)
+        if((CYBRYD_WITH_LUAU OR CYBRYD_WITH_ANGELSCRIPT) AND NOT _cybryd_static_generator)
+            message(WARNING "CyBryd: cross-compiling without CYBRYD_HOST_TOOLS_DIR; cybryd_static_tests is not built")
+        elseif(CYBRYD_WITH_LUAU OR CYBRYD_WITH_ANGELSCRIPT)
             cybryd_add_test(cybryd_static_tests tests/StaticBindings.cpp)
             target_link_libraries(cybryd_static_tests PRIVATE CyBryd::Conformance)
             cybryd_add_static_bindings(cybryd_static_tests
-                GENERATOR cybrydc_conformance
+                GENERATOR ${_cybryd_static_generator}
                 PROFILE conf.full
                 NAME conf_static
                 RUNTIME_PATH ${CYBRYD_WASMTIME_RUNTIME_DIR})
             target_compile_definitions(cybryd_static_tests PRIVATE
-                CYBRYD_LUAU_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/luau"
-                CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/angelscript")
+                CYBRYD_LUAU_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/luau"
+                CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/angelscript")
         endif()
     endif()
     # Language plugins (P5): one test plugin per refusal case, plus the runtime plugins of a shared build.
@@ -508,17 +538,17 @@ if(CYBRYD_BUILD_TESTS)
     cybryd_add_test(cybryd_plugin_tests tests/PluginTests.cpp)
     add_dependencies(cybryd_plugin_tests ${_cybryd_test_plugins} ${_cybryd_plugin_targets})
     target_compile_definitions(cybryd_plugin_tests PRIVATE
-        CYBRYD_TEST_PLUGIN_DIR="$<TARGET_FILE_DIR:cybryd_test_plugin_good>"
+        CYBRYD_TEST_PLUGIN_DIR="$<IF:$<BOOL:${CYBRYD_TEST_DATA_ROOT}>,${CYBRYD_TEST_DATA_ROOT}/plugins,$<TARGET_FILE_DIR:cybryd_test_plugin_good>>"
         CYBRYD_TEST_PLUGIN_SUFFIX="${CMAKE_SHARED_MODULE_SUFFIX}"
         CYBRYD_TEST_DYNAMIC_PLUGINS=$<BOOL:${CYBRYD_PLUGINS}>
-        CYBRYD_TEST_NOT_A_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+        CYBRYD_TEST_NOT_A_LIBRARY="${_cybryd_test_src}/LICENSE")
     if(_cybryd_plugin_targets AND TARGET cybryd_conformance)
         list(GET _cybryd_plugin_targets 0 _first_plugin)
         target_link_libraries(cybryd_plugin_tests PRIVATE CyBryd::Conformance)
         target_compile_definitions(cybryd_plugin_tests PRIVATE
-            CYBRYD_TEST_RUNTIME_PLUGIN_DIR="$<TARGET_FILE_DIR:${_first_plugin}>"
-            $<$<TARGET_EXISTS:cybryd_luau_plugin>:CYBRYD_TEST_LUAU_SCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/luau">
-            $<$<TARGET_EXISTS:cybryd_angelscript_plugin>:CYBRYD_TEST_ANGELSCRIPT_SCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/angelscript">
+            CYBRYD_TEST_RUNTIME_PLUGIN_DIR="$<IF:$<BOOL:${CYBRYD_TEST_DATA_ROOT}>,${CYBRYD_TEST_DATA_ROOT}/plugins,$<TARGET_FILE_DIR:${_first_plugin}>>"
+            $<$<TARGET_EXISTS:cybryd_luau_plugin>:CYBRYD_TEST_LUAU_SCRIPTS="${_cybryd_test_src}/tests/conformance/luau">
+            $<$<TARGET_EXISTS:cybryd_angelscript_plugin>:CYBRYD_TEST_ANGELSCRIPT_SCRIPTS="${_cybryd_test_src}/tests/conformance/angelscript">
             $<$<TARGET_EXISTS:cybryd_wasm_plugin>:CYBRYD_TEST_HAVE_WASM_PLUGIN=1>)
     endif()
 
@@ -528,7 +558,7 @@ if(CYBRYD_BUILD_TESTS)
         target_link_libraries(cybryd_debug_tests PRIVATE CyBryd::Conformance)
         if(CYBRYD_WITH_GRAPH)
             target_compile_definitions(cybryd_debug_tests PRIVATE
-                CYBRYD_TEST_GRAPHS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/graphs")
+                CYBRYD_TEST_GRAPHS_DIR="${_cybryd_test_src}/tests/graphs")
         endif()
     endif()
 
@@ -543,11 +573,11 @@ if(CYBRYD_BUILD_TESTS)
         cybryd_add_test(cybryd_mod_tests tests/ModTests.cpp)
         target_link_libraries(cybryd_mod_tests PRIVATE CyBryd::Cybrydc)
         target_compile_definitions(cybryd_mod_tests PRIVATE
-            CYBRYD_TEST_MODS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/mods")
+            CYBRYD_TEST_MODS_DIR="${_cybryd_test_src}/tests/mods")
         if(CYBRYD_TEST_MOD_WASM_ENTRY)
             add_dependencies(cybryd_mod_tests cybryd_wasm_guest_modules)
             target_compile_definitions(cybryd_mod_tests PRIVATE
-                CYBRYD_TEST_MOD_WASM_ENTRY="${CYBRYD_TEST_MOD_WASM_ENTRY}")
+                CYBRYD_TEST_MOD_WASM_ENTRY="$<IF:$<BOOL:${CYBRYD_TEST_DATA_ROOT}>,${CYBRYD_TEST_DATA_ROOT}/wasm/mod_entry.wasm,${CYBRYD_TEST_MOD_WASM_ENTRY}>")
         endif()
     endif()
 
@@ -556,8 +586,8 @@ if(CYBRYD_BUILD_TESTS)
         cybryd_add_test(cybryd_graph_tests tests/GraphTests.cpp)
         target_link_libraries(cybryd_graph_tests PRIVATE CyBryd::Conformance CyBryd::Cybrydc)
         target_compile_definitions(cybryd_graph_tests PRIVATE
-            CYBRYD_NODAL_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/nodal"
-            CYBRYD_TEST_GRAPHS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/graphs")
+            CYBRYD_NODAL_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/nodal"
+            CYBRYD_TEST_GRAPHS_DIR="${_cybryd_test_src}/tests/graphs")
     endif()
 
     if(TARGET cybrydc)

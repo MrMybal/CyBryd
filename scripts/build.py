@@ -132,6 +132,7 @@ def main() -> int:
     parser.add_argument("--shared", action="store_true")
     parser.add_argument("--asan", action="store_true")
     parser.add_argument("--no-tests", action="store_true")
+    parser.add_argument("--no-build", action="store_true", help="configure only")
     parser.add_argument("--no-werror", action="store_true")
     parser.add_argument("--prefix", default=None, help="one prefix holding every dependency")
     parser.add_argument("--install-prefix", default=None)
@@ -165,6 +166,8 @@ def main() -> int:
         c_comp = {"g++": "gcc", "clang++": "clang"}.get(args.compiler, args.compiler)
         cmd += [f"-DCMAKE_CXX_COMPILER={args.compiler}", f"-DCMAKE_C_COMPILER={c_comp}"]
     run(cmd, env)
+    if args.no_build:
+        return 0
     run([cmake, "--build", str(build_dir), "--config", args.config, "--parallel"], env)
 
     if not args.no_tests:

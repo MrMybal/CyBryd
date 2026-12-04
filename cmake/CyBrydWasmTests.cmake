@@ -103,11 +103,22 @@ if(WIN32)
     endif()
     set(_launcher "${CMAKE_COMMAND}" -E env "${_mods}" --)
 endif()
+_cybryd_host_tool(_wasm_generator cybrydc_wasm)
+if(NOT _wasm_generator)
+    message(FATAL_ERROR "CyBryd: cross-compiling the Wasm tests needs CYBRYD_HOST_TOOLS_DIR (a native build tree)")
+elseif(TARGET ${_wasm_generator})
+    set(_wasm_generator_command "$<TARGET_FILE:cybrydc_wasm>")
+    set(_wasm_generator_depends cybrydc_wasm)
+else()
+    set(_launcher)
+    set(_wasm_generator_command "${_wasm_generator}")
+    set(_wasm_generator_depends "${_wasm_generator}")
+endif()
 add_custom_command(
     OUTPUT "${_wasm_gen}/cy_math.h" "${_wasm_gen}/cy_math.rs"
-    COMMAND ${_launcher} "$<TARGET_FILE:cybrydc_wasm>" codegen wasm.guest --profile math --name cy_math
+    COMMAND ${_launcher} "${_wasm_generator_command}" codegen wasm.guest --profile math --name cy_math
             --out "${_wasm_gen}"
-    DEPENDS cybrydc_wasm
+    DEPENDS ${_wasm_generator_depends}
     COMMENT "cybrydc: wasm.guest bindings cy_math (profile math)"
     COMMAND_EXPAND_LISTS
     VERBATIM)
@@ -142,6 +153,6 @@ cybryd_add_test(cybryd_wasm_tests tests/ConformanceWasm.cpp)
 add_dependencies(cybryd_wasm_tests cybryd_wasm_guest_modules)
 target_link_libraries(cybryd_wasm_tests PRIVATE CyBryd::Conformance)
 target_compile_definitions(cybryd_wasm_tests PRIVATE
-    CYBRYD_WASM_MODULE_DIR="${_wasm_dir}"
+    CYBRYD_WASM_MODULE_DIR="$<IF:$<BOOL:${CYBRYD_TEST_DATA_ROOT}>,${CYBRYD_TEST_DATA_ROOT}/wasm,${_wasm_dir}>"
     CYBRYD_WASM_GUEST_DIR="${PROJECT_SOURCE_DIR}/guest"
     CYBRYD_WASM_HAVE_RUST=$<BOOL:${_wasm_rust_ok}>)

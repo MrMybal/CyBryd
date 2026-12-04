@@ -24,6 +24,15 @@ struct Value {
     std::vector<Value> array;
     std::vector<std::pair<std::string, Value>> object; ///< in document order
 
+    // Declared here, defaulted below the class: implicit ones would instantiate the (constexpr, C++20) members of
+    // std::vector<std::pair<std::string, Value>> while Value is still incomplete (Clang with libstdc++ refuses it).
+    Value();
+    ~Value();
+    Value(const Value&);
+    Value(Value&&) noexcept;
+    Value& operator=(const Value&);
+    Value& operator=(Value&&) noexcept;
+
     [[nodiscard]] bool isObject() const noexcept { return kind == Kind::Object; }
     [[nodiscard]] bool isArray() const noexcept { return kind == Kind::Array; }
     [[nodiscard]] bool isString() const noexcept { return kind == Kind::String; }
@@ -37,6 +46,13 @@ struct Value {
         return nullptr;
     }
 };
+
+inline Value::Value() = default;
+inline Value::~Value() = default;
+inline Value::Value(const Value&) = default;
+inline Value::Value(Value&&) noexcept = default;
+inline Value& Value::operator=(const Value&) = default;
+inline Value& Value::operator=(Value&&) noexcept = default;
 
 struct Limits {
     usize maxBytes = 1u << 20;

@@ -118,7 +118,7 @@ void attachStaticBindings(std::vector<ExposedType>& types, const StaticBindingRe
                 f.fastSet = matchBinding(statics, registry, f.meta->ownerTypeId, f.meta->name, StaticMember::Set,
                                          staticSignatureText(registry, *f.meta, StaticMember::Set), mismatches);
             }
-            count += (f.fastGet != nullptr ? 1 : 0) + (f.fastSet != nullptr ? 1 : 0);
+            count += (f.fastGet != nullptr ? 1u : 0u) + (f.fastSet != nullptr ? 1u : 0u);
         }
     }
 }
