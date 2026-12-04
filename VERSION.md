@@ -40,8 +40,10 @@ are bugs the other platforms showed.
 - Not validated: Linux shared builds against the official CyKive 0.5.0 Linux shared prefix, whose static archives
   are not position-independent (`libcykive_json.a`: "recompile with -fPIC"); they pass against the same CyKive
   commit rebuilt with `CMAKE_POSITION_INDEPENDENT_CODE=ON`. To fix in CyKive's Linux shared prefix.
-- Not validated: Wasmtime on Linux (its Linux C API is not vendored, `third_party/wasmtime/lib` holds Windows only);
-  Android shared builds (no shared Android prefix of CySigyr); Linux arm64; the VS Code UI.
+- Added: Wasmtime 51.0.0 for Linux x86_64 (`third_party/wasmtime/lib/x86_64-linux/libwasmtime.so`, from the
+  release's C API archive, SHA-256 checked against the release). Validated on Linux with the three engines (GCC),
+  Wasmtime alone (Clang), Clang with ASan and UBSan, and shared (GCC, with the PIC CyKive above).
+- Not validated: Android shared builds (no shared Android prefix of CySigyr); Linux arm64; the VS Code UI.
 
 Dependency update, 2026-12-04. Requires CySokl 0.3.1 and CySigyr 0.2.1; no change to CyBryd's interface or
 behaviour.

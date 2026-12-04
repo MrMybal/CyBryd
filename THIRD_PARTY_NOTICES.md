@@ -36,7 +36,8 @@ Third-party code compiled into CyBryd is listed below with its license; every on
 
 ## Wasmtime 51.0.0 (`third_party/wasmtime`, linked when `CYBRYD_WITH_WASM=ON` and `CYBRYD_WASM_WASMTIME=ON`)
 
-- Source: https://github.com/bytecodealliance/wasmtime, release `v51.0.0`, prebuilt C API (shared library).
+- Source: https://github.com/bytecodealliance/wasmtime, release `v51.0.0`, prebuilt C API (shared library: Windows
+  x64 `wasmtime.dll`, Linux x86_64 `libwasmtime.so`).
 - License: Apache-2.0 with LLVM exception. Copyright (c) the Wasmtime project authors (Bytecode Alliance). Full
   text: `third_party/wasmtime/LICENSE`, to ship with `wasmtime.dll` / `libwasmtime.so`. Not modified.
 - See `third_party/wasmtime/CYBRYD.md`.

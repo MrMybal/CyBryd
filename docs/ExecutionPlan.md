@@ -768,9 +768,9 @@ Chaque phase se termine par sa validation (tests + conformance) sur Windows, Lin
 
 > **État au 2026-12-04** : P0 à P7 sont validées sur Windows, sur Linux (WSL Ubuntu 24.04, GCC 13 et Clang 18,
 > statique, partagé, trace, ASan/UBSan) et sur Android (NDK 27.2, arm64-v8a, tests exécutés sur un Quest 3 par
-> `scripts/build_android.py --run-tests`). Restent : Wasmtime sous Linux (API C Linux non fournie), builds partagés
-> Android (pas de préfixe partagé Android de CySigyr), et les builds partagés Linux contre le préfixe officiel de
-> CyKive 0.5.0, dont les archives ne sont pas compilées en PIC (voir VERSION.md).
+> `scripts/build_android.py --run-tests`), Wasmtime compris sous Linux. Restent : builds partagés Android (pas de
+> préfixe partagé Android de CySigyr), et les builds partagés Linux contre le préfixe officiel de CyKive 0.5.0, dont
+> les archives ne sont pas compilées en PIC (voir VERSION.md).
 
 | Phase | Contenu | Critère d'acceptation |
 |---|---|---|
