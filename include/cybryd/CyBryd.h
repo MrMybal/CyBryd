@@ -30,6 +30,9 @@
 #if defined(CYBRYD_WITH_WASM) && CYBRYD_WITH_WASM
 #include "cybryd/wasm/WasmRuntime.h"
 #endif
+#if defined(CYBRYD_WITH_CSHARP) && CYBRYD_WITH_CSHARP
+#include "cybryd/csharp/CSharpRuntime.h"
+#endif
 #if defined(CYBRYD_WITH_GRAPH) && CYBRYD_WITH_GRAPH
 #include "cybryd/graph/Graph.h"
 #include "cybryd/graph/NodalRuntime.h"
@@ -51,6 +54,9 @@ namespace cybryd {
         CY_TRY_ASSIGN(auto wasm, wasm::createWasmRuntime());
         CY_TRY(host.registerRuntime(std::move(wasm)));
     }
+#endif
+#if defined(CYBRYD_WITH_CSHARP) && CYBRYD_WITH_CSHARP
+    CY_TRY(host.registerRuntime(csharp::createCSharpRuntime())); // .NET starts at the first C# load or compile
 #endif
 #if defined(CYBRYD_WITH_GRAPH) && CYBRYD_WITH_GRAPH
     CY_TRY(host.registerRuntime(graph::createNodalRuntime()));

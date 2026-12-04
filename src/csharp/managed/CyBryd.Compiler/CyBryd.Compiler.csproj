@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- CyBryd.Compiler.dll: C# scripts to assemblies with the Roslyn of the .NET SDK that builds it (editor and
+       desktop only). Targets that SDK's own .NET version, like its Roslyn. -->
+  <PropertyGroup>
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+    <AssemblyName>CyBryd.Compiler</AssemblyName>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <DebugType>embedded</DebugType>
+    <Version>0.8.0</Version>
+    <CyBrydRoslynDir Condition="'$(CyBrydRoslynDir)' == ''">$(RoslynTargetsPath)/bincore</CyBrydRoslynDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../CyBryd/CyBryd.csproj" Private="true" />
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(CyBrydRoslynDir)/Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(CyBrydRoslynDir)/Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

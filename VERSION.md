@@ -396,3 +396,55 @@ Phase P7 (Debug and Trace), 2026-12-04.
   (only names and fields); breakpoints in transpiled graphs (source maps not applied to stops) and in Wasm modules;
   coroutine tracks in traces (`cyi::Track`); scopes per node or per inner script function (only calls from C++);
   attaching VS Code tested through a DAP client, not the VS Code UI; Linux and Android builds (not run here).
+
+Phase P8 (C#), 2026-12-05. Hosts .NET (MIT) installed on the machine or deployed with the application; nothing of
+.NET is vendored.
+
+- Added: `CyBryd::CSharp` (`CYBRYD_WITH_CSHARP`, off by default; building needs the .NET 8 SDK or later, found as
+  `dotnet` or `CYBRYD_DOTNET`) with `createCSharpRuntime()`, `managedRuntimeAvailable()` and
+  `CSharpRuntimeOptions` (managed directory, .NET root, Roslyn and reference directories), and the `csharp` plugin.
+  `cmake/CyBrydCSharp.cmake` builds two assemblies into `<build>/csharp` (installed in `<bindir>/csharp`):
+  `CyBryd.dll` (net8.0, rolls forward to any later .NET: the scripts' API and the bridge the runtime hosts) and
+  `CyBryd.Compiler.dll` (Roslyn, desktop and editor only).
+- Desktop: CoreCLR started through `hostfxr` (found in the .NET installation: `DOTNET_ROOT`, then the default
+  locations; no `nethost`), on the first C# load or compile, once per process. Android: the Mono runtime of the
+  .NET 8 runtime pack (`Microsoft.NETCore.App.Runtime.Mono.android-<abi>`, from the SDK's Android workload, or
+  `CYBRYD_CSHARP_MONO_PACK`), staged into `<build>/csharp/runtime` with its notices, loaded with `dlopen`, JIT,
+  invariant globalization.
+- Runtime: one collectible `AssemblyLoadContext` per script (hot reload and unload drop it); exports are the public
+  static methods of the script's public types (`[CyExport("name")]` renames, `[CyHidden]` hides a method or a
+  type; duplicate names refuse the script); arguments convert to the parameter types (integers, floating point,
+  bool, string, `CyObject`, `Vec2`/`Vec3`/`Vec4`/`Quat`/`DVec3`, enums, delegates, `Value`), missing trailing
+  arguments take their defaults. The C++/C# boundary is two tables of function pointers (`HostApi`, and the
+  bridge's `[UnmanagedCallersOnly]` `ManagedApi`) over 32-byte blittable values (the Wasm ABI's encoding).
+  Exceptions reach the host as diagnostics with their line (`csharp:exception`, `csharp:runtime` with the error
+  code of a `CyException`, `csharp:fail` for `Cy.Fail`, `csharp:log` for `Cy.Log`). Contexts and profiles apply
+  as for every runtime; `ScriptLimits::maxExecutionTimeUs` is checked at each call into C++; no instruction or
+  memory quotas (C# scripts are trusted code).
+- Scripts' API (`CyBryd.dll`, namespace `CyBryd`): `Cy.Type`, `Method`, `Field`, `Signal`, `EnumValue`, `Call`,
+  `CallStatic`, `Get`, `Set`, `Construct`, `Release`, `Connect`, `Disconnect`, `Log`, `Fail`. Delegates handed to
+  C++ (callables, signal listeners) are invalidated when their script is unloaded or reloaded.
+- Compiler: C# sources to assemblies with the Roslyn of the newest installed SDK that the running .NET can load,
+  against the .NET 8 reference pack (else the runtime's assemblies), in process, with line diagnostics
+  (`csharp:CSxxxx`, invariant-culture messages) and an embedded PDB. Text sources load in the editor; devices load
+  assemblies (`cybrydc compile --runtime csharp`); a payload starting with `MZ` is an assembly whatever its name.
+- Codegen: `cs.guest` (`cybrydc codegen cs.guest`), one `<name>.cs` per profile: typed C# bindings over the dynamic
+  API (enums, a struct per class with fields as properties, methods, constructors, signals as `Connect<Signal>` /
+  `Disconnect<Signal>`, static classes for free functions), member references resolved once.
+- Debugging: attach a .NET debugger (Visual Studio, VS Code C# extension, Rider); no `IScriptDebugHook` breakpoints.
+- Tests: `cybryd_csharp_tests` (desktop: conformance from sources, 15 passed and `context_limits` skipped, no
+  instruction quotas; precompiled assemblies; exceptions, messages and strings; hot reload and unload; guest
+  bindings compiled and run; a benchmark), `cybryd_csharp_assembly_tests` (the conformance suite from assemblies
+  compiled at build time by `cybrydc`, the build machine's when cross-compiling) and `cybryd_example_csharp`
+  (`examples/csharp`: a C# script driving a C++ object and its signal). `scripts/build_android.py` copies
+  `csharp/` and `csharp_scripts/` to the device.
+- Measured (desktop, clang++ Release, .NET 9 CoreCLR): a C# loop 1.8 ns per iteration, a call from C# into C++
+  about 220 ns, a call from C++ into C# about 310 ns.
+- Validated (P8): clang++ Release (C# alone; with Wasm, the graph module and the debugger), MSVC `cl` Release static
+  and shared, clang-cl RelWithDebInfo with ASan and UBSan (CoreCLR in an instrumented process), the default
+  options without C# (unchanged); warnings as errors; .NET SDKs 6, 8 and 9 installed, CoreCLR 9.0.10 at run time.
+  Android: NDK 27.2, arm64-v8a, API 28, Mono 8.0.21, on a Meta Quest 3 (Android 14): 15/15 with C#, Wasm and the
+  graph module (C# conformance 15 passed, `context_limits` skipped; the example returns 55).
+- Not done in P8: NativeAOT on Android (Mono only); C# on Linux (the validation machine has a .NET runtime but no
+  SDK); callables created while a script's module initializer runs (they cannot be called back); `Cy.Construct`
+  with constructor arguments; benchmarks on the device (the benchmark is a desktop test).

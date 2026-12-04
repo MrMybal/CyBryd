@@ -42,5 +42,15 @@ Third-party code compiled into CyBryd is listed below with its license; every on
   text: `third_party/wasmtime/LICENSE`, to ship with `wasmtime.dll` / `libwasmtime.so`. Not modified.
 - See `third_party/wasmtime/CYBRYD.md`.
 
-Script engines added by later phases (.NET, LuaJIT, CPython) are listed here with their licenses when they are
-added.
+## .NET (used when `CYBRYD_WITH_CSHARP=ON`; not in the source tree)
+
+- CyBryd's C# runtime hosts .NET; nothing of .NET is vendored. On the desktop it uses the .NET runtime installed on
+  the machine (`hostfxr`, CoreCLR), and the editor compiles C# with the Roslyn of the installed .NET SDK
+  (`Microsoft.CodeAnalysis.CSharp`). On Android, the build copies the Mono runtime of the .NET 8 runtime pack
+  (`Microsoft.NETCore.App.Runtime.Mono.android-<abi>`, from the .NET SDK's Android workload) into
+  `<build>/csharp/runtime`, to deploy with the application. Not modified.
+- License: MIT. Copyright (c) .NET Foundation and Contributors (https://github.com/dotnet/runtime,
+  https://github.com/dotnet/roslyn). An application that ships the Mono runtime pack ships its notices
+  (`LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` of the pack, copied into `csharp/runtime` with it).
+
+Script engines added by later phases (LuaJIT, CPython) are listed here with their licenses when they are added.

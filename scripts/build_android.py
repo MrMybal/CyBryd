@@ -4,6 +4,7 @@
     python scripts/build_android.py                    # host generators, then the Android build with its tests
     python scripts/build_android.py --run-tests        # ... and runs them on the connected device
     python scripts/build_android.py -DCYBRYD_WITH_WASM=ON -DCYBRYD_WITH_GRAPH=ON --run-tests
+    python scripts/build_android.py -DCYBRYD_WITH_CSHARP=ON --run-tests   (Mono: `dotnet workload install android`)
 
 Dependencies come from the official Android prefixes of the sibling checkouts
 (<CySokl|CySigyr|CySkalyr|CyKive>/build/install-android-arm64-v8a) unless --prefix names one prefix holding them.
@@ -157,8 +158,13 @@ def run_on_device(build_dir: Path, prefixes: list[Path], env: dict[str, str], se
         for data in TEST_DATA:
             local = ROOT / data
             push(local, f"{REMOTE_DIR}/{data}" if local.is_file() else f"{REMOTE_DIR}/{Path(data).parent.as_posix()}")
+        # C#: the managed bridge and the Mono runtime pack (<executable dir>/csharp, csharp/runtime), and the scripts
+        # compiled on this machine.
+        managed = [d for d in (build_dir / "csharp", build_dir / "csharp_scripts") if d.is_dir()]
+        for item in managed:
+            push(item, REMOTE_DIR)
         log(f"pushed {len(tests)} executables, {len(libraries)} libraries, {len(plugins)} plugins, "
-            f"{len(modules)} Wasm modules and the test data to {REMOTE_DIR}")
+            f"{len(modules)} Wasm modules{', the C# assemblies' if managed else ''} and the test data to {REMOTE_DIR}")
         for test in tests:
             args = " info" if test.name == "cybrydc" else ""
             log(f"--- {test.name}{args}")

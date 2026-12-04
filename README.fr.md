@@ -6,14 +6,17 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) à plusieurs langages de script à la fois, à partir d'une
 seule déclaration C++, et chaque projet choisit les langages qu'il prend en charge.
 
-> **État : phase P7 (débogage et trace).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
-> conformance et trois langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
+> **État : phase P8 (C#).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
+> conformance et quatre langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
 > mathématiques et les définitions `.d.luau` générées par profil), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, activé
 > par défaut, avec le bytecode et les déclarations `.as` générées par profil) et **WebAssembly** (`CYBRYD_WITH_WASM`,
 > désactivé par défaut : modules compilés par clang, Rust et d'autres chaînes, exécutés par WAMR, Wasm3 ou Wasmtime
 > derrière une même interface, une instance par script, l'ABI CyBryd dans [guest/c/cybryd.h](guest/c/cybryd.h), des
-> SDK invités C/C++ et Rust et des bindings invités typés générés par profil). Ils se lient côte à côte dans un même
-> binaire. Les cibles de génération sont enregistrables, l'outil **`cybrydc`** compile les scripts et les exécute, et
+> SDK invités C/C++ et Rust et des bindings invités typés générés par profil) et **C#** (`CYBRYD_WITH_CSHARP`,
+> désactivé par défaut : CoreCLR sur desktop via `hostfxr`, Mono sur Android, un `AssemblyLoadContext` collectible par
+> script pour le hot-reload, sources compilées par le Roslyn du SDK dans l'éditeur et assemblies sur les appareils,
+> bindings typés avec `cybrydc codegen cs.guest` ; [CSharpRuntime.h](include/cybryd/csharp/CSharpRuntime.h)). Ils se
+> lient côte à côte dans un même binaire. Les cibles de génération sont enregistrables, l'outil **`cybrydc`** compile les scripts et les exécute, et
 > les **bindings statiques** (appels C++ sans `Variant`, générés au build par `cybryd_add_static_bindings()`) donnent
 > les mêmes résultats que le chemin dynamique.
 > Les runtimes se chargent en **plugins** derrière un descripteur C qui refuse proprement un build incompatible
@@ -43,6 +46,7 @@ python scripts/build.py --asan          # AddressSanitizer (clang-cl sous Window
 python scripts/build.py -D CYBRYD_WITH_LUAU=OFF   # sans Luau
 python scripts/build.py -D CYBRYD_WITH_ANGELSCRIPT=OFF   # sans AngelScript
 python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wasm : WAMR, Wasm3 et Wasmtime
+python scripts/build.py -D CYBRYD_WITH_CSHARP=ON   # C# (SDK .NET 8 ou plus récent)
 python3 scripts/build.py --compiler g++   # Linux (aussi clang++), dépendances de build/install-linux[-shared]
 python scripts/build_android.py --run-tests   # Android arm64-v8a (NDK), tests exécutés sur l'appareil par adb
 ```
@@ -55,6 +59,14 @@ récent du SDK Android. Les tests génèrent du code au build : le script constr
 Les moteurs Wasm se choisissent avec `CYBRYD_WASM_WAMR` (ON), `CYBRYD_WASM_WASM3` (ON) et `CYBRYD_WASM_WASMTIME`
 (OFF, API C précompilée, Windows x64 et Linux). Les tests Wasm compilent leurs modules invités au build : clang avec
 la cible wasm32 (une version LLVM officielle) et, pour le module Rust, rustc avec `wasm32-unknown-unknown`.
+
+Le C# demande le SDK .NET 8 ou plus récent pour compiler (`dotnet`, ou `CYBRYD_DOTNET`) : il produit `CyBryd.dll`
+(l'API des scripts et le pont) et `CyBryd.Compiler.dll` (Roslyn) dans `<build>/csharp`, installés dans
+`<bindir>/csharp`. Exécuter des scripts C# demande un runtime .NET 8 ou plus récent sur desktop. Sur Android, le
+runtime est Mono, tiré du runtime pack .NET 8 du workload Android du SDK (`dotnet workload install android`), copié
+dans `csharp/runtime` et déployé avec l'application ; les appareils chargent des assemblies compilées à l'avance
+(`cybrydc compile --runtime csharp`). Les scripts C# sont du code de confiance (pas de quotas d'instructions ni de
+mémoire) et se déboguent en attachant un débogueur .NET.
 
 `CYBRYD_PLUGINS` (ON) active le chargement dynamique de plugins (en build partagé, chaque runtime est aussi produit
 en module plugin) ; `CYBRYD_ALLOW_NATIVE_MODS` (OFF) est réservé aux mods natifs, pas encore implémentés.

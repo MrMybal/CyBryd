@@ -98,7 +98,7 @@ Objectifs :
 | `CYBRYD_WITH_LUAU` | ON | Runtime Luau (+ `CYBRYD_LUAU_COMPILER`, `CYBRYD_LUAU_CODEGEN`, `CYBRYD_LUAU_ANALYSIS`) |
 | `CYBRYD_WITH_ANGELSCRIPT` | ON | Runtime AngelScript |
 | `CYBRYD_WITH_WASM` | OFF | Frontend Wasm ; moteurs : `CYBRYD_WASM_WASM3`, `CYBRYD_WASM_WAMR`, `CYBRYD_WASM_WASMTIME` |
-| `CYBRYD_WITH_CSHARP` | OFF | Runtime C# (CoreCLR sur desktop, Mono ou NativeAOT sur Android) |
+| `CYBRYD_WITH_CSHARP` | OFF | Runtime C# (CoreCLR sur desktop, Mono sur Android ; build : SDK .NET 8+) |
 | `CYBRYD_WITH_LUAJIT` | OFF | Runtime LuaJIT |
 | `CYBRYD_WITH_PYTHON` | OFF | Runtime CPython, **refusé hors presets éditeur/outils** |
 | `CYBRYD_WITH_GRAPH` | ON | Noyau nodal + runtime `nodal` |
@@ -433,16 +433,26 @@ reste (ABI, table d'objets, appels, signaux, chargement, rechargement à chaud) 
 
 ### 6.5 C#
 
-* Desktop : CoreCLR chargé via `hostfxr`/`nethost`, `AssemblyLoadContext` collectible pour le hot-reload.
-* Android : **Mono par défaut (proposition)**. C'est le runtime officiel de .NET pour Android et il
-  sait charger des assemblies au runtime : condition indispensable pour les mods C# et le hot-reload.
-  **NativeAOT** en option pour un jeu non moddable : démarrage et taille meilleurs, mais aucune
-  assembly ne peut être chargée après le build. À confirmer en phase P8.
-* Bindings générés en C# : structs blittables (maths, handles) et pointeurs de fonctions `unmanaged`
-  vers `CySigyr::CAbi` et les points d'entrée CyBryd.
-* Compilation éditeur avec Roslyn ; pas de compilation sur l'appareil.
-* Débogage : on s'attache au débogueur .NET plutôt que de passer par `IScriptDebugHook`.
-* Coût : runtime volumineux ; à réserver aux projets qui le demandent.
+* Desktop : CoreCLR chargé via `hostfxr` (trouvé dans l'installation .NET, sans `nethost`), un
+  `AssemblyLoadContext` collectible par script pour le hot-reload et le déchargement. Le runtime .NET démarre au
+  premier chargement et reste vivant jusqu'à la fin du processus.
+* Android : **Mono** (décidé en P8). C'est le runtime officiel de .NET pour Android et il sait charger des
+  assemblies au runtime : condition indispensable pour les mods C# et le hot-reload. Le runtime pack Mono .NET 8
+  (workload Android du SDK) est copié dans `csharp/runtime` et chargé par `dlopen`, en JIT, globalisation
+  invariante (pas d'ICU à déployer). Validé sur Quest 3 : conformance identique au desktop, ALC collectibles et
+  hot-reload compris. **NativeAOT** reste une option non implémentée pour un jeu non moddable (démarrage et taille
+  meilleurs, aucune assembly chargeable après le build).
+* Frontière C++/C# : deux tables de pointeurs de fonctions (`HostApi` côté natif, `ManagedApi` côté pont,
+  `[UnmanagedCallersOnly]`), valeurs blittables de 32 octets (`Value`, même codage que l'ABI Wasm). Les scripts
+  utilisent l'API dynamique de `CyBryd.dll` (`Cy.Type`, `Cy.Call`...) ; `cybrydc codegen cs.guest` génère des
+  bindings typés par profil par-dessus.
+* Compilation éditeur avec le Roslyn du SDK .NET installé (`CyBryd.Compiler.dll`) ; pas de compilation sur
+  l'appareil, qui charge des assemblies compilées par `cybrydc compile`.
+* Débogage : on s'attache au débogueur .NET plutôt que de passer par `IScriptDebugHook` ; les scripts compilés avec
+  informations de débogage embarquent leur PDB.
+* Limites : code de confiance, sans quotas d'instructions ni de mémoire ; la limite de temps est vérifiée à chaque
+  appel vers C++. Les mods non fiables passent par Wasm.
+* Coût : runtime volumineux (environ 26 Mo pour le pack Mono arm64) ; à réserver aux projets qui le demandent.
 
 ### 6.6 LuaJIT
 
@@ -766,11 +776,13 @@ d'expressions arbitraires ; points d'arrêt dans les graphes transpilés et les 
 
 Chaque phase se termine par sa validation (tests + conformance) sur Windows, Linux et Android.
 
-> **État au 2026-12-04** : P0 à P7 sont validées sur Windows, sur Linux (WSL Ubuntu 24.04, GCC 13 et Clang 18,
-> statique, partagé, trace, ASan/UBSan) et sur Android (NDK 27.2, arm64-v8a, tests exécutés sur un Quest 3 par
-> `scripts/build_android.py --run-tests`), Wasmtime compris sous Linux. Restent : builds partagés Android (pas de
-> préfixe partagé Android de CySigyr), et les builds partagés Linux contre le préfixe officiel de CyKive 0.5.0, dont
-> les archives ne sont pas compilées en PIC (voir VERSION.md).
+> **État au 2026-12-05** : P8 (C#) est validée sur Windows (CoreCLR) et sur Android (Mono, Quest 3) ; sous Linux, la
+> machine de validation n'a qu'un runtime .NET, sans SDK : C# n'y est pas encore construit. P0 à P7 sont validées
+> sur Windows, sur Linux (WSL Ubuntu 24.04, GCC 13 et Clang 18, statique, partagé, trace, ASan/UBSan) et sur Android
+> (NDK 27.2, arm64-v8a, tests exécutés sur un Quest 3 par `scripts/build_android.py --run-tests`), Wasmtime compris
+> sous Linux. Restent : builds partagés Android (pas de préfixe partagé Android de CySigyr), et les builds partagés
+> Linux contre le préfixe officiel de CyKive 0.5.0, dont les archives ne sont pas compilées en PIC (voir
+> VERSION.md).
 
 | Phase | Contenu | Critère d'acceptation |
 |---|---|---|
@@ -801,6 +813,7 @@ Chaque phase se termine par sa validation (tests + conformance) sur Windows, Lin
 * Langages et systèmes nodaux **ajoutables en plugins** via le SDK et la conformance.
 * Manifeste de mod en **JSON** (provisoire, contenu à affiner).
 * Graphes **interprétés et transpilés**, y compris en shipping, pour permettre le **live coding** (§ 7.2).
+* C# sur Android : **Mono** (mods, hot-reload), validé en P8 ; NativeAOT reste une option à implémenter.
 * Contrat de durée de vie des objets rédigé pour CyngineCore : [ObjectLifetimeContract.md](ObjectLifetimeContract.md).
 
 ### 15.2 Ouvertes
@@ -808,7 +821,6 @@ Chaque phase se termine par sa validation (tests + conformance) sur Windows, Lin
 * Contenu final du manifeste de mod, et signature des mods.
 * Moteur Wasm par défaut sur Android : **WAMR proposé**. Les mesures desktop de P4 (§ 6.4) ne le départagent
   pas de Wasm3 en interprété ; il reste à mesurer WAMR AOT sur appareil.
-* C# sur Android : **Mono proposé** (mods, hot-reload), NativeAOT en option (P8).
 * API de portées explicites dans CyInsightLib (demande envoyée au projet CyInsightLib).
 * Évolutions de CySigyr listées au § 13 (demande envoyée au projet CySigyr). Si les attributs runtime
   sont acceptés, `CYBRYD_LIBRARY` devient facultatif (§ 4.2).

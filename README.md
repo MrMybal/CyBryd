@@ -6,13 +6,17 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) to several script languages at once, from a single C++
 declaration, and lets each project choose which languages it supports.
 
-> **Status: phase P7 (debug and trace).** The core (host, API libraries and profiles, object handles, binder), the
-> conformance suite and three languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
+> **Status: phase P8 (C#).** The core (host, API libraries and profiles, object handles, binder), the
+> conformance suite and four languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
 > `.d.luau` definitions generated per profile), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, on by default, with
 > bytecode and `.as` declarations generated per profile) and **WebAssembly** (`CYBRYD_WITH_WASM`, off by default:
 > modules built with clang, Rust and other toolchains, run by WAMR, Wasm3 or Wasmtime behind one interface, one
 > instance per script, the CyBryd ABI in [guest/c/cybryd.h](guest/c/cybryd.h), guest SDKs for C/C++ and Rust and
-> typed guest bindings generated per profile). They link side by side in one binary. Code generation targets are
+> typed guest bindings generated per profile) and **C#** (`CYBRYD_WITH_CSHARP`, off by default: CoreCLR on the
+> desktop through `hostfxr`, Mono on Android, one collectible `AssemblyLoadContext` per script for hot reload,
+> sources compiled by the SDK's Roslyn in the editor and assemblies on devices, typed bindings with
+> `cybrydc codegen cs.guest`; [CSharpRuntime.h](include/cybryd/csharp/CSharpRuntime.h)). They link side by side in
+> one binary. Code generation targets are
 > registrable, the **`cybrydc`** tool compiles scripts and runs them, and **static bindings** (C++ calls without
 > `Variant`, generated at build time with `cybryd_add_static_bindings()`) give the same results as the dynamic path.
 > Runtimes load as **plugins** behind a C descriptor that refuses an incompatible build cleanly
@@ -41,6 +45,7 @@ python scripts/build.py --asan          # AddressSanitizer (clang-cl on Windows)
 python scripts/build.py -D CYBRYD_WITH_LUAU=OFF   # without Luau
 python scripts/build.py -D CYBRYD_WITH_ANGELSCRIPT=OFF   # without AngelScript
 python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wasm: WAMR, Wasm3 and Wasmtime
+python scripts/build.py -D CYBRYD_WITH_CSHARP=ON   # C# (needs the .NET 8 SDK or later)
 python3 scripts/build.py --compiler g++   # Linux (also clang++), dependencies from build/install-linux[-shared]
 python scripts/build_android.py --run-tests   # Android arm64-v8a (NDK), tests run on the device through adb
 ```
@@ -53,6 +58,13 @@ host (`--host-build`, passed as `CYBRYD_HOST_TOOLS_DIR`), and the tests read the
 The Wasm engines are chosen with `CYBRYD_WASM_WAMR` (ON), `CYBRYD_WASM_WASM3` (ON) and `CYBRYD_WASM_WASMTIME` (OFF,
 prebuilt C API, Windows x64 and Linux). The Wasm tests compile their guest modules at build time: clang with the
 wasm32 target (an LLVM release) and, for the Rust module, rustc with `wasm32-unknown-unknown`.
+
+C# needs the .NET 8 SDK or later to build (`dotnet`, or `CYBRYD_DOTNET`): it builds `CyBryd.dll` (the scripts'
+API and the bridge) and `CyBryd.Compiler.dll` (Roslyn) into `<build>/csharp`, installed in `<bindir>/csharp`.
+Running C# scripts needs a .NET 8 runtime or later on the desktop. On Android the runtime is Mono, from the .NET 8
+runtime pack of the SDK's Android workload (`dotnet workload install android`), staged into `csharp/runtime` and
+deployed with the application; devices load assemblies compiled beforehand (`cybrydc compile --runtime csharp`).
+C# scripts are trusted code (no instruction or memory quotas) and are debugged by attaching a .NET debugger.
 
 `CYBRYD_PLUGINS` (ON) enables dynamic plugin loading (in shared builds each runtime is also built as a plugin
 module); `CYBRYD_ALLOW_NATIVE_MODS` (OFF) is reserved for native mods, not implemented yet.

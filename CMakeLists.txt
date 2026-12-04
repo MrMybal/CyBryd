@@ -27,7 +27,7 @@ include(CMakePackageConfigHelpers)
 option(CYBRYD_WITH_LUAU "Luau runtime (third_party/luau)" ON)
 option(CYBRYD_WITH_ANGELSCRIPT "AngelScript runtime (third_party/angelscript)" ON)
 option(CYBRYD_WITH_WASM "Wasm runtime (engines: WAMR, Wasm3, Wasmtime)" OFF)
-option(CYBRYD_WITH_CSHARP "C# runtime" OFF)
+option(CYBRYD_WITH_CSHARP "C# runtime (CoreCLR on desktop, Mono on Android; building needs the .NET 8 SDK)" OFF)
 option(CYBRYD_WITH_LUAJIT "LuaJIT runtime" OFF)
 option(CYBRYD_WITH_PYTHON "CPython runtime (editor and tools only)" OFF)
 option(CYBRYD_WITH_GRAPH "Nodal graph core and the 'nodal' runtime" ON)
@@ -47,7 +47,7 @@ option(CYBRYD_PLUGINS "Dynamic loading of language plugins; with CYBRYD_BUILD_SH
 option(CYBRYD_ALLOW_NATIVE_MODS "Allow mods with native code (not sandboxed), with the host's consent (ModPolicy)" OFF)
 option(CYBRYD_INSTALL "Generate install and find_package(CyBryd) export rules" ${PROJECT_IS_TOP_LEVEL})
 
-foreach(_lang IN ITEMS CSHARP LUAJIT PYTHON)
+foreach(_lang IN ITEMS LUAJIT PYTHON)
     if(CYBRYD_WITH_${_lang})
         message(FATAL_ERROR "CYBRYD_WITH_${_lang}: this runtime is not implemented yet (see docs/ExecutionPlan.md, section 14)")
     endif()
@@ -303,6 +303,28 @@ if(CYBRYD_WITH_WASM)
     list(APPEND _cybryd_export_targets ${_cybryd_wasm_engines} cybryd_wasm)
 endif()
 
+if(CYBRYD_WITH_CSHARP)
+    include(cmake/CyBrydCSharp.cmake)
+    set(_cybryd_csharp_sources
+        src/csharp/CSharpRuntime.cpp
+        src/csharp/CSharpCodegen.cpp
+        src/csharp/ManagedHost.cpp)
+    if(ANDROID)
+        list(APPEND _cybryd_csharp_sources src/csharp/MonoHost.cpp)
+    endif()
+    cybryd_add_library(cybryd_csharp CSharp SOURCES ${_cybryd_csharp_sources} DEPS cybryd_sdk)
+    add_dependencies(cybryd_csharp cybryd_csharp_managed)
+    target_compile_definitions(cybryd_csharp PUBLIC CYBRYD_WITH_CSHARP=1
+        PRIVATE CYBRYD_CSHARP_BUILD_DIR="${CYBRYD_CSHARP_OUTPUT_DIR}")
+    if(ANDROID)
+        target_compile_definitions(cybryd_csharp PRIVATE CYBRYD_CSHARP_MONO=1)
+    endif()
+    if(CMAKE_DL_LIBS)
+        target_link_libraries(cybryd_csharp PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    list(APPEND _cybryd_export_targets cybryd_csharp)
+endif()
+
 if(CYBRYD_WITH_GRAPH)
     # Graph model, palette, the 'nodal' runtime (interpreter) and the Luau transpiler (P6).
     cybryd_add_library(cybryd_graph Graph
@@ -343,11 +365,12 @@ endif()
 # builds: a plugin shares the host's CyBryd and CySigyr. Not linked by anything; installed in <libdir>/cybryd/plugins.
 set(_cybryd_plugin_targets)
 if(CYBRYD_PLUGINS AND CYBRYD_BUILD_SHARED)
-    foreach(_rt IN ITEMS luau angelscript wasm)
+    foreach(_rt IN ITEMS luau angelscript wasm csharp)
         if(TARGET cybryd_${_rt})
             set(_src_luau LuauPlugin.cpp)
             set(_src_angelscript AngelScriptPlugin.cpp)
             set(_src_wasm WasmPlugin.cpp)
+            set(_src_csharp CSharpPlugin.cpp)
             add_library(cybryd_${_rt}_plugin MODULE src/plugins/${_src_${_rt}})
             cybryd_apply_compiler_flags(cybryd_${_rt}_plugin)
             target_link_libraries(cybryd_${_rt}_plugin PRIVATE cybryd_${_rt})
@@ -379,6 +402,9 @@ if(CYBRYD_WITH_ANGELSCRIPT)
 endif()
 if(CYBRYD_WITH_WASM)
     target_link_libraries(cybryd INTERFACE cybryd_wasm)
+endif()
+if(CYBRYD_WITH_CSHARP)
+    target_link_libraries(cybryd INTERFACE cybryd_csharp)
 endif()
 if(CYBRYD_WITH_GRAPH)
     target_link_libraries(cybryd INTERFACE cybryd_graph)
@@ -479,6 +505,79 @@ if(CYBRYD_BUILD_TESTS)
             target_link_libraries(cybryd_conformance_angelscript PRIVATE CyBryd::Conformance)
             target_compile_definitions(cybryd_conformance_angelscript PRIVATE
                 CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/angelscript")
+        endif()
+        if(CYBRYD_WITH_CSHARP AND NOT CMAKE_CROSSCOMPILING)
+            # The C# runtime on CoreCLR (needs a .NET 8 runtime or later; sources compile with the SDK's Roslyn).
+            cybryd_add_test(cybryd_csharp_tests tests/ConformanceCSharp.cpp)
+            target_link_libraries(cybryd_csharp_tests PRIVATE CyBryd::Conformance)
+            target_compile_definitions(cybryd_csharp_tests PRIVATE
+                CYBRYD_CSHARP_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/csharp")
+            set_tests_properties(cybryd_csharp_tests PROPERTIES TIMEOUT 300)
+        endif()
+        if(CYBRYD_WITH_CSHARP)
+            # Assemblies compiled at build time by cybrydc (the build machine's when cross-compiling): what a device
+            # loads. The conformance suite runs from them (CoreCLR here, Mono on Android), and the C# example.
+            _cybryd_host_tool(_cybryd_cs_compiler cybrydc_conformance)
+            if(NOT _cybryd_cs_compiler)
+                message(WARNING "CyBryd: cross-compiling without CYBRYD_HOST_TOOLS_DIR; the C# assembly tests are not built")
+            else()
+                set(_cybryd_cs_assemblies "${CMAKE_BINARY_DIR}/csharp_scripts")
+                # Windows: the DLLs cybrydc loads (shared CyBryd and dependencies, sanitizer runtime, Wasmtime,
+                # CyInsightLib) on PATH, as for the other build-time generators.
+                set(_cybryd_cs_launcher)
+                set(_cybryd_cs_command "${_cybryd_cs_compiler}")
+                if(NOT CMAKE_CROSSCOMPILING) # the target, defined below
+                    set(_cybryd_cs_command "$<TARGET_FILE:${_cybryd_cs_compiler}>")
+                    if(WIN32 AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
+                        set(_prepend "--modify$<SEMICOLON>PATH=path_list_prepend:")
+                        set(_mods)
+                        foreach(_d IN ITEMS ${CYBRYD_CLANG_RT_DIR} ${CYBRYD_WASMTIME_RUNTIME_DIR})
+                            string(APPEND _mods "${_prepend}${_d}$<SEMICOLON>")
+                        endforeach()
+                        if(CYBRYD_TRACE)
+                            string(APPEND _mods "${_prepend}$<TARGET_FILE_DIR:CyInsightLib::CyInsightLib>$<SEMICOLON>")
+                        endif()
+                        set(_dll_dirs "$<TARGET_RUNTIME_DLL_DIRS:${_cybryd_cs_compiler}>")
+                        string(APPEND _mods
+                               "$<$<BOOL:${_dll_dirs}>:${_prepend}$<JOIN:${_dll_dirs},$<SEMICOLON>${_prepend}>>")
+                        set(_cybryd_cs_launcher "${CMAKE_COMMAND}" -E env "${_mods}" --)
+                    endif()
+                endif()
+                file(GLOB _cybryd_cs_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/csharp/*.cs")
+                list(APPEND _cybryd_cs_sources "${CMAKE_CURRENT_SOURCE_DIR}/examples/csharp/hello.cs")
+                set(_cybryd_cs_dlls)
+                foreach(_src IN LISTS _cybryd_cs_sources)
+                    get_filename_component(_case "${_src}" NAME_WLE)
+                    if(_case STREQUAL "load_error")
+                        continue() # does not compile, on purpose
+                    endif()
+                    add_custom_command(
+                        OUTPUT "${_cybryd_cs_assemblies}/${_case}.dll"
+                        COMMAND ${_cybryd_cs_launcher} "${_cybryd_cs_command}" compile --runtime csharp
+                                --profile conf.full --out "${_cybryd_cs_assemblies}/${_case}.dll" "${_src}"
+                        DEPENDS "${_src}" ${_cybryd_cs_compiler}
+                        COMMENT "Compiling ${_case}.cs with cybrydc"
+                        COMMAND_EXPAND_LISTS
+                        VERBATIM)
+                    list(APPEND _cybryd_cs_dlls "${_cybryd_cs_assemblies}/${_case}.dll")
+                endforeach()
+                add_custom_target(cybryd_csharp_scripts ALL DEPENDS ${_cybryd_cs_dlls})
+                set(_cybryd_cs_assembly_dir
+                    "$<IF:$<BOOL:${CYBRYD_TEST_DATA_ROOT}>,${CYBRYD_TEST_DATA_ROOT}/csharp_scripts,${_cybryd_cs_assemblies}>")
+
+                cybryd_add_test(cybryd_csharp_assembly_tests tests/ConformanceCSharpAssemblies.cpp)
+                target_link_libraries(cybryd_csharp_assembly_tests PRIVATE CyBryd::Conformance)
+                add_dependencies(cybryd_csharp_assembly_tests cybryd_csharp_scripts)
+                target_compile_definitions(cybryd_csharp_assembly_tests PRIVATE
+                    CYBRYD_CSHARP_ASSEMBLY_DIR="${_cybryd_cs_assembly_dir}"
+                    CYBRYD_CSHARP_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/csharp")
+
+                cybryd_add_test(cybryd_example_csharp examples/csharp/CSharpExample.cpp)
+                target_link_libraries(cybryd_example_csharp PRIVATE CyBryd::Conformance)
+                add_dependencies(cybryd_example_csharp cybryd_csharp_scripts)
+                target_compile_definitions(cybryd_example_csharp PRIVATE
+                    CYBRYD_EXAMPLE_CSHARP_SCRIPT="${_cybryd_cs_assembly_dir}/hello.dll")
+            endif()
         endif()
         if(CYBRYD_WITH_LUAU AND CYBRYD_WITH_ANGELSCRIPT)
             # Both runtimes in one host and one binary: no symbol clash, both suites pass side by side.
@@ -608,6 +707,12 @@ if(CYBRYD_INSTALL)
         INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     )
     install(DIRECTORY include/cybryd DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    if(CYBRYD_WITH_CSHARP)
+        # The C# assemblies beside the executables (the runtime looks in <executable dir>/csharp).
+        install(FILES "${CYBRYD_CSHARP_OUTPUT_DIR}/CyBryd.dll" "${CYBRYD_CSHARP_OUTPUT_DIR}/CyBryd.runtimeconfig.json"
+                      "${CYBRYD_CSHARP_OUTPUT_DIR}/CyBryd.Compiler.dll"
+                DESTINATION ${CMAKE_INSTALL_BINDIR}/csharp)
+    endif()
     if(_cybryd_plugin_targets)
         install(TARGETS ${_cybryd_plugin_targets}
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/cybryd/plugins
