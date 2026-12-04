@@ -1,0 +1,1473 @@
+// CyBryd - angelscript/AngelScriptRuntime.cpp
+// The AngelScript runtime. See AngelScriptRuntime.h for the execution model and AsApi.h for the API mapping.
+//
+// Every registered function is one generic thunk (memberThunk) whose auxiliary pointer is an AsMemberRef of the
+// engine's plan; it converts the AngelScript arguments to Variants, calls the Binder and converts the result back.
+// A Binder failure becomes a script exception and keeps its Status (ContextEngine::lastStatus) for the host.
+//
+// Copyright (c) 2026 MrMybal CyberAlien - MIT License
+#include "cybryd/angelscript/AngelScriptRuntime.h"
+#include "cybryd/angelscript/AngelScriptDeclarations.h"
+
+#include "AsApi.h"
+#include "AsMath.h"
+
+#include "cybryd/core/BrydHost.h"
+#include "cybryd/sdk/Binder.h"
+#include "cybryd/sdk/CallableTracker.h"
+
+#include <angelscript.h>
+#include <scriptarray/scriptarray.h>
+#include <scriptstdstring/scriptstdstring.h>
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace cybryd::angelscript {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using cysigyr::ScriptCallable;
+using cysigyr::ScriptModuleHandle;
+using detail::AsMemberRef;
+
+constexpr asPWORD kClassTag = 0x43794272; // user data slot of the type infos registered for exposed classes
+constexpr asPWORD kSignalTag = 0x43795367; // ... and for signal types
+constexpr usize kMaxArgs = cysigyr::MethodMeta::kMaxParams;
+
+class AngelScriptRuntime;
+struct ContextEngine;
+struct AsScript;
+
+struct Anchor {
+    std::mutex mutex;
+    bool alive = true;
+    std::vector<asIScriptFunction*> pendingReleases;
+};
+
+struct FunctionTarget {
+    std::shared_ptr<Anchor> anchor;
+    ContextEngine* ce = nullptr;
+    AsScript* script = nullptr;
+    asIScriptFunction* function = nullptr;
+};
+
+/// A signal connection a script made. It holds one reference on the object's handle, so the connection can be
+/// undone when the script goes away even if nothing else refers to the object any more.
+struct Connection {
+    ObjectHandle object;
+    std::string signal;
+    cysigyr::SignalConnectionId id = cysigyr::kInvalidSignalConnection;
+};
+
+struct AsScript {
+    ScriptModuleHandle handle;
+    std::string path;
+    ContextEngine* ce = nullptr;
+    asIScriptModule* module = nullptr;
+    std::vector<Connection> connections;
+};
+
+/// The AngelScript object of a C++ object: one per ObjectHandle and engine, holding one handle reference.
+struct Proxy {
+    std::atomic<i32> refs{1};
+    u64 bits = 0;
+    ContextEngine* ce = nullptr;
+};
+
+/// `obj.signal`: a short-lived object naming a signal of an object.
+struct SignalProxy {
+    std::atomic<i32> refs{1};
+    u64 objectBits = 0;
+    std::string name;
+};
+
+enum class VK : u8 {
+    Unsupported,
+    Void,
+    Bool,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F32,
+    F64,
+    Enum,
+    String,
+    Vec2,
+    Vec3,
+    Vec4,
+    Quat,
+    DVec3,
+    Object,
+    Signal,
+    Function,
+};
+
+struct TypeKind {
+    VK kind = VK::Unsupported;
+    int enumSize = 4;
+    bool enumUnsigned = false;
+};
+
+/// One engine per execution context.
+struct ContextEngine {
+    AngelScriptRuntime* runtime = nullptr;
+    ScriptContextId context = kDefaultContext;
+    asIScriptEngine* engine = nullptr;
+    std::optional<Binder> binder;
+    cysigyr::ScriptLimits limits{};
+    std::unique_ptr<detail::AsPlan> plan;
+    std::unordered_map<u64, Proxy*> proxies;
+    std::shared_ptr<Anchor> anchor = std::make_shared<Anchor>();
+    int stringType = 0;
+    int vec2Type = 0;
+    int vec3Type = 0;
+    int vec4Type = 0;
+    int quatType = 0;
+    int dvec3Type = 0;
+    u64 nextModule = 0;
+    std::vector<cysigyr::ScriptDiagnostic>* collector = nullptr; ///< Set while the compiler builds.
+
+    // State of the current call from C++ (nested calls share it).
+    u32 depth = 0;
+    u64 steps = 0;
+    Clock::time_point deadline{};
+    bool limitHit = false;
+    ErrorCode limitCode = ErrorCode::Timeout;
+    Status lastStatus{};
+    AsScript* current = nullptr;
+};
+
+ContextEngine& ceOf(asIScriptEngine* engine) { return *static_cast<ContextEngine*>(engine->GetUserData()); }
+ContextEngine& ceOf(asIScriptGeneric* gen) { return ceOf(gen->GetEngine()); }
+
+/// Raises a script exception that keeps `status` for the host.
+void raise(ContextEngine& ce, const Status& status) {
+    ce.lastStatus = status;
+    if (asIScriptContext* ctx = asGetActiveContext()) {
+        ctx->SetException(status.message());
+    }
+}
+
+Result<Variant> callFunctionTarget(void* target, cysokl::Span<const Variant> args) noexcept;
+
+void destroyFunctionTarget(void* target) noexcept {
+    auto* t = static_cast<FunctionTarget*>(target);
+    try {
+        std::scoped_lock lock(t->anchor->mutex);
+        if (t->anchor->alive) {
+            t->anchor->pendingReleases.push_back(t->function);
+        }
+    } catch (...) {
+        // Out of memory: the function stays referenced until the engine shuts down.
+    }
+    delete t;
+}
+
+std::string_view describeFunctionTarget(const void*) noexcept { return "angelscript function"; }
+
+constexpr cysigyr::ScriptCallableOps kFunctionOps{&callFunctionTarget, &destroyFunctionTarget, &describeFunctionTarget};
+
+// --- Binary streams (bytecode) --------------------------------------------------------------------------------------
+
+class ByteWriter final : public asIBinaryStream {
+public:
+    int Write(const void* ptr, asUINT size) override {
+        const auto* bytes = static_cast<const std::byte*>(ptr);
+        out.insert(out.end(), bytes, bytes + size);
+        return 0;
+    }
+    int Read(void*, asUINT) override { return -1; }
+    std::vector<std::byte> out;
+};
+
+class ByteReader final : public asIBinaryStream {
+public:
+    explicit ByteReader(cysokl::ByteSpan in) : in_(in) {}
+    int Read(void* ptr, asUINT size) override {
+        if (size > in_.size() - pos_) {
+            std::memset(ptr, 0, size);
+            pos_ = in_.size();
+            return -1;
+        }
+        std::memcpy(ptr, in_.data() + pos_, size);
+        pos_ += size;
+        return 0;
+    }
+    int Write(const void*, asUINT) override { return -1; }
+
+private:
+    cysokl::ByteSpan in_;
+    usize pos_ = 0;
+};
+
+// --- The runtime --------------------------------------------------------------------------------------------------
+
+class AngelScriptRuntime final : public IBrydRuntime {
+public:
+    explicit AngelScriptRuntime(const AngelScriptRuntimeOptions& options);
+    ~AngelScriptRuntime() override { shutdown(); }
+
+    void attach(BrydHost& host) noexcept override { host_ = &host; }
+    [[nodiscard]] IScriptCompiler* compiler() noexcept override { return compiler_.get(); }
+    [[nodiscard]] const ICodegenTarget* codegen() const noexcept override { return &declarationsTarget(); }
+
+    [[nodiscard]] std::string_view runtimeName() const noexcept override { return kRuntimeName; }
+    [[nodiscard]] std::string_view fileExtension() const noexcept override { return kExtension; }
+    [[nodiscard]] cysigyr::ScriptRuntimeCapabilities capabilities() const noexcept override {
+        using C = cysigyr::ScriptRuntimeCapabilities;
+        return C::HotReload | C::Bytecode | C::InstructionQuotas | C::ExecutionContexts;
+    }
+
+    [[nodiscard]] Status initialize(cysigyr::TypeRegistry& registry) override {
+        (void)registry;
+        if (host_ == nullptr) {
+            return Status(ErrorCode::InvalidState, "The AngelScript runtime must be registered through BrydHost");
+        }
+        return Status::success();
+    }
+
+    void shutdown() noexcept override {
+        std::scoped_lock lock(mutex_);
+        for (auto& [id, script] : scripts_) {
+            teardown(*script);
+        }
+        scripts_.clear();
+        (void)tracker_.invalidateAll();
+        for (auto& [id, ce] : engines_) {
+            closeEngine(*ce);
+        }
+        engines_.clear();
+    }
+
+    [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
+        std::scoped_lock lock(mutex_);
+        if (host_ == nullptr) {
+            return Status(ErrorCode::InvalidState, "The AngelScript runtime is not attached to a BrydHost");
+        }
+        CY_TRY_ASSIGN(ContextEngine* ce, contextEngine(request.context));
+        auto script = std::make_unique<AsScript>();
+        script->handle = ScriptModuleHandle(++nextHandle_);
+        script->path = std::string(request.virtualPath);
+        script->ce = ce;
+        CY_TRY_ASSIGN(asIScriptModule* module, build(*ce, *script, request));
+        script->module = module;
+        const ScriptModuleHandle handle = script->handle;
+        scripts_.emplace(handle.value(), std::move(script));
+        return handle;
+    }
+
+    [[nodiscard]] Status hotReloadScript(ScriptModuleHandle handle, const cysigyr::ScriptLoadRequest& request) override {
+        std::scoped_lock lock(mutex_);
+        AsScript* script = find(handle);
+        if (script == nullptr) {
+            return Status(ErrorCode::NotFound, "Unknown AngelScript script");
+        }
+        if (request.context != script->ce->context) {
+            return Status(ErrorCode::InvalidArgument, "A reload keeps the script's context: unload and load instead");
+        }
+        const std::string oldPath = script->path;
+        script->path = std::string(request.virtualPath);
+        auto module = build(*script->ce, *script, request); // a broken new version keeps the old one
+        if (module.failed()) {
+            script->path = oldPath;
+            return module.status();
+        }
+        teardown(*script);
+        script->module = module.value();
+        collect(*script->ce);
+        return Status::success();
+    }
+
+    [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
+        std::scoped_lock lock(mutex_);
+        const auto it = scripts_.find(handle.value());
+        if (it == scripts_.end()) {
+            return Status(ErrorCode::NotFound, "Unknown AngelScript script");
+        }
+        ContextEngine& ce = *it->second->ce;
+        teardown(*it->second);
+        scripts_.erase(it);
+        collect(ce);
+        return Status::success();
+    }
+
+    void tick(f32 deltaSeconds) override {
+        (void)deltaSeconds;
+        std::scoped_lock lock(mutex_);
+        (void)tracker_.prune();
+        for (auto& [id, ce] : engines_) {
+            dropPendingReleases(*ce);
+        }
+    }
+
+    [[nodiscard]] Result<Variant> invokeExport(ScriptModuleHandle handle, std::string_view exportName,
+                                               cysokl::Span<const Variant> args) override;
+
+    void setLimits(const cysigyr::ScriptLimits& limits) noexcept override { setContextLimits(kDefaultContext, limits); }
+
+    void setContextLimits(ScriptContextId context, const cysigyr::ScriptLimits& limits) noexcept override {
+        std::scoped_lock lock(mutex_);
+        try {
+            limits_[context] = limits;
+        } catch (...) {
+            return;
+        }
+        refreshLimits();
+    }
+
+    void clearContextLimits(ScriptContextId context) noexcept override {
+        std::scoped_lock lock(mutex_);
+        limits_.erase(context);
+        refreshLimits();
+    }
+
+    void setDebugHook(cysigyr::IScriptDebugHook* hook) noexcept override { hook_.store(hook, std::memory_order_release); }
+
+    void onModuleUnregistered(ModuleId moduleId) noexcept override {
+        (void)moduleId; // members are resolved by name on each call, through the binder refreshed at each call
+    }
+
+    [[nodiscard]] cysigyr::ScriptRuntimeStats stats() const noexcept override {
+        std::scoped_lock lock(mutex_);
+        cysigyr::ScriptRuntimeStats s{};
+        s.loadedModules = scripts_.size();
+        s.totalInvocations = invocations_.load(std::memory_order_relaxed);
+        s.limitViolations = violations_.load(std::memory_order_relaxed);
+        return s;
+    }
+
+    // --- Used by the AngelScript side and the compiler ------------------------------------------------------------
+
+    [[nodiscard]] BrydHost& host() const noexcept { return *host_; }
+    [[nodiscard]] CallableTracker& tracker() noexcept { return tracker_; }
+    [[nodiscard]] std::recursive_mutex& mutex() const noexcept { return mutex_; }
+    [[nodiscard]] bool attached() const noexcept { return host_ != nullptr; }
+
+    Result<ContextEngine*> contextEngine(ScriptContextId context);
+    Result<Variant> callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args);
+
+    void limitExceeded(ContextEngine& ce, std::string_view reason) noexcept {
+        ce.limitHit = true;
+        violations_.fetch_add(1, std::memory_order_relaxed);
+        if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
+            hook->onLimitExceeded(kRuntimeName, reason);
+        }
+    }
+
+    void report(const cysigyr::ScriptDiagnostic& diagnostic) const noexcept {
+        if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
+            hook->onDiagnostic(diagnostic);
+        }
+    }
+
+    /// Releases the script functions C++ dropped (they may keep a discarded module alive).
+    void dropPendingReleases(ContextEngine& ce) noexcept {
+        std::vector<asIScriptFunction*> functions;
+        {
+            std::scoped_lock lock(ce.anchor->mutex);
+            functions.swap(ce.anchor->pendingReleases);
+        }
+        for (asIScriptFunction* f : functions) {
+            f->Release();
+        }
+    }
+
+private:
+    /// One call from C++ into an engine. The outermost one resets the execution budget and refreshes the API.
+    class Entry {
+    public:
+        Entry(AngelScriptRuntime& runtime, ContextEngine& ce, AsScript* script) : ce_(ce), previous_(ce.current) {
+            if (ce.depth++ == 0) {
+                runtime.dropPendingReleases(ce);
+                (void)ce.binder->refresh();
+                ce.steps = 0;
+                ce.limitHit = false;
+                ce.limitCode = ErrorCode::Timeout;
+                ce.lastStatus = Status::success();
+                ce.deadline = Clock::now() + std::chrono::microseconds(ce.limits.maxExecutionTimeUs);
+            }
+            ce.current = script;
+        }
+        ~Entry() {
+            --ce_.depth;
+            ce_.current = previous_;
+        }
+        Entry(const Entry&) = delete;
+        Entry& operator=(const Entry&) = delete;
+
+    private:
+        ContextEngine& ce_;
+        AsScript* previous_;
+    };
+
+    AsScript* find(ScriptModuleHandle handle) const noexcept {
+        const auto it = scripts_.find(handle.value());
+        return it != scripts_.end() ? it->second.get() : nullptr;
+    }
+
+    cysigyr::ScriptLimits limitsFor(ScriptContextId context) const {
+        if (const auto it = limits_.find(context); it != limits_.end()) {
+            return it->second;
+        }
+        if (const auto it = limits_.find(kDefaultContext); it != limits_.end()) {
+            return it->second;
+        }
+        return cysigyr::ScriptLimits::sandboxed();
+    }
+
+    void refreshLimits() noexcept {
+        for (auto& [id, ce] : engines_) {
+            ce->limits = limitsFor(id);
+        }
+    }
+
+    Result<asIScriptModule*> build(ContextEngine& ce, AsScript& script, const cysigyr::ScriptLoadRequest& request);
+    Status registerApi(ContextEngine& ce);
+
+    /// A finished or failed context call, as a Status (the context is still prepared).
+    Status failure(ContextEngine& ce, asIScriptContext* ctx, int code, const std::string& path);
+
+    void teardown(AsScript& script) noexcept {
+        ContextEngine& ce = *script.ce;
+        for (const Connection& c : script.connections) {
+            if (auto type = ce.binder->typeOf(c.object); type.ok()) {
+                (void)ce.binder->disconnect(*type.value(), c.signal, c.object, c.id);
+            }
+            (void)host_->objects().release(c.object);
+        }
+        script.connections.clear();
+        (void)tracker_.invalidateModule(script.handle);
+        dropPendingReleases(ce);
+        if (script.module != nullptr) {
+            script.module->Discard(); // releases the module's global variables now
+            script.module = nullptr;
+        }
+    }
+
+    void collect(ContextEngine& ce) noexcept {
+        (void)tracker_.prune();
+        dropPendingReleases(ce);
+        if (ce.engine != nullptr && ce.depth == 0) {
+            ce.engine->GarbageCollect(asGC_FULL_CYCLE);
+        }
+    }
+
+    void closeEngine(ContextEngine& ce) noexcept {
+        dropPendingReleases(ce);
+        {
+            std::scoped_lock lock(ce.anchor->mutex);
+            ce.anchor->alive = false;
+            ce.anchor->pendingReleases.clear();
+        }
+        if (ce.engine != nullptr) {
+            ce.engine->ShutDownAndRelease(); // proxies held by scripts release their handles
+            ce.engine = nullptr;
+        }
+    }
+
+    BrydHost* host_ = nullptr;
+    AngelScriptRuntimeOptions options_;
+    std::unique_ptr<IScriptCompiler> compiler_;
+    CallableTracker tracker_;
+    std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
+    std::atomic<u64> invocations_{0};
+    std::atomic<u64> violations_{0};
+    mutable std::recursive_mutex mutex_; // scripts call back into C++, which may call scripts again
+    std::unordered_map<ScriptContextId, std::unique_ptr<ContextEngine>> engines_;
+    std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
+    std::unordered_map<u64, std::unique_ptr<AsScript>> scripts_;
+    u64 nextHandle_ = 0;
+
+public:
+    Result<asIScriptModule*> buildFromRequest(ContextEngine& ce, AsScript& script,
+                                              const cysigyr::ScriptLoadRequest& request) {
+        return build(ce, script, request);
+    }
+    Result<Variant> invokeFunction(ContextEngine& ce, AsScript& script, asIScriptFunction* function,
+                                   cysokl::Span<const Variant> args);
+};
+
+// --- Engine callbacks ---------------------------------------------------------------------------------------------
+// asCALL_CDECL callbacks are called by the engine through a `void (*)(void*, void*)` pointer: they are declared
+// with exactly that type (calling through a mismatched function type is undefined behaviour, which UBSan reports).
+
+void messageCallback(void* msgArg, void* param) {
+    const auto* msg = static_cast<const asSMessageInfo*>(msgArg);
+    auto& ce = *static_cast<ContextEngine*>(param);
+    cysigyr::ScriptDiagnostic d{};
+    d.runtimeName = std::string(kRuntimeName);
+    d.virtualPath = msg->section != nullptr ? msg->section : "";
+    d.line = msg->row > 0 ? static_cast<u32>(msg->row) : 0u;
+    d.column = msg->col > 0 ? static_cast<u32>(msg->col) : 0u;
+    d.message = msg->message != nullptr ? msg->message : "";
+    d.code = "angelscript:compile";
+    switch (msg->type) {
+    case asMSGTYPE_ERROR:
+        d.severity = cysigyr::ScriptDiagnosticSeverity::Error;
+        break;
+    case asMSGTYPE_WARNING:
+        d.severity = cysigyr::ScriptDiagnosticSeverity::Warning;
+        break;
+    default:
+        d.severity = cysigyr::ScriptDiagnosticSeverity::Info;
+        break;
+    }
+    try {
+        if (ce.collector != nullptr) {
+            ce.collector->push_back(std::move(d));
+        } else {
+            ce.runtime->report(d);
+        }
+    } catch (...) {
+        // Out of memory: the diagnostic is lost, the build result still tells the failure.
+    }
+}
+
+void lineCallback(void* ctxArg, void* param) {
+    auto* ctx = static_cast<asIScriptContext*>(ctxArg);
+    auto& ce = *static_cast<ContextEngine*>(param);
+    if (ce.depth == 0) {
+        return;
+    }
+    ++ce.steps;
+    bool exceeded = ce.limits.maxInstructions != 0 && ce.steps > ce.limits.maxInstructions;
+    if (!exceeded && ce.limits.maxExecutionTimeUs != 0 && (ce.steps & 127u) == 0) {
+        exceeded = Clock::now() > ce.deadline;
+    }
+    if (exceeded) {
+        ce.runtime->limitExceeded(ce, "instruction or time budget");
+        ctx->Abort();
+        return;
+    }
+    if (ce.limits.maxCallDepth != 0 && ctx->GetCallstackSize() > ce.limits.maxCallDepth) {
+        ce.limitCode = ErrorCode::Overflow;
+        ce.runtime->limitExceeded(ce, "call depth");
+        ctx->Abort();
+    }
+}
+
+// --- Objects ------------------------------------------------------------------------------------------------------
+
+void releaseProxy(Proxy* p) noexcept {
+    if (p->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+        return;
+    }
+    ContextEngine& ce = *p->ce;
+    ce.proxies.erase(p->bits);
+    (void)ce.runtime->host().objects().release(ObjectHandle::fromBits(p->bits));
+    delete p;
+}
+
+/// The proxy of `handle`, which carries one reference that the proxy takes over (or drops when the object already
+/// has its proxy). The caller owns one reference of the result.
+Proxy* acquireProxy(ContextEngine& ce, ObjectHandle handle) {
+    if (const auto it = ce.proxies.find(handle.bits()); it != ce.proxies.end()) {
+        (void)ce.runtime->host().objects().release(handle);
+        it->second->refs.fetch_add(1, std::memory_order_relaxed);
+        return it->second;
+    }
+    auto proxy = std::make_unique<Proxy>();
+    proxy->bits = handle.bits();
+    proxy->ce = &ce;
+    try {
+        ce.proxies.emplace(handle.bits(), proxy.get());
+    } catch (...) {
+        (void)ce.runtime->host().objects().release(handle);
+        throw;
+    }
+    return proxy.release();
+}
+
+void proxyAddRef(asIScriptGeneric* gen) { static_cast<Proxy*>(gen->GetObject())->refs.fetch_add(1, std::memory_order_relaxed); }
+void proxyRelease(asIScriptGeneric* gen) { releaseProxy(static_cast<Proxy*>(gen->GetObject())); }
+
+void signalAddRef(asIScriptGeneric* gen) {
+    static_cast<SignalProxy*>(gen->GetObject())->refs.fetch_add(1, std::memory_order_relaxed);
+}
+void signalRelease(asIScriptGeneric* gen) {
+    auto* s = static_cast<SignalProxy*>(gen->GetObject());
+    if (s->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        delete s;
+    }
+}
+
+// --- Values -------------------------------------------------------------------------------------------------------
+
+TypeKind classify(ContextEngine& ce, int typeId) {
+    switch (typeId) {
+    case asTYPEID_VOID: return {VK::Void};
+    case asTYPEID_BOOL: return {VK::Bool};
+    case asTYPEID_INT8: return {VK::I8};
+    case asTYPEID_INT16: return {VK::I16};
+    case asTYPEID_INT32: return {VK::I32};
+    case asTYPEID_INT64: return {VK::I64};
+    case asTYPEID_UINT8: return {VK::U8};
+    case asTYPEID_UINT16: return {VK::U16};
+    case asTYPEID_UINT32: return {VK::U32};
+    case asTYPEID_UINT64: return {VK::U64};
+    case asTYPEID_FLOAT: return {VK::F32};
+    case asTYPEID_DOUBLE: return {VK::F64};
+    default: break;
+    }
+    asITypeInfo* info = ce.engine->GetTypeInfoById(typeId);
+    if (info == nullptr) {
+        return {};
+    }
+    if ((typeId & asTYPEID_MASK_OBJECT) == 0) {
+        if ((info->GetFlags() & asOBJ_ENUM) == 0) {
+            return {};
+        }
+        const int underlying = info->GetUnderlyingTypeId();
+        const bool isUnsigned = underlying >= asTYPEID_UINT8 && underlying <= asTYPEID_UINT64;
+        return {VK::Enum, static_cast<int>(info->GetSize()), isUnsigned};
+    }
+    const int base = typeId & ~(asTYPEID_OBJHANDLE | asTYPEID_HANDLETOCONST);
+    if (base == ce.stringType) return {VK::String};
+    if (base == ce.vec2Type) return {VK::Vec2};
+    if (base == ce.vec3Type) return {VK::Vec3};
+    if (base == ce.vec4Type) return {VK::Vec4};
+    if (base == ce.quatType) return {VK::Quat};
+    if (base == ce.dvec3Type) return {VK::DVec3};
+    if (info->GetFuncdefSignature() != nullptr) return {VK::Function};
+    if (info->GetUserData(kClassTag) != nullptr) return {VK::Object};
+    if (info->GetUserData(kSignalTag) != nullptr) return {VK::Signal};
+    return {};
+}
+
+Result<Variant> makeCallable(ContextEngine& ce, asIScriptFunction* function) {
+    if (ce.current == nullptr) {
+        return Status(ErrorCode::InvalidState, "No script owns this function");
+    }
+    function->AddRef();
+    auto* target = new FunctionTarget{ce.anchor, &ce, ce.current, function};
+    CY_TRY_ASSIGN(ScriptCallable callable, ce.runtime->tracker().make(ce.current->handle, kFunctionOps, target));
+    return Variant(std::move(callable));
+}
+
+/// Reads a primitive or a handle at `addr`. Arguments live on AngelScript's stack of 32-bit words, so 64-bit values
+/// and pointers there are only 4-byte aligned: they are copied, never dereferenced in place.
+template <typename T>
+T load(const void* addr) noexcept {
+    T v;
+    std::memcpy(&v, addr, sizeof(T));
+    return v;
+}
+
+/// The AngelScript value at `addr` (as GetAddressOfArg / GetAddressOfReturnValue give it) as a Variant.
+Result<Variant> fromAs(ContextEngine& ce, int typeId, void* addr) {
+    const TypeKind k = classify(ce, typeId);
+    switch (k.kind) {
+    case VK::Void: return Variant();
+    case VK::Bool: return Variant(load<bool>(addr));
+    case VK::I8: return Variant(static_cast<i64>(load<i8>(addr)));
+    case VK::I16: return Variant(static_cast<i64>(load<i16>(addr)));
+    case VK::I32: return Variant(static_cast<i64>(load<i32>(addr)));
+    case VK::I64: return Variant(load<i64>(addr));
+    case VK::U8: return Variant(static_cast<i64>(load<u8>(addr)));
+    case VK::U16: return Variant(static_cast<i64>(load<u16>(addr)));
+    case VK::U32: return Variant(static_cast<i64>(load<u32>(addr)));
+    case VK::U64: return Variant(load<u64>(addr));
+    case VK::F32: return Variant(load<f32>(addr));
+    case VK::F64: return Variant(load<f64>(addr));
+    case VK::Enum: {
+        i64 v = 0;
+        switch (k.enumSize) {
+        case 1: v = k.enumUnsigned ? i64{load<u8>(addr)} : i64{load<i8>(addr)}; break;
+        case 2: v = k.enumUnsigned ? i64{load<u16>(addr)} : i64{load<i16>(addr)}; break;
+        case 8: v = load<i64>(addr); break;
+        default: v = k.enumUnsigned ? i64{load<u32>(addr)} : i64{load<i32>(addr)}; break;
+        }
+        return Variant(v);
+    }
+    case VK::String: return Variant::fromOwnedString(*static_cast<const std::string*>(addr));
+    case VK::Vec2: return Variant(load<cysigyr::Vec2f>(addr));
+    case VK::Vec3: return Variant(load<cysigyr::Vec3f>(addr));
+    case VK::Vec4: return Variant(load<cysigyr::Vec4f>(addr));
+    case VK::Quat: return Variant(load<cysigyr::Quatf>(addr));
+    case VK::DVec3: return Variant(load<cysigyr::DVec3>(addr));
+    case VK::Object: {
+        const Proxy* p = load<const Proxy*>(addr);
+        if (p == nullptr) {
+            return Variant();
+        }
+        return ce.binder->objectArg(ObjectHandle::fromBits(p->bits));
+    }
+    case VK::Function: {
+        asIScriptFunction* f = load<asIScriptFunction*>(addr);
+        if (f == nullptr) {
+            return Variant();
+        }
+        return makeCallable(ce, f);
+    }
+    case VK::Signal:
+    case VK::Unsupported:
+        break;
+    }
+    return Status(ErrorCode::InvalidArgument, "This AngelScript value cannot be passed to C++");
+}
+
+std::optional<i64> integerOf(const Variant& v) {
+    if (auto i = v.asI64()) {
+        return i;
+    }
+    if (auto e = v.tryGet<cysigyr::EnumValue>()) {
+        return e->value;
+    }
+    if (auto b = v.asBool()) {
+        return *b ? 1 : 0;
+    }
+    if (auto d = v.asF64(); d && std::isfinite(*d)) {
+        return static_cast<i64>(*d);
+    }
+    if (auto u = v.tryGet<u64>()) {
+        return static_cast<i64>(*u);
+    }
+    return std::nullopt;
+}
+
+/// Where a converted value goes: a generic function's return, or an argument of a prepared context.
+struct ReturnSink {
+    asIScriptGeneric* gen;
+    void u8v(u8 v) const { gen->SetReturnByte(v); }
+    void u16v(u16 v) const { gen->SetReturnWord(v); }
+    void u32v(u32 v) const { gen->SetReturnDWord(v); }
+    void u64v(u64 v) const { gen->SetReturnQWord(v); }
+    void f32v(f32 v) const { gen->SetReturnFloat(v); }
+    void f64v(f64 v) const { gen->SetReturnDouble(v); }
+    void object(void* p) const { gen->SetReturnObject(p); }
+};
+
+struct ArgSink {
+    asIScriptContext* ctx;
+    asUINT index;
+    void u8v(u8 v) const { ctx->SetArgByte(index, v); }
+    void u16v(u16 v) const { ctx->SetArgWord(index, v); }
+    void u32v(u32 v) const { ctx->SetArgDWord(index, v); }
+    void u64v(u64 v) const { ctx->SetArgQWord(index, v); }
+    void f32v(f32 v) const { ctx->SetArgFloat(index, v); }
+    void f64v(f64 v) const { ctx->SetArgDouble(index, v); }
+    void object(void* p) const { ctx->SetArgObject(index, p); }
+};
+
+template <class T>
+Status putMath(const Variant& v, const auto& sink) {
+    std::optional<T> value = v.tryGet<T>();
+    if (!value) {
+        return Status(ErrorCode::InvalidArgument, "Expected a math value of another type");
+    }
+    sink.object(&*value);
+    return Status::success();
+}
+
+/// Converts `v` to the AngelScript type `typeId` and hands it to `sink`.
+template <class Sink>
+Status toAs(ContextEngine& ce, int typeId, const Variant& v, const Sink& sink) {
+    const TypeKind k = classify(ce, typeId);
+    switch (k.kind) {
+    case VK::Void:
+        return Status::success();
+    case VK::Bool:
+    case VK::I8:
+    case VK::U8:
+    case VK::I16:
+    case VK::U16:
+    case VK::I32:
+    case VK::U32:
+    case VK::I64:
+    case VK::U64:
+    case VK::Enum: {
+        const std::optional<i64> i = integerOf(v);
+        if (!i) {
+            return Status(ErrorCode::InvalidArgument, "Expected an integer");
+        }
+        const int size = k.kind == VK::Enum ? k.enumSize
+                         : (k.kind == VK::Bool || k.kind == VK::I8 || k.kind == VK::U8) ? 1
+                         : (k.kind == VK::I16 || k.kind == VK::U16)                     ? 2
+                         : (k.kind == VK::I32 || k.kind == VK::U32)                     ? 4
+                                                                                         : 8;
+        const u64 bits = static_cast<u64>(*i);
+        switch (size) {
+        case 1: sink.u8v(k.kind == VK::Bool ? static_cast<u8>(*i != 0) : static_cast<u8>(bits)); break;
+        case 2: sink.u16v(static_cast<u16>(bits)); break;
+        case 4: sink.u32v(static_cast<u32>(bits)); break;
+        default: sink.u64v(bits); break;
+        }
+        return Status::success();
+    }
+    case VK::F32:
+    case VK::F64: {
+        std::optional<f64> d = v.asF64();
+        if (!d) {
+            if (const std::optional<i64> i = integerOf(v)) {
+                d = static_cast<f64>(*i);
+            }
+        }
+        if (!d) {
+            return Status(ErrorCode::InvalidArgument, "Expected a number");
+        }
+        if (k.kind == VK::F32) {
+            sink.f32v(static_cast<f32>(*d));
+        } else {
+            sink.f64v(*d);
+        }
+        return Status::success();
+    }
+    case VK::String: {
+        std::string text;
+        if (const auto name = v.tryGet<cysokl::Name>()) {
+            text = std::string(name->view());
+        } else if (const auto view = v.asStringView()) {
+            text = std::string(*view);
+        } else if (v.kind() != cysigyr::VariantKind::Void) {
+            return Status(ErrorCode::InvalidArgument, "Expected a string");
+        }
+        sink.object(&text);
+        return Status::success();
+    }
+    case VK::Vec2: return putMath<cysigyr::Vec2f>(v, sink);
+    case VK::Vec3: return putMath<cysigyr::Vec3f>(v, sink);
+    case VK::Vec4: return putMath<cysigyr::Vec4f>(v, sink);
+    case VK::Quat: return putMath<cysigyr::Quatf>(v, sink);
+    case VK::DVec3: return putMath<cysigyr::DVec3>(v, sink);
+    case VK::Object: {
+        CY_TRY_ASSIGN(Binder::Wrapped wrapped, ce.binder->wrapResult(v, Ownership::Engine));
+        if (!wrapped.handle.isValid()) {
+            if (wrapped.value.kind() != cysigyr::VariantKind::Void) {
+                return Status(ErrorCode::InvalidArgument, "Expected an object");
+            }
+            sink.object(nullptr);
+            return Status::success();
+        }
+        Proxy* p = acquireProxy(ce, wrapped.handle);
+        sink.object(p); // AngelScript takes its own reference
+        releaseProxy(p);
+        return Status::success();
+    }
+    case VK::Function:
+        if (v.kind() == cysigyr::VariantKind::Void) {
+            sink.object(nullptr);
+            return Status::success();
+        }
+        return Status(ErrorCode::NotSupported, "A C++ callable cannot become an AngelScript function yet");
+    case VK::Signal:
+    case VK::Unsupported:
+        break;
+    }
+    return Status(ErrorCode::NotSupported, "This C++ value cannot cross to AngelScript");
+}
+
+// --- Generic thunks -----------------------------------------------------------------------------------------------
+
+struct CollectedArgs {
+    std::array<Variant, kMaxArgs> values{};
+    usize count = 0;
+    [[nodiscard]] std::span<const Variant> span() const noexcept { return {values.data(), count}; }
+};
+
+Status collectArgs(ContextEngine& ce, asIScriptGeneric* gen, CollectedArgs& out) {
+    const int n = gen->GetArgCount();
+    if (n > static_cast<int>(kMaxArgs)) {
+        return Status(ErrorCode::InvalidArgument, "Too many arguments");
+    }
+    for (int i = 0; i < n; ++i) {
+        const auto index = static_cast<asUINT>(i);
+        CY_TRY_ASSIGN(Variant v, fromAs(ce, gen->GetArgTypeId(index), gen->GetAddressOfArg(index)));
+        out.values[out.count++] = std::move(v);
+    }
+    return Status::success();
+}
+
+bool isA(const ApiSurface& surface, const ExposedType& type, std::string_view target) {
+    if (type.scriptName == target) {
+        return true;
+    }
+    for (const u32 base : type.bases) {
+        if (isA(surface, surface.types()[base], target)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// --- Static bindings --------------------------------------------------------------------------------------------
+// AngelScript arguments already have the exact declared types, so a member with a static binding always takes it.
+
+StaticValue readStatic(asIScriptGeneric* gen, asUINT index, StaticKind k) {
+    const void* addr = gen->GetAddressOfArg(index);
+    StaticValue v;
+    switch (k) {
+    case StaticKind::Bool: v.set(load<bool>(addr)); break;
+    case StaticKind::I8: v.set(static_cast<i64>(load<i8>(addr))); break;
+    case StaticKind::I16: v.set(static_cast<i64>(load<i16>(addr))); break;
+    case StaticKind::I32: v.set(static_cast<i64>(load<i32>(addr))); break;
+    case StaticKind::I64: v.set(load<i64>(addr)); break;
+    case StaticKind::U8: v.set(static_cast<u64>(load<u8>(addr))); break;
+    case StaticKind::U16: v.set(static_cast<u64>(load<u16>(addr))); break;
+    case StaticKind::U32: v.set(static_cast<u64>(load<u32>(addr))); break;
+    case StaticKind::U64: v.set(load<u64>(addr)); break;
+    case StaticKind::F32: v.set(static_cast<f64>(load<f32>(addr))); break;
+    case StaticKind::F64: v.set(load<f64>(addr)); break;
+    case StaticKind::Vec2: v.set(load<cysigyr::Vec2f>(addr)); break;
+    case StaticKind::Vec3: v.set(load<cysigyr::Vec3f>(addr)); break;
+    case StaticKind::Vec4: v.set(load<cysigyr::Vec4f>(addr)); break;
+    case StaticKind::Quat: v.set(load<cysigyr::Quatf>(addr)); break;
+    case StaticKind::DVec3: v.set(load<cysigyr::DVec3>(addr)); break;
+    case StaticKind::Void: break;
+    }
+    return v;
+}
+
+template <typename T>
+void returnObject(asIScriptGeneric* gen, const StaticValue& v) {
+    T value = v.as<T>();
+    gen->SetReturnObject(&value); // value types are copied by the engine
+}
+
+void returnStatic(asIScriptGeneric* gen, StaticKind k, const StaticValue& v) {
+    switch (k) {
+    case StaticKind::Void: return;
+    case StaticKind::Bool: gen->SetReturnByte(v.as<bool>() ? 1 : 0); return;
+    case StaticKind::I8: gen->SetReturnByte(static_cast<asBYTE>(static_cast<i8>(v.as<i64>()))); return;
+    case StaticKind::I16: gen->SetReturnWord(static_cast<asWORD>(static_cast<i16>(v.as<i64>()))); return;
+    case StaticKind::I32: gen->SetReturnDWord(static_cast<asDWORD>(static_cast<i32>(v.as<i64>()))); return;
+    case StaticKind::I64: gen->SetReturnQWord(static_cast<asQWORD>(v.as<i64>())); return;
+    case StaticKind::U8: gen->SetReturnByte(static_cast<asBYTE>(v.as<u64>())); return;
+    case StaticKind::U16: gen->SetReturnWord(static_cast<asWORD>(v.as<u64>())); return;
+    case StaticKind::U32: gen->SetReturnDWord(static_cast<asDWORD>(v.as<u64>())); return;
+    case StaticKind::U64: gen->SetReturnQWord(static_cast<asQWORD>(v.as<u64>())); return;
+    case StaticKind::F32: gen->SetReturnFloat(static_cast<f32>(v.as<f64>())); return;
+    case StaticKind::F64: gen->SetReturnDouble(v.as<f64>()); return;
+    case StaticKind::Vec2: returnObject<cysigyr::Vec2f>(gen, v); return;
+    case StaticKind::Vec3: returnObject<cysigyr::Vec3f>(gen, v); return;
+    case StaticKind::Vec4: returnObject<cysigyr::Vec4f>(gen, v); return;
+    case StaticKind::Quat: returnObject<cysigyr::Quatf>(gen, v); return;
+    case StaticKind::DVec3: returnObject<cysigyr::DVec3>(gen, v); return;
+    }
+}
+
+Status callFast(ContextEngine& ce, asIScriptGeneric* gen, const ExposedMethod& method, ObjectHandle self) {
+    const StaticBinding& b = *method.fast;
+    const auto n = static_cast<usize>(gen->GetArgCount());
+    if (n > b.paramCount) {
+        return Status(ErrorCode::Internal, "AngelScript call with more arguments than the binding has");
+    }
+    std::array<StaticValue, cysigyr::MethodMeta::kMaxParams> args;
+    for (usize i = 0; i < n; ++i) {
+        args[i] = readStatic(gen, static_cast<asUINT>(i), b.params[i]);
+    }
+    StaticValue result;
+    CY_TRY(ce.binder->callFast(method, self, std::span<const StaticValue>(args.data(), n), result));
+    returnStatic(gen, b.result, result);
+    return Status::success();
+}
+
+Status memberCall(ContextEngine& ce, asIScriptGeneric* gen, const AsMemberRef& ref) {
+    using Kind = AsMemberRef::Kind;
+    Binder& binder = *ce.binder;
+    if (ref.kind == Kind::Factory || ref.kind == Kind::Static) {
+        CY_TRY_ASSIGN(const ExposedType* type, binder.type(ref.typeName));
+        if (ref.kind == Kind::Factory) {
+            CY_TRY_ASSIGN(const ObjectHandle made, binder.construct(*type));
+            Proxy* p = acquireProxy(ce, made);
+            gen->SetReturnObject(p);
+            releaseProxy(p);
+            return Status::success();
+        }
+        const ExposedMethod* method = binder.surface().findMethod(*type, ref.member);
+        if (method == nullptr) {
+            return Status(ErrorCode::PermissionDenied, "Method is not available to this script profile");
+        }
+        if (method->fast != nullptr) {
+            return callFast(ce, gen, *method, ObjectHandle{});
+        }
+        CollectedArgs args;
+        CY_TRY(collectArgs(ce, gen, args));
+        CY_TRY_ASSIGN(const Variant result, binder.call(*type, *method, ObjectHandle{}, args.span()));
+        return toAs(ce, gen->GetReturnTypeId(), result, ReturnSink{gen});
+    }
+    auto* self = static_cast<Proxy*>(gen->GetObject());
+    const ObjectHandle handle = ObjectHandle::fromBits(self->bits);
+    CY_TRY_ASSIGN(const ExposedType* type, binder.typeOf(handle));
+    switch (ref.kind) {
+    case Kind::Get: {
+        const ExposedField* field = binder.surface().findField(*type, ref.member);
+        if (field != nullptr && field->fastGet != nullptr) {
+            StaticValue result;
+            CY_TRY(binder.getFast(*field, handle, result));
+            returnStatic(gen, field->fastGet->result, result);
+            return Status::success();
+        }
+        CY_TRY_ASSIGN(const Variant value, binder.get(*type, ref.member, handle));
+        return toAs(ce, gen->GetReturnTypeId(), value, ReturnSink{gen});
+    }
+    case Kind::Set: {
+        const ExposedField* field = binder.surface().findField(*type, ref.member);
+        if (field != nullptr && field->fastSet != nullptr) {
+            return binder.setFast(*field, handle, readStatic(gen, 0, field->fastSet->params[0]));
+        }
+        CY_TRY_ASSIGN(const Variant value, fromAs(ce, gen->GetArgTypeId(0), gen->GetAddressOfArg(0)));
+        return binder.set(*type, ref.member, handle, value);
+    }
+    case Kind::Method: {
+        const ExposedMethod* method = binder.surface().findMethod(*type, ref.member);
+        if (method == nullptr) {
+            return Status(ErrorCode::PermissionDenied, "Method is not available to this script profile");
+        }
+        if (method->fast != nullptr) {
+            return callFast(ce, gen, *method, handle);
+        }
+        CollectedArgs args;
+        CY_TRY(collectArgs(ce, gen, args));
+        CY_TRY_ASSIGN(const Variant result, binder.call(*type, *method, handle, args.span()));
+        return toAs(ce, gen->GetReturnTypeId(), result, ReturnSink{gen});
+    }
+    case Kind::Signal: {
+        if (binder.surface().findSignal(*type, ref.member) == nullptr) {
+            return Status(ErrorCode::PermissionDenied, "Signal is not available to this script profile");
+        }
+        auto* s = new SignalProxy();
+        s->objectBits = self->bits;
+        s->name = ref.member;
+        gen->SetReturnObject(s);
+        if (s->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            delete s;
+        }
+        return Status::success();
+    }
+    case Kind::Upcast:
+        gen->SetReturnObject(self);
+        return Status::success();
+    case Kind::Downcast:
+        gen->SetReturnObject(isA(binder.surface(), *type, ref.typeName) ? self : nullptr);
+        return Status::success();
+    case Kind::Factory:
+    case Kind::Static:
+        break;
+    }
+    return Status(ErrorCode::Internal, "Unknown AngelScript member kind");
+}
+
+void memberThunk(asIScriptGeneric* gen) {
+    ContextEngine& ce = ceOf(gen);
+    const auto& ref = *static_cast<const AsMemberRef*>(gen->GetAuxiliary());
+    try {
+        if (Status st = memberCall(ce, gen, ref); st.failed()) {
+            raise(ce, st);
+        }
+    } catch (const std::bad_alloc&) {
+        raise(ce, Status(ErrorCode::OutOfMemory, "Out of memory in an AngelScript call"));
+    }
+}
+
+void signalConnect(asIScriptGeneric* gen) {
+    ContextEngine& ce = ceOf(gen);
+    const auto* s = static_cast<const SignalProxy*>(gen->GetObject());
+    const ObjectHandle self = ObjectHandle::fromBits(s->objectBits);
+    const auto st = [&]() -> Result<cysigyr::SignalConnectionId> {
+        if (ce.current == nullptr) {
+            return Status(ErrorCode::InvalidState, "No script owns this connection");
+        }
+        CY_TRY_ASSIGN(const ExposedType* type, ce.binder->typeOf(self));
+        CY_TRY_ASSIGN(Variant fn, fromAs(ce, gen->GetArgTypeId(0), gen->GetAddressOfArg(0)));
+        CY_TRY_ASSIGN(ScriptCallable callable, fn.extract<ScriptCallable>());
+        const ModuleId owner = CallableTracker::ownerOf(kRuntimeName, ce.current->handle);
+        CY_TRY_ASSIGN(const cysigyr::SignalConnectionId id,
+                      ce.binder->connect(*type, s->name, self, std::move(callable), owner));
+        if (ce.runtime->host().objects().retain(self).ok()) {
+            try {
+                ce.current->connections.push_back({self, s->name, id});
+            } catch (...) {
+                (void)ce.runtime->host().objects().release(self);
+                throw;
+            }
+        }
+        return id;
+    }();
+    if (st.failed()) {
+        raise(ce, st.status());
+        return;
+    }
+    gen->SetReturnQWord(static_cast<asQWORD>(st.value()));
+}
+
+void signalDisconnect(asIScriptGeneric* gen) {
+    ContextEngine& ce = ceOf(gen);
+    const auto* s = static_cast<const SignalProxy*>(gen->GetObject());
+    const ObjectHandle self = ObjectHandle::fromBits(s->objectBits);
+    const auto id = static_cast<cysigyr::SignalConnectionId>(gen->GetArgQWord(0));
+    auto type = ce.binder->typeOf(self);
+    if (type.failed()) {
+        raise(ce, type.status());
+        return;
+    }
+    if (Status st = ce.binder->disconnect(*type.value(), s->name, self, id); st.failed()) {
+        raise(ce, st);
+        return;
+    }
+    if (ce.current != nullptr) {
+        auto& list = ce.current->connections;
+        for (auto it = list.begin(); it != list.end(); ++it) {
+            if (it->id == id && it->object == self) {
+                (void)ce.runtime->host().objects().release(it->object);
+                list.erase(it);
+                break;
+            }
+        }
+    }
+}
+
+// --- AngelScriptRuntime members -----------------------------------------------------------------------------------
+
+Status AngelScriptRuntime::registerApi(ContextEngine& ce) {
+    asIScriptEngine* e = ce.engine;
+    RegisterStdString(e);
+    RegisterScriptArray(e, true);
+    RegisterStdStringUtils(e);
+    if (detail::registerMath(e) < 0) {
+        return Status(ErrorCode::Internal, "Could not register the AngelScript math types");
+    }
+    ce.stringType = e->GetTypeIdByDecl("string");
+    ce.vec2Type = e->GetTypeIdByDecl("Vec2");
+    ce.vec3Type = e->GetTypeIdByDecl("Vec3");
+    ce.vec4Type = e->GetTypeIdByDecl("Vec4");
+    ce.quatType = e->GetTypeIdByDecl("Quat");
+    ce.dvec3Type = e->GetTypeIdByDecl("DVec3");
+
+    detail::AsPlan& plan = *ce.plan;
+    const auto skipped = [&](const std::string& decl) { plan.skipped.push_back(decl + ": refused by AngelScript"); };
+
+    for (const detail::AsEnum& en : plan.enums) {
+        if (e->RegisterEnum(en.name.c_str(), en.underlying.c_str()) < 0) {
+            skipped("enum " + en.name);
+            continue;
+        }
+        for (const auto& [name, value] : en.values) {
+            (void)e->RegisterEnumValue(en.name.c_str(), name.c_str(), value);
+        }
+    }
+    for (const detail::AsClass& c : plan.classes) {
+        if (e->RegisterObjectType(c.name.c_str(), 0, asOBJ_REF) < 0) {
+            return Status(ErrorCode::Internal, "Could not register an exposed type in AngelScript");
+        }
+        e->GetTypeInfoByName(c.name.c_str())->SetUserData(const_cast<detail::AsClass*>(&c), kClassTag);
+        (void)e->RegisterObjectBehaviour(c.name.c_str(), asBEHAVE_ADDREF, "void f()", asFUNCTION(proxyAddRef), asCALL_GENERIC);
+        (void)e->RegisterObjectBehaviour(c.name.c_str(), asBEHAVE_RELEASE, "void f()", asFUNCTION(proxyRelease), asCALL_GENERIC);
+    }
+    for (const detail::AsSignalType& s : plan.signals) {
+        if (e->RegisterObjectType(s.name.c_str(), 0, asOBJ_REF) < 0) {
+            return Status(ErrorCode::Internal, "Could not register a signal type in AngelScript");
+        }
+        e->GetTypeInfoByName(s.name.c_str())->SetUserData(const_cast<detail::AsSignalType*>(&s), kSignalTag);
+        (void)e->RegisterObjectBehaviour(s.name.c_str(), asBEHAVE_ADDREF, "void f()", asFUNCTION(signalAddRef), asCALL_GENERIC);
+        (void)e->RegisterObjectBehaviour(s.name.c_str(), asBEHAVE_RELEASE, "void f()", asFUNCTION(signalRelease), asCALL_GENERIC);
+    }
+    for (const std::string& decl : plan.funcdefs) {
+        if (e->RegisterFuncdef(decl.c_str()) < 0) {
+            skipped("funcdef " + decl);
+        }
+    }
+    for (const detail::AsSignalType& s : plan.signals) {
+        const std::string connect = "uint64 connect(" + s.funcdef + "@ fn)";
+        if (e->RegisterObjectMethod(s.name.c_str(), connect.c_str(), asFUNCTION(signalConnect), asCALL_GENERIC) < 0) {
+            skipped(s.name + "::" + connect);
+        }
+        (void)e->RegisterObjectMethod(s.name.c_str(), "void disconnect(uint64 id)", asFUNCTION(signalDisconnect), asCALL_GENERIC);
+    }
+    for (detail::AsClass& c : plan.classes) {
+        for (detail::AsFunction& b : c.behaviours) {
+            void* aux = &b.ref;
+            const int r = b.ref.kind == AsMemberRef::Kind::Factory
+                              ? e->RegisterObjectBehaviour(c.name.c_str(), asBEHAVE_FACTORY, b.decl.c_str(),
+                                                           asFUNCTION(memberThunk), asCALL_GENERIC, aux)
+                              : e->RegisterObjectMethod(c.name.c_str(), b.decl.c_str(), asFUNCTION(memberThunk),
+                                                        asCALL_GENERIC, aux);
+            if (r < 0) {
+                skipped(c.name + "::" + b.decl);
+            }
+        }
+        for (detail::AsFunction& m : c.methods) {
+            if (e->RegisterObjectMethod(c.name.c_str(), m.decl.c_str(), asFUNCTION(memberThunk), asCALL_GENERIC, &m.ref) < 0) {
+                skipped(c.name + "::" + m.decl);
+            }
+        }
+    }
+    for (detail::AsNamespace& ns : plan.namespaces) {
+        (void)e->SetDefaultNamespace(ns.name.c_str());
+        for (detail::AsFunction& f : ns.functions) {
+            if (e->RegisterGlobalFunction(f.decl.c_str(), asFUNCTION(memberThunk), asCALL_GENERIC, &f.ref) < 0) {
+                skipped(ns.name + "::" + f.decl);
+            }
+        }
+    }
+    (void)e->SetDefaultNamespace("");
+    for (const std::string& s : plan.skipped) {
+        cysigyr::ScriptDiagnostic d{};
+        d.severity = cysigyr::ScriptDiagnosticSeverity::Info;
+        d.runtimeName = std::string(kRuntimeName);
+        d.message = "not exposed to AngelScript: " + s;
+        d.code = "angelscript:api";
+        report(d);
+    }
+    return Status::success();
+}
+
+Result<ContextEngine*> AngelScriptRuntime::contextEngine(ScriptContextId context) {
+    if (const auto it = engines_.find(context); it != engines_.end()) {
+        return it->second.get();
+    }
+    CY_TRY_ASSIGN(Binder binder, Binder::forContext(*host_, context));
+    auto ce = std::make_unique<ContextEngine>();
+    ce->runtime = this;
+    ce->context = context;
+    ce->limits = limitsFor(context);
+    ce->plan = std::make_unique<detail::AsPlan>(detail::buildPlan(binder.surface()));
+    ce->binder.emplace(std::move(binder));
+    ce->engine = asCreateScriptEngine();
+    if (ce->engine == nullptr) {
+        return Status(ErrorCode::Internal, "Could not create an AngelScript engine");
+    }
+    ce->engine->SetUserData(ce.get());
+    (void)ce->engine->SetMessageCallback(asFUNCTION(messageCallback), ce.get(), asCALL_CDECL);
+    (void)ce->engine->SetEngineProperty(asEP_GENERIC_CALL_MODE, 0); // generic functions borrow handle arguments
+    (void)ce->engine->SetEngineProperty(asEP_ALLOW_UNSAFE_REFERENCES, 0);
+    if (Status st = registerApi(*ce); st.failed()) {
+        ce->engine->ShutDownAndRelease();
+        return st;
+    }
+    ContextEngine* raw = ce.get();
+    engines_.emplace(context, std::move(ce));
+    return raw;
+}
+
+Result<asIScriptModule*> AngelScriptRuntime::build(ContextEngine& ce, AsScript& script,
+                                                   const cysigyr::ScriptLoadRequest& request) {
+    const std::string name = "m" + std::to_string(++ce.nextModule);
+    asIScriptModule* module = ce.engine->GetModule(name.c_str(), asGM_ALWAYS_CREATE);
+    if (module == nullptr) {
+        return Status(ErrorCode::Internal, "Could not create an AngelScript module");
+    }
+    Entry entry(*this, ce, &script); // global initializers run scripts
+    int r = 0;
+    switch (request.kind) {
+    case cysigyr::ScriptSourceKind::TextSource:
+        r = module->AddScriptSection(script.path.c_str(), reinterpret_cast<const char*>(request.payload.data()),
+                                     request.payload.size());
+        if (r >= 0) {
+            r = module->Build();
+        }
+        break;
+    case cysigyr::ScriptSourceKind::PrecompiledBytecode: {
+        if (!options_.allowBytecode) {
+            module->Discard();
+            return Status(ErrorCode::PermissionDenied, "This AngelScript runtime does not accept bytecode");
+        }
+        ByteReader in(request.payload);
+        r = module->LoadByteCode(&in);
+        break;
+    }
+    case cysigyr::ScriptSourceKind::GraphJson:
+        module->Discard();
+        return Status(ErrorCode::NotSupported, "The AngelScript runtime loads AngelScript source or bytecode");
+    }
+    if (r < 0) {
+        module->Discard();
+        if (r == asINIT_GLOBAL_VARS_FAILED) {
+            return Status(ErrorCode::Internal, "AngelScript global variables failed to initialize");
+        }
+        if (request.kind == cysigyr::ScriptSourceKind::PrecompiledBytecode) {
+            return Status(ErrorCode::InvalidData, "AngelScript bytecode does not match this engine's API");
+        }
+        return Status(ErrorCode::InvalidData, "AngelScript compile error (see the diagnostics)");
+    }
+    return module;
+}
+
+Status AngelScriptRuntime::failure(ContextEngine& ce, asIScriptContext* ctx, int code, const std::string& path) {
+    if (code == asEXECUTION_ABORTED && ce.limitHit) {
+        cysigyr::ScriptDiagnostic d{};
+        d.runtimeName = std::string(kRuntimeName);
+        d.virtualPath = path;
+        d.message = ce.limitCode == ErrorCode::Overflow ? "script exceeded its call depth limit"
+                                                         : "script exceeded its execution limits";
+        d.code = "angelscript:limit";
+        report(d);
+        return ce.limitCode == ErrorCode::Overflow
+                   ? Status(ErrorCode::Overflow, "AngelScript script exceeded its call depth limit")
+                   : Status(ErrorCode::Timeout, "AngelScript script exceeded its execution limits");
+    }
+    if (code == asEXECUTION_EXCEPTION) {
+        cysigyr::ScriptDiagnostic d{};
+        d.runtimeName = std::string(kRuntimeName);
+        int column = 0;
+        const char* section = nullptr;
+        const int line = ctx->GetExceptionLineNumber(&column, &section);
+        d.virtualPath = section != nullptr ? section : path;
+        d.line = line > 0 ? static_cast<u32>(line) : 0u;
+        d.column = column > 0 ? static_cast<u32>(column) : 0u;
+        const char* text = ctx->GetExceptionString();
+        d.message = text != nullptr ? text : "script exception";
+        d.code = "angelscript:runtime";
+        report(d);
+        if (ce.lastStatus.failed()) {
+            return ce.lastStatus;
+        }
+        return Status(ErrorCode::Internal, "AngelScript script exception (see the diagnostics)");
+    }
+    if (ce.limitHit) {
+        return Status(ErrorCode::Timeout, "AngelScript script exceeded its execution limits");
+    }
+    return Status(ErrorCode::Internal, "AngelScript call did not finish");
+}
+
+Result<Variant> AngelScriptRuntime::invokeFunction(ContextEngine& ce, AsScript& script, asIScriptFunction* function,
+                                                   cysokl::Span<const Variant> args) {
+    if (args.size() != function->GetParamCount()) {
+        return Status(ErrorCode::InvalidArgument, "Wrong number of arguments for this AngelScript function");
+    }
+    asIScriptContext* ctx = ce.engine->RequestContext();
+    if (ctx == nullptr) {
+        return Status(ErrorCode::OutOfMemory, "Could not get an AngelScript context");
+    }
+    struct Return {
+        asIScriptEngine* engine;
+        asIScriptContext* ctx;
+        ~Return() { engine->ReturnContext(ctx); }
+    } returner{ce.engine, ctx};
+    if (ctx->Prepare(function) < 0) {
+        return Status(ErrorCode::Internal, "Could not prepare an AngelScript call");
+    }
+    (void)ctx->SetLineCallback(asFUNCTION(lineCallback), &ce, asCALL_CDECL);
+    for (asUINT i = 0; i < args.size(); ++i) {
+        int typeId = 0;
+        (void)function->GetParam(i, &typeId);
+        CY_TRY(toAs(ce, typeId, args[i], ArgSink{ctx, i}));
+    }
+    invocations_.fetch_add(1, std::memory_order_relaxed);
+    const int r = ctx->Execute();
+    if (r != asEXECUTION_FINISHED) {
+        return failure(ce, ctx, r, script.path);
+    }
+    const int returnType = function->GetReturnTypeId();
+    if (returnType == asTYPEID_VOID) {
+        return Variant();
+    }
+    return fromAs(ce, returnType, ctx->GetAddressOfReturnValue());
+}
+
+Result<Variant> AngelScriptRuntime::invokeExport(ScriptModuleHandle handle, std::string_view exportName,
+                                                 cysokl::Span<const Variant> args) {
+    std::scoped_lock lock(mutex_);
+    AsScript* script = find(handle);
+    if (script == nullptr) {
+        return Status(ErrorCode::NotFound, "Unknown AngelScript script");
+    }
+    if (script->module == nullptr) {
+        return Status(ErrorCode::InvalidState, "The AngelScript script did not load");
+    }
+    const std::string name(exportName);
+    asIScriptFunction* function = script->module->GetFunctionByName(name.c_str());
+    if (function == nullptr) {
+        return Status(ErrorCode::NotFound, "Unknown export");
+    }
+    ContextEngine& ce = *script->ce;
+    Entry entry(*this, ce, script);
+    return invokeFunction(ce, *script, function, args);
+}
+
+Result<Variant> AngelScriptRuntime::callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args) {
+    std::scoped_lock lock(mutex_);
+    AsScript& script = *target.script; // alive: callables are invalidated before their script goes away
+    if (script.module == nullptr || target.ce->engine == nullptr) {
+        return Status(ErrorCode::InvalidState, "The AngelScript script of this function is gone");
+    }
+    ContextEngine& ce = *target.ce;
+    Entry entry(*this, ce, &script);
+    return invokeFunction(ce, script, target.function, args);
+}
+
+Result<Variant> callFunctionTarget(void* target, cysokl::Span<const Variant> args) noexcept {
+    const auto* t = static_cast<const FunctionTarget*>(target);
+    try {
+        return t->ce->runtime->callFunction(*t, args);
+    } catch (...) {
+        return Status(ErrorCode::Internal, "AngelScript function call failed");
+    }
+}
+
+// --- Compiler -------------------------------------------------------------------------------------------------------
+
+class AngelScriptCompiler final : public IScriptCompiler {
+public:
+    explicit AngelScriptCompiler(AngelScriptRuntime& runtime) : runtime_(runtime) {}
+
+    [[nodiscard]] CompilerCapabilities capabilities() const noexcept override {
+        return CompilerCapabilities::InProcess | CompilerCapabilities::OnDevice | CompilerCapabilities::TypeCheck |
+               CompilerCapabilities::DebugInfo;
+    }
+
+    [[nodiscard]] Result<CompileOutput> compile(const CompileInput& input) override {
+        std::scoped_lock lock(runtime_.mutex());
+        if (!runtime_.attached()) {
+            return Status(ErrorCode::InvalidState, "The AngelScript compiler needs its runtime registered in a BrydHost");
+        }
+        CY_TRY_ASSIGN(ContextEngine* ce, runtime_.contextEngine(input.context));
+        CompileOutput out{};
+        out.kind = cysigyr::ScriptSourceKind::PrecompiledBytecode;
+        ce->collector = &out.diagnostics;
+        struct Reset {
+            ContextEngine* ce;
+            ~Reset() { ce->collector = nullptr; }
+        } reset{ce};
+        AsScript scratch{};
+        scratch.path = std::string(input.virtualPath);
+        scratch.ce = ce;
+        cysigyr::ScriptLoadRequest request{};
+        request.virtualPath = input.virtualPath;
+        request.payload = input.source;
+        request.kind = cysigyr::ScriptSourceKind::TextSource;
+        request.context = input.context;
+        auto module = runtime_.buildFromRequest(*ce, scratch, request);
+        if (module.failed()) {
+            if (module.status().code() == ErrorCode::InvalidData) {
+                return out; // the diagnostics carry the errors
+            }
+            return module.status();
+        }
+        ByteWriter writer;
+        const int r = module.value()->SaveByteCode(&writer, !input.options.debugInfo);
+        module.value()->Discard();
+        if (r < 0) {
+            return Status(ErrorCode::Internal, "Could not save AngelScript bytecode");
+        }
+        out.artifact = std::move(writer.out);
+        return out;
+    }
+
+private:
+    AngelScriptRuntime& runtime_;
+};
+
+AngelScriptRuntime::AngelScriptRuntime(const AngelScriptRuntimeOptions& options)
+    : options_(options), compiler_(std::make_unique<AngelScriptCompiler>(*this)) {}
+
+} // namespace
+
+std::unique_ptr<IBrydRuntime> createAngelScriptRuntime(const AngelScriptRuntimeOptions& options) {
+    return std::make_unique<AngelScriptRuntime>(options);
+}
+
+} // namespace cybryd::angelscript

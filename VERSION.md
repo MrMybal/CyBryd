@@ -1,0 +1,190 @@
+# CyBryd Version History
+
+Current library version: **0.1.0**, **in development**.
+
+## Unreleased
+
+Phase P0 (skeleton), 2026-12-04. Requires CySokl 0.3.1 and CySigyr 0.2.0.
+
+- Added: CMake project, options for every planned runtime and module (each refuses to configure until it
+  is implemented), `CyBryd::Core`, `CyBryd::SDK`, `CyBryd::Conformance`, `CyBryd::CyBryd`, install rules
+  and `find_package(CyBryd)`.
+- Added: `BrydHost` (wraps `cysigyr::ScriptHost`), `ObjectTable` (generational object handles),
+  `ApiLibraryRegistry` / `ApiProfileRegistry` (versioned API libraries and profiles mapped to CySigyr
+  execution contexts), `ApiSurface` (what a profile exposes), `IScriptCompiler`, `IBrydRuntime`.
+- Added: SDK `Binder` (calls, fields and construction through a profile) and `CallableTracker`
+  (callables invalidated when their script is unloaded or reloaded).
+- Added: conformance suite (15 cases: calls, default arguments, engine and script-owned objects,
+  visibility per profile, destroyed objects, inheritance, callables, hot reload, signals, load
+  diagnostics, context limits, unknown profiles) and the `native` reference runtime, which passes
+  every case but `context_limits` (no instruction quotas).
+- Validated (P0): clang++ (Visual Studio LLVM) Release static and shared, clang-cl RelWithDebInfo with
+  AddressSanitizer; warnings as errors.
+
+Phase P1 (Luau), 2026-12-04. Bundles Luau 0.748 (MIT).
+
+- Added: `CyBryd::Luau` (`CYBRYD_WITH_LUAU`, ON by default) with `createLuauRuntime()` and
+  `createLuauCompiler()`, and `CyBryd::LuauEngine` (Luau Common/Ast/Bytecode/Compiler/VM built from
+  `third_party/luau`, Luau's API kept private).
+- Runtime: one sandboxed VM per execution context, one thread and global table per script; profile types
+  resolved by name (`Counter.new()`, `Math.add`, `c.value`, `c:add(5)`, `c.changed:connect(fn)`); C++ objects
+  as userdata over `ObjectHandle` (one userdata per object); Lua functions as `ScriptCallable`s invalidated on
+  unload or reload; `Vec3f` as Luau `vector`; hot reload; source or bytecode (`allowBytecode` option).
+- Limits: memory quota exact (VM allocator); time quota checked at Luau safepoints; instruction quota
+  approximate (counted in safepoints); errors keep the host's Status (PermissionDenied, Timeout,
+  OutOfMemory...) and reach the debug hook as diagnostics with their line.
+- Compiler: source to Luau bytecode in process, on device too, with line diagnostics.
+- Math values: `Vec2f`, `Vec4f`, `Quatf` and `DVec3` as immutable userdata (`Vec2.new`, `Vec4.new`,
+  `Quat.new` / `Quat.identity` / `Quat.fromAxisAngle`, `DVec3.new` / `DVec3.fromVector`) with components,
+  arithmetic (`+ - * /`, unary `-`, `==`, Quat products and rotation of a `vector`) and methods (`length`,
+  `dot`, `normalized`, `conjugate`, `rotate`, `toVector`); `DVec3` keeps f64. `cysokl::Name` crosses as a
+  string, enums as numbers; exposed enums are read-only global tables (`Mode.Run`). The global names `Vec2`,
+  `Vec4`, `Quat` and `DVec3` are reserved.
+- `maxCallDepth`: enforced in call frames of the script's thread, on each Luau function entry; fails with
+  `ErrorCode::Overflow` (a script may catch it with `pcall`, unlike the time and instruction budgets).
+- Definitions: `cybryd::luau::generateDefinitions(surface)` writes the `.d.luau` file of a profile (math
+  prelude, enums as `type X = number` and tables, `declare extern type ... with` for classes with `read`
+  fields, signals and methods, constructor and static tables); the test parses it with Luau's parser.
+- Conformance: new case `math_values` (16 cases; `native` passes 15 and skips `context_limits`). The Luau
+  runtime passes all 16 (scripts in `tests/conformance/luau`), plus Luau tests (bytecode, memory and time
+  quotas, call depth, isolation between scripts, values, math API, error lines, definitions).
+- Validated (P1): MSVC `cl` Release static and shared, clang++ Release, clang-cl RelWithDebInfo with
+  AddressSanitizer and UBSan; warnings as errors. Under clang-cl ASan, Luau's `ldo.cpp` (its exception
+  boundary) is built without ASan: instrumented, its catch block faults on Windows x64.
+- Validated again after the math values, `maxCallDepth` and definitions: clang++ Release, MSVC `cl` Release
+  static and shared, clang-cl RelWithDebInfo with ASan and UBSan, and a build with `CYBRYD_WITH_LUAU=OFF`.
+- Not done in P1: Luau CodeGen (native code) and Analysis (type checking of scripts against the
+  definitions) options; Linux and Android builds (not run on this machine).
+
+Phase P2 (AngelScript), 2026-12-04. Bundles AngelScript 2.39.0 (zlib).
+
+- Added: `CyBryd::AngelScript` (`CYBRYD_WITH_ANGELSCRIPT`, ON by default) with `createAngelScriptRuntime()`, whose
+  `compiler()` builds bytecode, and `CyBryd::AngelScriptEngine` (AngelScript and its `std::string` and `array<T>`
+  add-ons built from `third_party/angelscript` with `AS_MAX_PORTABILITY`: generic calling convention only, no
+  per-CPU assembly, one build for every compiler and CPU).
+- Runtime: one engine per execution context, with the profile's API registered at its creation (so a script that
+  uses a type or member its profile hides fails to compile, with a line diagnostic); one module per script.
+  Classes as reference types over `ObjectHandle` (one proxy per object: `is` compares identity), fields as
+  `get_`/`set_` properties, statics and functions in a namespace named after their type (`Math::add`), base
+  members repeated on derived types with implicit upcasts and explicit `cast<Derived>`, callables as funcdefs
+  (`fn_int_int@`), signals as `Signal_<params>` objects (`c.changed.connect(fn)`), enums as AngelScript enums,
+  `cysokl::Name` as `string`. Hot reload builds the new module before it drops the old one; source or bytecode
+  (`allowBytecode` option).
+- Math values as POD value types: `Vec2`, `Vec3`, `Vec4`, `Quat` (`Quat::identity()`,
+  `Quat::fromAxisAngle`) and `DVec3` (f64, `DVec3::fromVec3`, `toVec3`), with constructors, components,
+  operators and the same methods as in Luau.
+- Limits: time and instruction quotas and `maxCallDepth` checked in the line callback; a quota aborts the script
+  (`try`/`catch` cannot swallow it) with `Timeout`, a too deep call stack fails with `Overflow`; script
+  exceptions reach the debug hook as diagnostics with their line. `maxMemoryBytes` is not enforced (AngelScript
+  has no per-engine allocator; the runtime does not report `MemoryQuotas`).
+- Compiler (the runtime's `compiler()`, as it needs the context engines): source to AngelScript bytecode against
+  the API of a given execution context, so bytecode built for one profile is refused by an engine of another
+  profile.
+- Declarations: `cybryd::angelscript::generateDeclarations(surface)` writes the `as.predefined` file of a profile
+  (math types, enums, funcdefs, signal types, classes, namespaces) for editors and language servers.
+- Conformance: the harness accepts one script per visibility probe (`visibility.<probe>`), for languages that
+  check names at compile time. The AngelScript runtime passes all 16 cases (scripts in
+  `tests/conformance/angelscript`), plus AngelScript tests (bytecode across profiles, bytecode refused, time
+  quota, call depth, isolation, values and identity, math API, declarations). `cybryd_conformance_multi` links
+  Luau and AngelScript in one binary and one host: both pass the suite, and scripts of both languages use one
+  C++ object.
+- Fixed (Luau too): a signal connection keeps its object handle alive until it is disconnected, so a connection
+  made by a script is always found and removed when the script is unloaded.
+- Validated (P2): clang++ Release, MSVC `cl` Release static and shared, clang-cl RelWithDebInfo with ASan and
+  UBSan, builds with `CYBRYD_WITH_LUAU=OFF` and with `CYBRYD_WITH_ANGELSCRIPT=OFF`; warnings as errors on
+  CyBryd's sources. AngelScript keeps 64-bit values and pointers 4-byte aligned in its bytecode and stack: the
+  engine is built without UBSan's alignment check, and CyBryd reads and writes values there with `memcpy`.
+- Not done in P2: a C++ callable cannot become an AngelScript function (`NotSupported`); the API of an engine is
+  registered once, so a C++ module reloaded later does not add members to existing contexts; Linux and Android
+  builds (not run on this machine).
+
+Phase P3 (Codegen), 2026-12-04.
+
+- Added: code generation targets (`cybryd/core/Codegen.h`): `ICodegenTarget`, `CodegenOptions` (name, libraries,
+  `NativeBindingMap`), `CodegenOutput`. Targets come from the runtimes (`IBrydRuntime::codegen()`:
+  `luau.definitions` writes `<profile>.d.luau`, `angelscript.declarations` writes `as.predefined`) or are
+  registered on the host (`BrydHost::registerCodegenTarget`); `BrydHost::codegenTargets()`, `findCodegenTarget()`
+  and `generate(target, profile, options)` run them.
+- Added: static bindings (`cybryd/core/StaticBinding.h`). One ABI for every language: a generated function reads
+  its arguments from `StaticValue`s and writes its result to one; `StaticBinding` describes it (declaring type,
+  member, kinds, default values, signature). `BrydHost::staticBindings()` holds them; `ApiSurface::build` attaches
+  each binding whose signature still matches the reflection (`ExposedMethod::fast`, `ExposedField::fastGet` /
+  `fastSet`) and lists the others in `staticMismatches()`. `Binder::callFast` / `getFast` / `setFast` call them
+  with the same object checks as the dynamic path. Supported types: bool, integers, f32, f64, enums, Vec2f, Vec3f,
+  Vec4f, Quatf, DVec3; other members (objects, strings, Name, callables, signals) stay dynamic.
+- Runtimes: Luau takes a static binding when every argument has the simple form (a boolean, an integral number in
+  range, a number, a vector or math userdata) and falls back to the dynamic path otherwise, so scripts get the same
+  results and the same errors; AngelScript arguments are already typed exactly, so a bound member always takes it.
+- Added: `CyBryd::Codegen` with the `cpp.static` target (one `.h` and one `.cpp` per run, `<name>_register(host)`,
+  notes for what stays dynamic) and `codegen::writeFiles` (an unchanged file is not rewritten).
+- Added: `cybrydc` (`CyBryd::Cybrydc`, `cybryd/cybrydc/Cybrydc.h`): `info`, `codegen`, `compile`, `check`; a
+  project builds its own with its reflection (`cybrydc::main(argc, argv, configure)`); the stock `cybrydc` has the
+  runtimes only (`CYBRYD_BUILD_TOOLS`, ON). `cybryd::registerEnabledRuntimes(host)` in `cybryd/CyBryd.h`.
+- Added: CMake `cybryd_add_static_bindings(<target> GENERATOR ... PROFILE ... [LIBRARIES ...])`, installed with the
+  package: runs the project's cybrydc at build time and compiles the result into the target (on Windows the
+  generator gets the folders of its DLLs on PATH). It replaces the planned `CYBRYD_STATIC_BINDINGS` option: static
+  bindings are chosen per target and per library.
+- Tests: `cybryd_codegen_tests` (targets, cpp.static output and notes, library filter, signatures, registry checks,
+  stale bindings, cybrydc commands and exit codes); `cybryd_static_tests` with bindings generated at build time by
+  `cybrydc_conformance`: 25 bindings, all matching; the conformance suite passes with them in Luau and AngelScript;
+  the same results and errors with and without them (including fractional, out-of-range, wrong-type, missing and
+  extra arguments, read-only fields, null objects); a hand-made binding proves the runtimes take the path.
+- Measured gain (Release, clang++, ns per call from a script loop, dynamic -> static): Luau method 86 -> 61
+  (1.4x), static function 68 -> 41 (1.65x), field 66 -> 53 (1.2x), Vec3 method 74 -> 59 (1.25x); AngelScript
+  method 334 -> 280 (1.2x), static function 301 -> 261 (1.15x), field 290 -> 277 (1.04x), Vec3 method 869 -> 357
+  (2.4x). The rest of a call (member lookup by name, object resolution, and for AngelScript its generic calling
+  convention) is shared by both paths and now dominates.
+- Fixed: under clang-cl UBSan, the AngelScript engine is also built without the signed-integer-overflow and shift
+  checks: its VM computes script integer arithmetic with C++ signed operations, and a script `int` may wrap.
+- Validated (P3): clang++ Release, MSVC `cl` Release static and shared, clang-cl RelWithDebInfo with ASan and
+  UBSan, builds without Luau, without AngelScript and without both; warnings as errors.
+- Not done in P3: member lookup is still by name on each call (the next gain); cross-compiled builds need a
+  host-built cybrydc passed as GENERATOR (not exercised here); Linux and Android builds (not run on this machine).
+
+Phase P4 (Wasm), 2026-12-04. Bundles WAMR 2.4.6 (Apache-2.0 with LLVM exception), Wasm3 0.9.0 (MIT) and the
+Wasmtime 51.0.0 C API (Apache-2.0 with LLVM exception, prebuilt Windows x64 DLL).
+
+- Added: the `wasm` runtime (`CyBryd::Wasm`, `cybryd/wasm/WasmRuntime.h`, `CYBRYD_WITH_WASM`): one runtime, the
+  engine picked by name (`WasmRuntimeOptions::engine`: `wamr`, `wasm3`, `wasmtime`; default the first of the build
+  in that order), `availableEngines()`. Engines sit behind a private `IWasmEngine` (compile, instantiate, call,
+  memory, limits) and are each optional (`CYBRYD_WASM_WAMR` ON, `CYBRYD_WASM_WASM3` ON, `CYBRYD_WASM_WASMTIME`
+  OFF). `registerEnabledRuntimes` registers it.
+- Added: the CyBryd Wasm ABI v1: import module `cybryd` (18 functions: member lookup by name once, then `u32`
+  references; `invoke`, `get`, `set`, `construct`, `release`, `connect`, `disconnect`, `arg_count`, `arg`,
+  `return_value`, `string_take`, `log`, `fail`), 32-byte `cy_value` in linear memory, objects as `u64` handles of
+  the object table; the module exports `cy_abi_version` (checked at load, `VersionMismatch`) and `cy_dispatch`
+  (signal and callable callbacks). An export takes at least its declared parameters; extra arguments are read
+  with `cybryd.arg` (strings, for example). Imports outside the ABI are refused at load (`wasm:link`).
+- Added: guest SDKs: `guest/c` (`cybryd.h`, `cybryd.c`, freestanding, clang `--target=wasm32`) and the Rust crate
+  `guest/rust/cybryd` (`no_std`, `wasm32-unknown-unknown`, optional `panic-handler` feature).
+- Added: the codegen target `wasm.guest` (`guestBindingsTarget()`): typed C header and Rust module for a profile
+  (math types, enums as constants, exposed types as objects, strings as parameters; other members skipped with a
+  note), member references cached in the guest.
+- Limits: instruction budget on the three engines (WAMR instruction counter, Wasm3 yield hook at calls and loops,
+  Wasmtime fuel), linear memory ceiling on the three, the deadline checked inside guest code on Wasm3 only (at
+  host calls on WAMR and Wasmtime). Budget and deadline give `Timeout`; traps give `wasm:trap` diagnostics.
+- Third-party patches (recorded in each `third_party/<engine>/CYBRYD.md`): WAMR's fast interpreter counts
+  instructions in its `switch` dispatch too (clang on Windows), and is built without its Wasm C API (the one call
+  left is renamed to a stub so it never binds to Wasmtime's); Wasm3 yields at loop back-edges
+  (`d_m3CyBrydLoopYield`).
+- Tests: `cybryd_wasm_tests`: the conformance suite (16 C modules built at test time with clang `--target=wasm32`)
+  on each engine of the build; the P4 acceptance, a C module and a Rust module calling `cy.math` (vectors,
+  quaternions, DVec3, enums, an exposed type with fields and methods) through generated bindings, with the same
+  results as native calls; generated bindings compiled with `-Werror` / `-D warnings`; loader errors (bad ABI
+  version, foreign import, garbage, truncated module); traps, `cybryd.fail`, logs and string arguments; memory
+  ceiling; instruction budget; a failed hot reload keeping the old version; the validator; a benchmark.
+- Measured (Windows x64, `Wasm_Benchmark`, clang++ Release, no limits): guest loop (xorshift, ns per iteration)
+  WAMR 18, Wasm3 13, Wasmtime 1.1; host call from the guest to a reflected method (`invoke` with two `cy_value`s,
+  ns per call) WAMR 120, Wasm3 110, Wasmtime 135. With MSVC `cl`: loop 23 / 7 / 1.1, call 235 / 175 / 215. A host
+  call is dominated by CyBryd's shared path (object resolution, Variant conversion, reflected invoke), not by the
+  engine. WAMR's interpreter is not faster than Wasm3's here (it counts instructions on every one); its AOT mode,
+  not built in P4, is where it should gain.
+- Changed: the test harness runs only the tests whose name contains `CYBRYD_TEST_FILTER` when it is set, and
+  writes unbuffered with the name of each test, so a crash shows which test was running.
+- Fixed: under AddressSanitizer, Wasmtime is configured without signals-based traps (explicit bounds checks):
+  ASan's exception handler ended the process on the guard-page faults Wasmtime uses as traps.
+- Validated (P4): clang++ Release (three engines, then each engine alone, then without Wasm), MSVC `cl` Release
+  static and shared, clang-cl RelWithDebInfo with ASan and UBSan; warnings as errors.
+- Not done in P4: Linux and Android builds (not run on this machine; the Wasmtime Linux library is not vendored);
+  WAMR AOT (`wamrc`); `maxCallDepth` (the engine stack traps instead); the deadline inside guest code on WAMR and
+  Wasmtime; Zig and AssemblyScript SDKs.

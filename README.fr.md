@@ -1,0 +1,46 @@
+# CyBryd
+
+[English](README.md)
+
+**CyBryd** est la couche de scripting de l'écosystème **Cyngine**. Elle expose les types réfléchis par
+[CySigyr](https://github.com/MrMybal/CySigyr) à plusieurs langages de script à la fois, à partir d'une
+seule déclaration C++, et chaque projet choisit les langages qu'il prend en charge.
+
+> **État : phase P4 (Wasm).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
+> conformance et trois langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
+> mathématiques et les définitions `.d.luau` générées par profil), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, activé
+> par défaut, avec le bytecode et les déclarations `.as` générées par profil) et **WebAssembly** (`CYBRYD_WITH_WASM`,
+> désactivé par défaut : modules compilés par clang, Rust et d'autres chaînes, exécutés par WAMR, Wasm3 ou Wasmtime
+> derrière une même interface, une instance par script, l'ABI CyBryd dans [guest/c/cybryd.h](guest/c/cybryd.h), des
+> SDK invités C/C++ et Rust et des bindings invités typés générés par profil). Ils se lient côte à côte dans un même
+> binaire. Les cibles de génération sont enregistrables, l'outil **`cybrydc`** compile les scripts et les exécute, et
+> les **bindings statiques** (appels C++ sans `Variant`, générés au build par `cybryd_add_static_bindings()`) donnent
+> les mêmes résultats que le chemin dynamique.
+> Les autres langages suivent (voir [docs/ExecutionPlan.md](docs/ExecutionPlan.md), section 14, et
+> [docs/Architecture.md](docs/Architecture.md)).
+
+- Licence : MIT. Plateformes : Windows x64, Linux x64, Android arm64. C++20, CMake 3.24+.
+- Dépend de CySokl 0.3.1 et CySigyr 0.2.0.
+
+## Compiler
+
+```sh
+python scripts/build.py                 # Release, tests, ctest (Windows : trouve Visual Studio seul)
+python scripts/build.py --asan          # AddressSanitizer (clang-cl sous Windows)
+python scripts/build.py -D CYBRYD_WITH_LUAU=OFF   # sans Luau
+python scripts/build.py -D CYBRYD_WITH_ANGELSCRIPT=OFF   # sans AngelScript
+python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wasm : WAMR, Wasm3 et Wasmtime
+```
+
+Les moteurs Wasm se choisissent avec `CYBRYD_WASM_WAMR` (ON), `CYBRYD_WASM_WASM3` (ON) et `CYBRYD_WASM_WASMTIME`
+(OFF, API C précompilée, Windows x64 et Linux). Les tests Wasm compilent leurs modules invités au build : clang avec
+la cible wasm32 (une version LLVM officielle) et, pour le module Rust, rustc avec `wasm32-unknown-unknown`.
+
+Les dépendances viennent des préfixes d'installation officiels des dépôts voisins
+(`../CySokl/build/install`, `../CySigyr/build/install`, ...) ou de `CMAKE_PREFIX_PATH`.
+
+Un projet construit son propre `cybrydc` avec sa réflexion (voir `include/cybryd/cybrydc/Cybrydc.h`), puis :
+
+```cmake
+cybryd_add_static_bindings(MyGame GENERATOR mygame_cybrydc PROFILE Gameplay LIBRARIES cy.math)
+```

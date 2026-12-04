@@ -1,0 +1,447 @@
+cmake_minimum_required(VERSION 3.24)
+
+# Single source of truth for the version: include/cybryd/core/Version.h
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/include/cybryd/core/Version.h" _cybryd_version_lines
+     REGEX "^#define CYBRYD_VERSION_(MAJOR|MINOR|PATCH) [0-9]+$")
+foreach(_line IN LISTS _cybryd_version_lines)
+    if(_line MATCHES "^#define CYBRYD_VERSION_(MAJOR|MINOR|PATCH) ([0-9]+)$")
+        set(_cybryd_version_${CMAKE_MATCH_1} ${CMAKE_MATCH_2})
+    endif()
+endforeach()
+
+project(CyBryd
+    VERSION ${_cybryd_version_MAJOR}.${_cybryd_version_MINOR}.${_cybryd_version_PATCH}
+    DESCRIPTION "Modular multi-language scripting layer of Cyngine, built on the CySigyr reflection"
+    HOMEPAGE_URL "https://github.com/MrMybal/CyBryd"
+    LANGUAGES C CXX
+)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+# ---------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------
+# Languages (phase P1 and later). Declared now so presets and scripts stay stable; a runtime that is not
+# implemented yet refuses to configure instead of silently doing nothing.
+option(CYBRYD_WITH_LUAU "Luau runtime (third_party/luau)" ON)
+option(CYBRYD_WITH_ANGELSCRIPT "AngelScript runtime (third_party/angelscript)" ON)
+option(CYBRYD_WITH_WASM "Wasm runtime (engines: WAMR, Wasm3, Wasmtime)" OFF)
+option(CYBRYD_WITH_CSHARP "C# runtime" OFF)
+option(CYBRYD_WITH_LUAJIT "LuaJIT runtime" OFF)
+option(CYBRYD_WITH_PYTHON "CPython runtime (editor and tools only)" OFF)
+option(CYBRYD_WITH_GRAPH "Nodal graph core and the 'nodal' runtime" OFF)
+option(CYBRYD_WITH_INTEROP "Direct calls between runtimes" OFF)
+option(CYBRYD_WITH_DEBUG "Debug Adapter Protocol server (editor)" OFF)
+option(CYBRYD_TRACE "Instrument CyBryd with the application's shared CyInsightLib runtime" OFF)
+
+option(CYBRYD_BUILD_CONFORMANCE "Build the runtime conformance suite (CyBryd::Conformance)" ON)
+option(CYBRYD_BUILD_TESTS "Build CyBryd tests" OFF)
+option(CYBRYD_BUILD_EXAMPLES "Build CyBryd examples" OFF)
+option(CYBRYD_BUILD_TOOLS "Build the cybrydc command-line tool" ON)
+option(CYBRYD_SANITIZE_ADDRESS "Build with AddressSanitizer (+ UBSan where supported)" OFF)
+option(CYBRYD_WARNINGS_AS_ERRORS "Treat compiler warnings as errors for CyBryd targets" OFF)
+option(CYBRYD_BUILD_SHARED "Build CyBryd as shared libraries (needs shared CySokl and CySigyr)" ${BUILD_SHARED_LIBS})
+option(CYBRYD_INSTALL "Generate install and find_package(CyBryd) export rules" ${PROJECT_IS_TOP_LEVEL})
+
+foreach(_lang IN ITEMS CSHARP LUAJIT PYTHON)
+    if(CYBRYD_WITH_${_lang})
+        message(FATAL_ERROR "CYBRYD_WITH_${_lang}: this runtime is not implemented yet (see docs/ExecutionPlan.md, section 14)")
+    endif()
+endforeach()
+foreach(_mod IN ITEMS GRAPH INTEROP DEBUG)
+    if(CYBRYD_WITH_${_mod})
+        message(FATAL_ERROR "CYBRYD_WITH_${_mod}: this module is not implemented yet (see docs/ExecutionPlan.md, section 14)")
+    endif()
+endforeach()
+if(CYBRYD_TRACE)
+    message(FATAL_ERROR "CYBRYD_TRACE: tracing is not implemented yet (phase P7)")
+endif()
+
+# ---------------------------------------------------------------------------
+# Dependencies: CySokl and CySigyr (with script bindings). No third-party code in the core.
+# ---------------------------------------------------------------------------
+if(NOT TARGET CySokl::CySokl)
+    find_package(CySokl 0.3.1 CONFIG REQUIRED)
+endif()
+if(NOT TARGET CySigyr::CySigyr)
+    find_package(CySigyr 0.2.0 CONFIG REQUIRED)
+endif()
+
+# ---------------------------------------------------------------------------
+# Guard rails (aligned with CySokl / CySigyr)
+# ---------------------------------------------------------------------------
+set(_cybryd_all_flags "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${CMAKE_BUILD_TYPE}}")
+if(_cybryd_all_flags MATCHES "-march=native|-mtune=native|-ffast-math|-Ofast|/fp:fast")
+    if(PROJECT_IS_TOP_LEVEL)
+        message(FATAL_ERROR "CyBryd: -march=native / -ffast-math / -Ofast / /fp:fast are forbidden")
+    else()
+        message(WARNING "CyBryd: parent project uses -march=native / fast-math flags")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Sanitizers (directory scope, never exported)
+# ---------------------------------------------------------------------------
+if(CYBRYD_SANITIZE_ADDRESS)
+    if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        add_compile_options(/fsanitize=address /Zi)
+        add_compile_definitions(_DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION)
+        add_link_options(/INCREMENTAL:NO /DEBUG)
+        foreach(_cfg IN ITEMS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELWITHDEBINFO CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELWITHDEBINFO)
+            string(REGEX REPLACE "/RTC[1csu]+" "" ${_cfg} "${${_cfg}}")
+        endforeach()
+    elseif(MSVC)
+        if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+            message(FATAL_ERROR "clang-cl ASan needs the release CRT: use RelWithDebInfo or Release")
+        endif()
+        add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all /Oy-)
+        add_compile_definitions(_DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION)
+        foreach(_cfg IN ITEMS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELWITHDEBINFO CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELWITHDEBINFO)
+            string(REGEX REPLACE "/RTC[1csu]+" "" ${_cfg} "${${_cfg}}")
+        endforeach()
+        get_filename_component(_cybryd_llvm_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        file(GLOB _cybryd_clang_rt_dirs "${_cybryd_llvm_bin}/../lib/clang/*/lib/windows")
+        if(_cybryd_clang_rt_dirs)
+            list(GET _cybryd_clang_rt_dirs 0 CYBRYD_CLANG_RT_DIR)
+            get_filename_component(CYBRYD_CLANG_RT_DIR "${CYBRYD_CLANG_RT_DIR}" ABSOLUTE)
+            add_link_options("/LIBPATH:${CYBRYD_CLANG_RT_DIR}"
+                             clang_rt.asan_dynamic-x86_64.lib
+                             /wholearchive:clang_rt.asan_dynamic_runtime_thunk-x86_64.lib)
+        endif()
+    else()
+        add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
+    endif()
+endif()
+
+# CYSIGYR_REFLECT uses __COUNTER__, reported by Clang 23 under -Wpedantic as a C2y extension.
+set(CYBRYD_COUNTER_WARNING_OFF "")
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag(-Wc2y-extensions CYBRYD_HAS_WC2Y_EXTENSIONS)
+    if(CYBRYD_HAS_WC2Y_EXTENSIONS)
+        set(CYBRYD_COUNTER_WARNING_OFF -Wno-c2y-extensions)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Compiler flags helper
+# ---------------------------------------------------------------------------
+function(cybryd_apply_compiler_flags target)
+    target_compile_features(${target} PUBLIC cxx_std_20)
+    set_target_properties(${target} PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:inline /utf-8 /Zc:__cplusplus /EHsc
+                                                 /fp:precise /wd4324)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            target_compile_options(${target} PRIVATE -Wconversion -Wsign-conversion -Wshadow)
+        endif()
+        if(CYBRYD_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE /WX)
+        endif()
+    else()
+        target_compile_options(${target} PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -fno-fast-math
+            -Wnon-virtual-dtor -Woverloaded-virtual
+        )
+        if(CYBRYD_WARNINGS_AS_ERRORS)
+            target_compile_options(${target} PRIVATE -Werror)
+        endif()
+    endif()
+    if(CYBRYD_COUNTER_WARNING_OFF)
+        target_compile_options(${target} PRIVATE ${CYBRYD_COUNTER_WARNING_OFF})
+    endif()
+endfunction()
+
+if(CYBRYD_BUILD_SHARED)
+    set(_cybryd_lib_type SHARED)
+else()
+    set(_cybryd_lib_type STATIC)
+endif()
+
+# cybryd_add_library(<target> <ExportName> SOURCES ... DEPS ...): CyBryd::<ExportName>.
+# CYBRYD_SHARED=1 is propagated in shared builds; <TARGET>_BUILDING=1 marks the library's own sources.
+function(cybryd_add_library name export_name)
+    cmake_parse_arguments(ARG "" "" "SOURCES;DEPS" ${ARGN})
+    add_library(${name} ${_cybryd_lib_type} ${ARG_SOURCES})
+    add_library(CyBryd::${export_name} ALIAS ${name})
+    cybryd_apply_compiler_flags(${name})
+    target_include_directories(${name} PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+    target_link_libraries(${name} PUBLIC ${ARG_DEPS})
+    set_target_properties(${name} PROPERTIES
+        OUTPUT_NAME ${name}
+        DEBUG_POSTFIX d
+        EXPORT_NAME ${export_name}
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+        WINDOWS_EXPORT_ALL_SYMBOLS OFF)
+    string(TOUPPER "${name}" _upper)
+    if(CYBRYD_BUILD_SHARED)
+        target_compile_definitions(${name} PUBLIC CYBRYD_SHARED=1 PRIVATE ${_upper}_BUILDING=1)
+    endif()
+endfunction()
+
+# ---------------------------------------------------------------------------
+# Libraries
+# ---------------------------------------------------------------------------
+cybryd_add_library(cybryd_core Core
+    SOURCES
+        src/core/ApiVersion.cpp
+        src/core/ApiLibrary.cpp
+        src/core/ApiProfile.cpp
+        src/core/ApiSurface.cpp
+        src/core/ObjectTable.cpp
+        src/core/StaticBinding.cpp
+        src/core/BrydHost.cpp
+    DEPS CySigyr::CySigyr CySokl::CySokl)
+
+cybryd_add_library(cybryd_sdk SDK
+    SOURCES
+        src/sdk/Binder.cpp
+        src/sdk/CallableTracker.cpp
+    DEPS cybryd_core)
+
+# Code generation (cpp.static) and the cybrydc library: what a project links to build its own cybrydc.
+cybryd_add_library(cybryd_codegen Codegen
+    SOURCES
+        src/codegen/CppStaticTarget.cpp
+    DEPS cybryd_core)
+cybryd_add_library(cybryd_cybrydc Cybrydc
+    SOURCES
+        tools/cybrydc/Cybrydc.cpp
+    DEPS cybryd_codegen cybryd_core)
+
+set(_cybryd_export_targets cybryd_core cybryd_sdk cybryd_codegen cybryd_cybrydc)
+
+if(CYBRYD_BUILD_CONFORMANCE)
+    cybryd_add_library(cybryd_conformance Conformance
+        SOURCES
+            src/conformance/Fixtures.cpp
+            src/conformance/Conformance.cpp
+            src/conformance/NativeRuntime.cpp
+        DEPS cybryd_sdk)
+    list(APPEND _cybryd_export_targets cybryd_conformance)
+endif()
+
+if(CYBRYD_WITH_LUAU)
+    include(cmake/CyBrydLuau.cmake)
+    cybryd_add_library(cybryd_luau Luau
+        SOURCES
+            src/luau/LuauRuntime.cpp
+            src/luau/LuauCompiler.cpp
+            src/luau/LuauMath.cpp
+            src/luau/LuauDefinitions.cpp
+        DEPS cybryd_sdk)
+    target_link_libraries(cybryd_luau PRIVATE cybryd_luau_engine)
+    target_compile_definitions(cybryd_luau PUBLIC CYBRYD_WITH_LUAU=1)
+    list(APPEND _cybryd_export_targets cybryd_luau_engine cybryd_luau)
+endif()
+
+if(CYBRYD_WITH_ANGELSCRIPT)
+    include(cmake/CyBrydAngelScript.cmake)
+    cybryd_add_library(cybryd_angelscript AngelScript
+        SOURCES
+            src/angelscript/AngelScriptRuntime.cpp
+            src/angelscript/AngelScriptDeclarations.cpp
+            src/angelscript/AsApi.cpp
+            src/angelscript/AsMath.cpp
+        DEPS cybryd_sdk)
+    target_link_libraries(cybryd_angelscript PRIVATE cybryd_angelscript_engine)
+    target_compile_definitions(cybryd_angelscript PUBLIC CYBRYD_WITH_ANGELSCRIPT=1)
+    list(APPEND _cybryd_export_targets cybryd_angelscript_engine cybryd_angelscript)
+endif()
+
+if(CYBRYD_WITH_WASM)
+    include(cmake/CyBrydWasm.cmake)
+    set(_cybryd_wasm_sources
+        src/wasm/WasmBinary.cpp
+        src/wasm/WasmRuntime.cpp
+        src/wasm/WasmGuestCodegen.cpp)
+    if(CYBRYD_WASM_WAMR)
+        list(APPEND _cybryd_wasm_sources src/wasm/WamrEngine.cpp)
+    endif()
+    if(CYBRYD_WASM_WASM3)
+        list(APPEND _cybryd_wasm_sources src/wasm/Wasm3Engine.cpp)
+    endif()
+    if(CYBRYD_WASM_WASMTIME)
+        list(APPEND _cybryd_wasm_sources src/wasm/WasmtimeEngine.cpp)
+    endif()
+    cybryd_add_library(cybryd_wasm Wasm SOURCES ${_cybryd_wasm_sources} DEPS cybryd_sdk)
+    target_link_libraries(cybryd_wasm PRIVATE ${_cybryd_wasm_engines})
+    target_compile_definitions(cybryd_wasm PUBLIC CYBRYD_WITH_WASM=1)
+    foreach(_engine IN ITEMS WAMR WASM3 WASMTIME)
+        if(CYBRYD_WASM_${_engine})
+            target_compile_definitions(cybryd_wasm PRIVATE CYBRYD_WASM_${_engine}=1)
+        endif()
+    endforeach()
+    list(APPEND _cybryd_export_targets ${_cybryd_wasm_engines} cybryd_wasm)
+endif()
+
+add_library(cybryd INTERFACE)
+add_library(CyBryd::CyBryd ALIAS cybryd)
+target_link_libraries(cybryd INTERFACE cybryd_core cybryd_sdk)
+if(CYBRYD_WITH_LUAU)
+    target_link_libraries(cybryd INTERFACE cybryd_luau)
+endif()
+if(CYBRYD_WITH_ANGELSCRIPT)
+    target_link_libraries(cybryd INTERFACE cybryd_angelscript)
+endif()
+if(CYBRYD_WITH_WASM)
+    target_link_libraries(cybryd INTERFACE cybryd_wasm)
+endif()
+set_target_properties(cybryd PROPERTIES EXPORT_NAME CyBryd)
+list(APPEND _cybryd_export_targets cybryd)
+
+include(cmake/CyBrydStaticBindings.cmake)
+
+# The stock cybrydc: the runtimes of this build, no project types (projects build their own, see Cybrydc.h).
+if(CYBRYD_BUILD_TOOLS)
+    add_executable(cybrydc tools/cybrydc/Main.cpp)
+    add_executable(CyBryd::cybrydc ALIAS cybrydc)
+    cybryd_apply_compiler_flags(cybrydc)
+    target_link_libraries(cybrydc PRIVATE cybryd_cybrydc cybryd)
+    list(APPEND _cybryd_export_targets cybrydc)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+if(CYBRYD_BUILD_TESTS)
+    enable_testing()
+
+    # DLLs the tests load from outside the build tree: the sanitizer runtime, Wasmtime.
+    function(cybryd_test_path test)
+        set(_mods)
+        foreach(_d IN ITEMS ${CYBRYD_CLANG_RT_DIR} ${CYBRYD_WASMTIME_RUNTIME_DIR})
+            list(APPEND _mods "PATH=path_list_prepend:${_d}")
+        endforeach()
+        if(_mods)
+            set_tests_properties(${test} PROPERTIES ENVIRONMENT_MODIFICATION "${_mods}")
+        endif()
+    endfunction()
+
+    function(cybryd_add_test name)
+        add_executable(${name} ${ARGN})
+        cybryd_apply_compiler_flags(${name})
+        target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        target_link_libraries(${name} PRIVATE CyBryd::CyBryd)
+        add_test(NAME ${name} COMMAND ${name})
+        set_tests_properties(${name} PROPERTIES TIMEOUT 120)
+        cybryd_test_path(${name})
+    endfunction()
+
+    cybryd_add_test(cybryd_core_tests
+        tests/ApiVersionTests.cpp
+        tests/ApiLibraryTests.cpp
+        tests/ObjectTableTests.cpp
+        tests/BrydHostTests.cpp
+        tests/Main.cpp)
+    target_link_libraries(cybryd_core_tests PRIVATE CyBryd::Conformance)
+
+    if(TARGET cybryd_conformance)
+        cybryd_add_test(cybryd_conformance_native tests/ConformanceNative.cpp)
+        target_link_libraries(cybryd_conformance_native PRIVATE CyBryd::Conformance)
+        if(CYBRYD_WITH_LUAU)
+            cybryd_add_test(cybryd_conformance_luau tests/ConformanceLuau.cpp)
+            target_link_libraries(cybryd_conformance_luau PRIVATE CyBryd::Conformance cybryd_luau_engine) # Luau parser for the .d.luau test
+            target_compile_definitions(cybryd_conformance_luau PRIVATE
+                CYBRYD_LUAU_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/luau")
+        endif()
+        if(CYBRYD_WITH_ANGELSCRIPT)
+            cybryd_add_test(cybryd_conformance_angelscript tests/ConformanceAngelScript.cpp)
+            target_link_libraries(cybryd_conformance_angelscript PRIVATE CyBryd::Conformance)
+            target_compile_definitions(cybryd_conformance_angelscript PRIVATE
+                CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/angelscript")
+        endif()
+        if(CYBRYD_WITH_LUAU AND CYBRYD_WITH_ANGELSCRIPT)
+            # Both runtimes in one host and one binary: no symbol clash, both suites pass side by side.
+            cybryd_add_test(cybryd_conformance_multi tests/ConformanceMulti.cpp)
+            target_link_libraries(cybryd_conformance_multi PRIVATE CyBryd::Conformance)
+            target_compile_definitions(cybryd_conformance_multi PRIVATE
+                CYBRYD_LUAU_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/luau"
+                CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/angelscript")
+        endif()
+
+        # Code generation targets and cybrydc, in process.
+        cybryd_add_test(cybryd_codegen_tests tests/CodegenTests.cpp)
+        target_link_libraries(cybryd_codegen_tests PRIVATE CyBryd::Conformance CyBryd::Cybrydc)
+
+        # A project's own cybrydc (here: the conformance fixtures). It generates the static bindings of
+        # cybryd_static_tests at build time, like a game would for its libraries.
+        add_executable(cybrydc_conformance tests/tools/CybrydcConformance.cpp)
+        cybryd_apply_compiler_flags(cybrydc_conformance)
+        target_link_libraries(cybrydc_conformance PRIVATE cybryd_cybrydc cybryd CyBryd::Conformance)
+
+        if(CYBRYD_WITH_WASM)
+            # The Wasm tests' own cybrydc (cy.math), then the guest modules and the tests (cmake/CyBrydWasmTests.cmake).
+            add_executable(cybrydc_wasm tests/tools/CybrydcWasm.cpp)
+            cybryd_apply_compiler_flags(cybrydc_wasm)
+            target_link_libraries(cybrydc_wasm PRIVATE cybryd_cybrydc cybryd)
+            include(cmake/CyBrydWasmTests.cmake)
+        endif()
+
+        if(CYBRYD_WITH_LUAU OR CYBRYD_WITH_ANGELSCRIPT)
+            cybryd_add_test(cybryd_static_tests tests/StaticBindings.cpp)
+            target_link_libraries(cybryd_static_tests PRIVATE CyBryd::Conformance)
+            cybryd_add_static_bindings(cybryd_static_tests
+                GENERATOR cybrydc_conformance
+                PROFILE conf.full
+                NAME conf_static
+                RUNTIME_PATH ${CYBRYD_WASMTIME_RUNTIME_DIR})
+            target_compile_definitions(cybryd_static_tests PRIVATE
+                CYBRYD_LUAU_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/luau"
+                CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/angelscript")
+        endif()
+    endif()
+    if(TARGET cybrydc)
+        add_test(NAME cybrydc_info COMMAND cybrydc info)
+        cybryd_test_path(cybrydc_info)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Install & package export: find_package(CyBryd CONFIG REQUIRED)
+# ---------------------------------------------------------------------------
+if(CYBRYD_INSTALL)
+    install(TARGETS ${_cybryd_export_targets}
+        EXPORT CyBrydTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    )
+    install(DIRECTORY include/cybryd DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(EXPORT CyBrydTargets
+        FILE CyBrydTargets.cmake
+        NAMESPACE CyBryd::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CyBryd
+    )
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CyBrydConfig.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/CyBrydConfig.cmake"
+        INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CyBryd
+    )
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/CyBrydConfigVersion.cmake"
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMinorVersion
+    )
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/CyBrydConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/CyBrydConfigVersion.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CyBrydStaticBindings.cmake"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CyBryd
+    )
+    install(FILES LICENSE README.md README.fr.md VERSION.md THIRD_PARTY_NOTICES.md
+        DESTINATION ${CMAKE_INSTALL_DOCDIR} OPTIONAL)
+    install(DIRECTORY docs DESTINATION ${CMAKE_INSTALL_DOCDIR} OPTIONAL)
+endif()

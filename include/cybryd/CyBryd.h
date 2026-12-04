@@ -1,0 +1,53 @@
+// CyBryd - CyBryd.h
+// Umbrella header of the core and the runtime SDK. Prefer the granular headers in hot include paths.
+//
+// Copyright (c) 2026 MrMybal CyberAlien - MIT License
+#pragma once
+
+#include "cybryd/core/ApiLibrary.h"
+#include "cybryd/core/ApiProfile.h"
+#include "cybryd/core/ApiSurface.h"
+#include "cybryd/core/ApiVersion.h"
+#include "cybryd/core/BrydHost.h"
+#include "cybryd/core/BrydRuntime.h"
+#include "cybryd/core/Codegen.h"
+#include "cybryd/core/Compiler.h"
+#include "cybryd/core/Config.h"
+#include "cybryd/core/ObjectTable.h"
+#include "cybryd/core/StaticBinding.h"
+#include "cybryd/core/Version.h"
+#include "cybryd/sdk/Binder.h"
+#include "cybryd/sdk/CallableTracker.h"
+
+#if defined(CYBRYD_WITH_LUAU) && CYBRYD_WITH_LUAU
+#include "cybryd/luau/LuauDefinitions.h"
+#include "cybryd/luau/LuauRuntime.h"
+#endif
+#if defined(CYBRYD_WITH_ANGELSCRIPT) && CYBRYD_WITH_ANGELSCRIPT
+#include "cybryd/angelscript/AngelScriptDeclarations.h"
+#include "cybryd/angelscript/AngelScriptRuntime.h"
+#endif
+#if defined(CYBRYD_WITH_WASM) && CYBRYD_WITH_WASM
+#include "cybryd/wasm/WasmRuntime.h"
+#endif
+
+namespace cybryd {
+
+/// Registers every runtime enabled in this build (CYBRYD_WITH_*) on `host`, with default options.
+[[nodiscard]] inline Status registerEnabledRuntimes([[maybe_unused]] BrydHost& host) {
+#if defined(CYBRYD_WITH_LUAU) && CYBRYD_WITH_LUAU
+    CY_TRY(host.registerRuntime(luau::createLuauRuntime()));
+#endif
+#if defined(CYBRYD_WITH_ANGELSCRIPT) && CYBRYD_WITH_ANGELSCRIPT
+    CY_TRY(host.registerRuntime(angelscript::createAngelScriptRuntime()));
+#endif
+#if defined(CYBRYD_WITH_WASM) && CYBRYD_WITH_WASM
+    {
+        CY_TRY_ASSIGN(auto wasm, wasm::createWasmRuntime());
+        CY_TRY(host.registerRuntime(std::move(wasm)));
+    }
+#endif
+    return Status::success();
+}
+
+} // namespace cybryd

@@ -1,0 +1,50 @@
+# CyBryd
+
+[Français](README.fr.md)
+
+**CyBryd** is the scripting layer of the **Cyngine** ecosystem. It exposes the types reflected by
+[CySigyr](https://github.com/MrMybal/CySigyr) to several script languages at once, from a single C++
+declaration, and lets each project choose which languages it supports.
+
+> **Status: phase P4 (Wasm).** The core (host, API libraries and profiles, object handles, binder), the
+> conformance suite and three languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
+> `.d.luau` definitions generated per profile), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, on by default, with
+> bytecode and `.as` declarations generated per profile) and **WebAssembly** (`CYBRYD_WITH_WASM`, off by default:
+> modules built with clang, Rust and other toolchains, run by WAMR, Wasm3 or Wasmtime behind one interface, one
+> instance per script, the CyBryd ABI in [guest/c/cybryd.h](guest/c/cybryd.h), guest SDKs for C/C++ and Rust and
+> typed guest bindings generated per profile). They link side by side in one binary. Code generation targets are
+> registrable, the **`cybrydc`** tool compiles scripts and runs them, and **static bindings** (C++ calls without
+> `Variant`, generated at build time with `cybryd_add_static_bindings()`) give the same results as the dynamic path.
+> Other languages follow (see [docs/ExecutionPlan.md](docs/ExecutionPlan.md), section 14, and
+> [docs/Architecture.md](docs/Architecture.md)).
+
+- License: MIT. Platforms: Windows x64, Linux x64, Android arm64. C++20, CMake 3.24+.
+- Depends on CySokl 0.3.1 and CySigyr 0.2.0.
+
+## Build
+
+```sh
+python scripts/build.py                 # Release, tests, ctest (Windows: finds Visual Studio itself)
+python scripts/build.py --asan          # AddressSanitizer (clang-cl on Windows)
+python scripts/build.py -D CYBRYD_WITH_LUAU=OFF   # without Luau
+python scripts/build.py -D CYBRYD_WITH_ANGELSCRIPT=OFF   # without AngelScript
+python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wasm: WAMR, Wasm3 and Wasmtime
+```
+
+The Wasm engines are chosen with `CYBRYD_WASM_WAMR` (ON), `CYBRYD_WASM_WASM3` (ON) and `CYBRYD_WASM_WASMTIME` (OFF,
+prebuilt C API, Windows x64 and Linux). The Wasm tests compile their guest modules at build time: clang with the
+wasm32 target (an LLVM release) and, for the Rust module, rustc with `wasm32-unknown-unknown`.
+
+Dependencies are taken from the official install prefixes of the sibling checkouts
+(`../CySokl/build/install`, `../CySigyr/build/install`, ...), or from `CMAKE_PREFIX_PATH`.
+
+A project builds its own `cybrydc` with its reflection (see `include/cybryd/cybrydc/Cybrydc.h`), then:
+
+```cmake
+cybryd_add_static_bindings(MyGame GENERATOR mygame_cybrydc PROFILE Gameplay LIBRARIES cy.math)
+```
+
+```cmake
+find_package(CyBryd 0.1 CONFIG REQUIRED)
+target_link_libraries(MyGame PRIVATE CyBryd::CyBryd)
+```
