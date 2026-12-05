@@ -54,12 +54,23 @@ int main(int argc, char** argv) {
         return 1;
     }
     host.scriptHost().setDebugHook(&hook);
+    // The example's profile: the fixtures' API, without a time budget per call. A first call into C# includes the
+    // JIT compilation of its code, which a short budget (conf.full: 50 ms) may not cover on a slow or busy machine.
+    ApiProfileDesc profile{};
+    profile.name = "example";
+    profile.libraries = {{"conf.core", *ApiVersionRange::parse("^1.0")}};
+    profile.limits = cysigyr::ScriptLimits::trustedGameplay();
+    profile.limits.maxExecutionTimeUs = 0;
+    if (host.defineProfile(std::move(profile)).failed()) {
+        std::printf("profile setup failed\n");
+        return 1;
+    }
 
     cysigyr::ScriptLoadRequest request{};
     request.virtualPath = path;
     request.payload = cysokl::ByteSpan(reinterpret_cast<const std::byte*>(script.data()), script.size());
     request.kind = cysigyr::ScriptSourceKind::TextSource; // a compiled assembly is recognized as such
-    const auto loaded = host.loadScript(conformance::kFullProfile, request, csharp::kRuntimeName);
+    const auto loaded = host.loadScript("example", request, csharp::kRuntimeName);
     if (loaded.failed()) {
         std::printf("load failed: %s\n", loaded.status().message());
         return 1;

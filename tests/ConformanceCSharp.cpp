@@ -363,7 +363,14 @@ public static class Script
     public static long nothing() => 0;
 }
 )";
-    auto s = f.load(conformance::kFullProfile, "tests/bench.cs", source);
+    // No time budget: the measured calls run long on purpose, and slower on a loaded machine.
+    ApiProfileDesc bench{};
+    bench.name = "cs.bench";
+    bench.libraries = {{"conf.core", *ApiVersionRange::parse("^1.0")}};
+    bench.limits = cysigyr::ScriptLimits::trustedGameplay();
+    bench.limits.maxExecutionTimeUs = 0;
+    CYBRYD_REQUIRE(f.host.defineProfile(std::move(bench)).ok());
+    auto s = f.load("cs.bench", "tests/bench.cs", source);
     CYBRYD_REQUIRE(s.ok());
     const auto time = [&](std::string_view name, i64 n, i64 repeat) {
         const auto start = std::chrono::steady_clock::now();

@@ -497,7 +497,9 @@ Phase P9 (LuaJIT), 2026-12-05. Bundles LuaJIT 2.1.1795877850 (MIT).
   ASan and UBSan, the default options without LuaJIT; Linux (WSL Ubuntu 24.04, x86_64) GCC 13 with C#, Wasm, the
   graph module and the debugger, Clang 18, Clang 18 with ASan and UBSan; Android: NDK 27.2, arm64-v8a, API 28, on a
   Meta Quest 3 (Android 14), 14/14 with LuaJIT, Wasm and the graph module (`cybryd_conformance_luajit` 18/18).
-  Warnings as errors. The C# benchmark and example of P8 can exceed their profile's 50 ms time budget on a loaded
-  machine (they pass when run again); not a P9 change.
+  Warnings as errors.
+- Fixed: the C# benchmark (`cybryd_csharp_tests`) and example (`cybryd_example_csharp`) of P8 ran under
+  `conf.full`'s 50 ms time budget per call, which a first call into C# (JIT compilation) or a loaded machine could
+  exceed; each now runs under a profile of its own without a time budget.
 - Not done in P9: LuaJIT debugging through `IScriptDebugHook` (no breakpoints; `debugger` capability not announced);
   tracing scopes from LuaJIT scripts; 32-bit targets.
