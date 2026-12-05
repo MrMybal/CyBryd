@@ -445,6 +445,9 @@ Phase P8 (C#), 2026-12-05. Hosts .NET (MIT) installed on the machine or deployed
   options without C# (unchanged); warnings as errors; .NET SDKs 6, 8 and 9 installed, CoreCLR 9.0.10 at run time.
   Android: NDK 27.2, arm64-v8a, API 28, Mono 8.0.21, on a Meta Quest 3 (Android 14): 15/15 with C#, Wasm and the
   graph module (C# conformance 15 passed, `context_limits` skipped; the example returns 55).
-- Not done in P8: NativeAOT on Android (Mono only); C# on Linux (the validation machine has a .NET runtime but no
-  SDK); callables created while a script's module initializer runs (they cannot be called back); `Cy.Construct`
-  with constructor arguments; benchmarks on the device (the benchmark is a desktop test).
+  Linux (WSL Ubuntu 24.04, x86_64, .NET SDK 8.0.134 and CoreCLR 8.0.34 from Ubuntu's packages): GCC 13 and Clang 18,
+  with Wasm, the graph module and the debugger, 16/16 (C# loop 1.9 ns per iteration, C# to C++ about 330 ns, C++
+  to C# about 550 ns).
+- Not done in P8: NativeAOT on Android (Mono only); C# with tracing; callables created while a script's module
+  initializer runs (they cannot be called back); `Cy.Construct` with constructor arguments; benchmarks on the device
+  (the benchmark is a desktop test).
