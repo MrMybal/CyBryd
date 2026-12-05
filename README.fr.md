@@ -6,8 +6,8 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) à plusieurs langages de script à la fois, à partir d'une
 seule déclaration C++, et chaque projet choisit les langages qu'il prend en charge.
 
-> **État : phase P8 (C#).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
-> conformance et quatre langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
+> **État : phase P9 (LuaJIT).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
+> conformance et cinq langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
 > mathématiques et les définitions `.d.luau` générées par profil), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, activé
 > par défaut, avec le bytecode et les déclarations `.as` générées par profil) et **WebAssembly** (`CYBRYD_WITH_WASM`,
 > désactivé par défaut : modules compilés par clang, Rust et d'autres chaînes, exécutés par WAMR, Wasm3 ou Wasmtime
@@ -15,8 +15,11 @@ seule déclaration C++, et chaque projet choisit les langages qu'il prend en cha
 > SDK invités C/C++ et Rust et des bindings invités typés générés par profil) et **C#** (`CYBRYD_WITH_CSHARP`,
 > désactivé par défaut : CoreCLR sur desktop via `hostfxr`, Mono sur Android, un `AssemblyLoadContext` collectible par
 > script pour le hot-reload, sources compilées par le Roslyn du SDK dans l'éditeur et assemblies sur les appareils,
-> bindings typés avec `cybrydc codegen cs.guest` ; [CSharpRuntime.h](include/cybryd/csharp/CSharpRuntime.h)). Ils se
-> lient côte à côte dans un même binaire. Les cibles de génération sont enregistrables, l'outil **`cybrydc`** compile les scripts et les exécute, et
+> bindings typés avec `cybrydc codegen cs.guest` ; [CSharpRuntime.h](include/cybryd/csharp/CSharpRuntime.h)) et
+> **LuaJIT** (`CYBRYD_WITH_LUAJIT`, désactivé par défaut, x64 et arm64 : scripts Lua 5.1, un environnement isolé par
+> script, le compilateur JIT pour les contextes sans budget et l'interpréteur aux budgets exacts sinon, `ffi`
+> seulement pour les profils qui autorisent la FFI native ; [LuaJitRuntime.h](include/cybryd/luajit/LuaJitRuntime.h)).
+> Ils se lient côte à côte dans un même binaire, Luau et LuaJIT compris. Les cibles de génération sont enregistrables, l'outil **`cybrydc`** compile les scripts et les exécute, et
 > les **bindings statiques** (appels C++ sans `Variant`, générés au build par `cybryd_add_static_bindings()`) donnent
 > les mêmes résultats que le chemin dynamique.
 > Les runtimes se chargent en **plugins** derrière un descripteur C qui refuse proprement un build incompatible
@@ -47,6 +50,7 @@ python scripts/build.py -D CYBRYD_WITH_LUAU=OFF   # sans Luau
 python scripts/build.py -D CYBRYD_WITH_ANGELSCRIPT=OFF   # sans AngelScript
 python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wasm : WAMR, Wasm3 et Wasmtime
 python scripts/build.py -D CYBRYD_WITH_CSHARP=ON   # C# (SDK .NET 8 ou plus récent)
+python scripts/build.py -D CYBRYD_WITH_LUAJIT=ON   # LuaJIT (x64 et arm64)
 python3 scripts/build.py --compiler g++   # Linux (aussi clang++), dépendances de build/install-linux[-shared]
 python scripts/build_android.py --run-tests   # Android arm64-v8a (NDK), tests exécutés sur l'appareil par adb
 ```
@@ -67,6 +71,12 @@ runtime est Mono, tiré du runtime pack .NET 8 du workload Android du SDK (`dotn
 dans `csharp/runtime` et déployé avec l'application ; les appareils chargent des assemblies compilées à l'avance
 (`cybrydc compile --runtime csharp`). Les scripts C# sont du code de confiance (pas de quotas d'instructions ni de
 mémoire) et se déboguent en attachant un débogueur .NET.
+
+LuaJIT est compilé depuis `third_party/luajit` par CMake : ses outils de build (minilua, buildvm) sont compilés pour
+la machine de build, y compris en compilation croisée (`CYBRYD_LUAJIT_HOST_C_COMPILER` désigne leur compilateur ;
+par défaut celui de la cible en natif, sinon un compilateur trouvé sur la machine). Un contexte avec un budget
+d'instructions, de temps ou de profondeur d'appel tourne dans l'interpréteur de LuaJIT avec un crochet de comptage,
+ses budgets tiennent donc ; un contexte sans budget exécute du code compilé.
 
 `CYBRYD_PLUGINS` (ON) active le chargement dynamique de plugins (en build partagé, chaque runtime est aussi produit
 en module plugin) ; `CYBRYD_ALLOW_NATIVE_MODS` (OFF) est réservé aux mods natifs, pas encore implémentés.

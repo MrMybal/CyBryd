@@ -281,6 +281,9 @@ void runtimePluginConformance(std::string_view runtime, std::string_view extensi
 #if defined(CYBRYD_TEST_LUAU_SCRIPTS)
 CYBRYD_TEST(Plugin_LuauPluginConformance) { runtimePluginConformance("luau", ".luau", CYBRYD_TEST_LUAU_SCRIPTS); }
 #endif
+#if defined(CYBRYD_TEST_LUAJIT_SCRIPTS)
+CYBRYD_TEST(Plugin_LuaJitPluginConformance) { runtimePluginConformance("luajit", ".lua", CYBRYD_TEST_LUAJIT_SCRIPTS); }
+#endif
 #if defined(CYBRYD_TEST_ANGELSCRIPT_SCRIPTS)
 CYBRYD_TEST(Plugin_AngelScriptPluginConformance) {
     runtimePluginConformance("angelscript", ".as", CYBRYD_TEST_ANGELSCRIPT_SCRIPTS);

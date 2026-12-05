@@ -28,7 +28,7 @@ option(CYBRYD_WITH_LUAU "Luau runtime (third_party/luau)" ON)
 option(CYBRYD_WITH_ANGELSCRIPT "AngelScript runtime (third_party/angelscript)" ON)
 option(CYBRYD_WITH_WASM "Wasm runtime (engines: WAMR, Wasm3, Wasmtime)" OFF)
 option(CYBRYD_WITH_CSHARP "C# runtime (CoreCLR on desktop, Mono on Android; building needs the .NET 8 SDK)" OFF)
-option(CYBRYD_WITH_LUAJIT "LuaJIT runtime" OFF)
+option(CYBRYD_WITH_LUAJIT "LuaJIT runtime (third_party/luajit; x64 and arm64)" OFF)
 option(CYBRYD_WITH_PYTHON "CPython runtime (editor and tools only)" OFF)
 option(CYBRYD_WITH_GRAPH "Nodal graph core and the 'nodal' runtime" ON)
 option(CYBRYD_WITH_INTEROP "Direct calls between runtimes" OFF)
@@ -47,7 +47,7 @@ option(CYBRYD_PLUGINS "Dynamic loading of language plugins; with CYBRYD_BUILD_SH
 option(CYBRYD_ALLOW_NATIVE_MODS "Allow mods with native code (not sandboxed), with the host's consent (ModPolicy)" OFF)
 option(CYBRYD_INSTALL "Generate install and find_package(CyBryd) export rules" ${PROJECT_IS_TOP_LEVEL})
 
-foreach(_lang IN ITEMS LUAJIT PYTHON)
+foreach(_lang IN ITEMS PYTHON)
     if(CYBRYD_WITH_${_lang})
         message(FATAL_ERROR "CYBRYD_WITH_${_lang}: this runtime is not implemented yet (see docs/ExecutionPlan.md, section 14)")
     endif()
@@ -263,6 +263,19 @@ if(CYBRYD_WITH_LUAU)
     list(APPEND _cybryd_export_targets cybryd_luau_engine cybryd_luau)
 endif()
 
+if(CYBRYD_WITH_LUAJIT)
+    include(cmake/CyBrydLuaJIT.cmake)
+    cybryd_add_library(cybryd_luajit LuaJIT
+        SOURCES
+            src/luajit/LuaJitRuntime.cpp
+            src/luajit/LuaJitCompiler.cpp
+            src/luajit/LuaJitMath.cpp
+        DEPS cybryd_sdk)
+    target_link_libraries(cybryd_luajit PRIVATE cybryd_luajit_engine)
+    target_compile_definitions(cybryd_luajit PUBLIC CYBRYD_WITH_LUAJIT=1)
+    list(APPEND _cybryd_export_targets cybryd_luajit_engine cybryd_luajit)
+endif()
+
 if(CYBRYD_WITH_ANGELSCRIPT)
     include(cmake/CyBrydAngelScript.cmake)
     cybryd_add_library(cybryd_angelscript AngelScript
@@ -365,9 +378,10 @@ endif()
 # builds: a plugin shares the host's CyBryd and CySigyr. Not linked by anything; installed in <libdir>/cybryd/plugins.
 set(_cybryd_plugin_targets)
 if(CYBRYD_PLUGINS AND CYBRYD_BUILD_SHARED)
-    foreach(_rt IN ITEMS luau angelscript wasm csharp)
+    foreach(_rt IN ITEMS luau luajit angelscript wasm csharp)
         if(TARGET cybryd_${_rt})
             set(_src_luau LuauPlugin.cpp)
+            set(_src_luajit LuaJitPlugin.cpp)
             set(_src_angelscript AngelScriptPlugin.cpp)
             set(_src_wasm WasmPlugin.cpp)
             set(_src_csharp CSharpPlugin.cpp)
@@ -396,6 +410,9 @@ add_library(CyBryd::CyBryd ALIAS cybryd)
 target_link_libraries(cybryd INTERFACE cybryd_core cybryd_sdk)
 if(CYBRYD_WITH_LUAU)
     target_link_libraries(cybryd INTERFACE cybryd_luau)
+endif()
+if(CYBRYD_WITH_LUAJIT)
+    target_link_libraries(cybryd INTERFACE cybryd_luajit)
 endif()
 if(CYBRYD_WITH_ANGELSCRIPT)
     target_link_libraries(cybryd INTERFACE cybryd_angelscript)
@@ -498,6 +515,14 @@ if(CYBRYD_BUILD_TESTS)
             cybryd_add_test(cybryd_conformance_luau tests/ConformanceLuau.cpp)
             target_link_libraries(cybryd_conformance_luau PRIVATE CyBryd::Conformance cybryd_luau_engine) # Luau parser for the .d.luau test
             target_compile_definitions(cybryd_conformance_luau PRIVATE
+                CYBRYD_LUAU_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/luau")
+        endif()
+        if(CYBRYD_WITH_LUAJIT)
+            # LuaJIT, and Luau beside it in the same binary when both are on (the coexistence test).
+            cybryd_add_test(cybryd_conformance_luajit tests/ConformanceLuaJIT.cpp)
+            target_link_libraries(cybryd_conformance_luajit PRIVATE CyBryd::Conformance)
+            target_compile_definitions(cybryd_conformance_luajit PRIVATE
+                CYBRYD_LUAJIT_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/luajit"
                 CYBRYD_LUAU_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/luau")
         endif()
         if(CYBRYD_WITH_ANGELSCRIPT)
@@ -647,6 +672,7 @@ if(CYBRYD_BUILD_TESTS)
         target_compile_definitions(cybryd_plugin_tests PRIVATE
             CYBRYD_TEST_RUNTIME_PLUGIN_DIR="$<IF:$<BOOL:${CYBRYD_TEST_DATA_ROOT}>,${CYBRYD_TEST_DATA_ROOT}/plugins,$<TARGET_FILE_DIR:${_first_plugin}>>"
             $<$<TARGET_EXISTS:cybryd_luau_plugin>:CYBRYD_TEST_LUAU_SCRIPTS="${_cybryd_test_src}/tests/conformance/luau">
+            $<$<TARGET_EXISTS:cybryd_luajit_plugin>:CYBRYD_TEST_LUAJIT_SCRIPTS="${_cybryd_test_src}/tests/conformance/luajit">
             $<$<TARGET_EXISTS:cybryd_angelscript_plugin>:CYBRYD_TEST_ANGELSCRIPT_SCRIPTS="${_cybryd_test_src}/tests/conformance/angelscript">
             $<$<TARGET_EXISTS:cybryd_wasm_plugin>:CYBRYD_TEST_HAVE_WASM_PLUGIN=1>)
     endif()

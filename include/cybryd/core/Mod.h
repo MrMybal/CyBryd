@@ -15,10 +15,11 @@
 //   2. checks the CyBryd version range, the dependencies (present, in range, no cycle) and orders the mods;
 //   3. checks that the runtimes it names are registered, and the semver range of each API library it uses;
 //   4. assigns a profile: the requested one if ModPolicy grants it, else the policy's default one or a refusal;
-//      the profile must make every library of the mod visible;
+//      the profile must make every library of the mod visible, and must not allow native FFI, files or network
+//      (ScriptLimits::allowNativeFfi, allowFileIo, allowNetwork: LuaJIT's ffi and io step outside the sandbox);
 //   5. checks every entry point: a safe relative path, listed by "files", run by one of the mod's runtimes;
-//      a Luau or AngelScript entry point must be source text (bytecode from a mod is refused: those VMs do not
-//      validate bytecode), a Wasm one is validated by the engine; native code is refused;
+//      a Luau, LuaJIT or AngelScript entry point must be source text (bytecode from a mod is refused: those VMs do
+//      not validate bytecode), a Wasm one is validated by the engine; native code is refused;
 //   6. on load, gives the mod a context of its own (BrydHost::createContext): its own Luau VM, AngelScript engine
 //      and Wasm instances, under the limits of its profile; then loads its entry points in order and calls their
 //      export ("onLoad", ...).

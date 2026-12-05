@@ -23,6 +23,9 @@
 #include "cybryd/luau/LuauDefinitions.h"
 #include "cybryd/luau/LuauRuntime.h"
 #endif
+#if defined(CYBRYD_WITH_LUAJIT) && CYBRYD_WITH_LUAJIT
+#include "cybryd/luajit/LuaJitRuntime.h"
+#endif
 #if defined(CYBRYD_WITH_ANGELSCRIPT) && CYBRYD_WITH_ANGELSCRIPT
 #include "cybryd/angelscript/AngelScriptDeclarations.h"
 #include "cybryd/angelscript/AngelScriptRuntime.h"
@@ -45,6 +48,9 @@ namespace cybryd {
 [[nodiscard]] inline Status registerEnabledRuntimes([[maybe_unused]] BrydHost& host) {
 #if defined(CYBRYD_WITH_LUAU) && CYBRYD_WITH_LUAU
     CY_TRY(host.registerRuntime(luau::createLuauRuntime()));
+#endif
+#if defined(CYBRYD_WITH_LUAJIT) && CYBRYD_WITH_LUAJIT
+    CY_TRY(host.registerRuntime(luajit::createLuaJitRuntime()));
 #endif
 #if defined(CYBRYD_WITH_ANGELSCRIPT) && CYBRYD_WITH_ANGELSCRIPT
     CY_TRY(host.registerRuntime(angelscript::createAngelScriptRuntime()));

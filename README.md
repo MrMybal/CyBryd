@@ -6,8 +6,8 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) to several script languages at once, from a single C++
 declaration, and lets each project choose which languages it supports.
 
-> **Status: phase P8 (C#).** The core (host, API libraries and profiles, object handles, binder), the
-> conformance suite and four languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
+> **Status: phase P9 (LuaJIT).** The core (host, API libraries and profiles, object handles, binder), the
+> conformance suite and five languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
 > `.d.luau` definitions generated per profile), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, on by default, with
 > bytecode and `.as` declarations generated per profile) and **WebAssembly** (`CYBRYD_WITH_WASM`, off by default:
 > modules built with clang, Rust and other toolchains, run by WAMR, Wasm3 or Wasmtime behind one interface, one
@@ -15,8 +15,11 @@ declaration, and lets each project choose which languages it supports.
 > typed guest bindings generated per profile) and **C#** (`CYBRYD_WITH_CSHARP`, off by default: CoreCLR on the
 > desktop through `hostfxr`, Mono on Android, one collectible `AssemblyLoadContext` per script for hot reload,
 > sources compiled by the SDK's Roslyn in the editor and assemblies on devices, typed bindings with
-> `cybrydc codegen cs.guest`; [CSharpRuntime.h](include/cybryd/csharp/CSharpRuntime.h)). They link side by side in
-> one binary. Code generation targets are
+> `cybrydc codegen cs.guest`; [CSharpRuntime.h](include/cybryd/csharp/CSharpRuntime.h)) and **LuaJIT**
+> (`CYBRYD_WITH_LUAJIT`, off by default, x64 and arm64: Lua 5.1 scripts, one sandboxed environment per script, the
+> JIT compiler for contexts without budgets and the interpreter with exact budgets otherwise, `ffi` only for
+> profiles that allow native FFI; [LuaJitRuntime.h](include/cybryd/luajit/LuaJitRuntime.h)). They link side by side
+> in one binary, Luau and LuaJIT included. Code generation targets are
 > registrable, the **`cybrydc`** tool compiles scripts and runs them, and **static bindings** (C++ calls without
 > `Variant`, generated at build time with `cybryd_add_static_bindings()`) give the same results as the dynamic path.
 > Runtimes load as **plugins** behind a C descriptor that refuses an incompatible build cleanly
@@ -46,6 +49,7 @@ python scripts/build.py -D CYBRYD_WITH_LUAU=OFF   # without Luau
 python scripts/build.py -D CYBRYD_WITH_ANGELSCRIPT=OFF   # without AngelScript
 python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wasm: WAMR, Wasm3 and Wasmtime
 python scripts/build.py -D CYBRYD_WITH_CSHARP=ON   # C# (needs the .NET 8 SDK or later)
+python scripts/build.py -D CYBRYD_WITH_LUAJIT=ON   # LuaJIT (x64 and arm64)
 python3 scripts/build.py --compiler g++   # Linux (also clang++), dependencies from build/install-linux[-shared]
 python scripts/build_android.py --run-tests   # Android arm64-v8a (NDK), tests run on the device through adb
 ```
@@ -65,6 +69,11 @@ Running C# scripts needs a .NET 8 runtime or later on the desktop. On Android th
 runtime pack of the SDK's Android workload (`dotnet workload install android`), staged into `csharp/runtime` and
 deployed with the application; devices load assemblies compiled beforehand (`cybrydc compile --runtime csharp`).
 C# scripts are trusted code (no instruction or memory quotas) and are debugged by attaching a .NET debugger.
+
+LuaJIT is built from `third_party/luajit` by CMake: its build tools (minilua, buildvm) are compiled for the build
+machine, also when cross-compiling (`CYBRYD_LUAJIT_HOST_C_COMPILER` names their compiler; by default the target's
+compiler natively, else one found on the machine). A context with an instruction, time or call depth budget runs
+in LuaJIT's interpreter with a count hook, so its budgets hold; a context without one runs compiled code.
 
 `CYBRYD_PLUGINS` (ON) enables dynamic plugin loading (in shared builds each runtime is also built as a plugin
 module); `CYBRYD_ALLOW_NATIVE_MODS` (OFF) is reserved for native mods, not implemented yet.

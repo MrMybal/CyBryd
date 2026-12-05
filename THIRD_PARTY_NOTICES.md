@@ -11,6 +11,14 @@ Third-party code compiled into CyBryd is listed below with its license; every on
   the parts of the VM derived from Lua 5.1). Both notices must ship with any binary that contains Luau.
 - See `third_party/luau/CYBRYD.md` for what was removed from the upstream tree.
 
+## LuaJIT 2.1.1795877850 (`third_party/luajit`, built when `CYBRYD_WITH_LUAJIT=ON`)
+
+- Source: https://github.com/LuaJIT/LuaJIT, branch `v2.1`, commit `b82d612fe6d4d9901e63cb9fb9d7ddd201b03180`.
+- License: MIT. Copyright (c) 2005-2026 Mike Pall; Copyright (c) 1994-2012 Lua.org, PUC-Rio (the code derived
+  from Lua 5.1/5.2). Full text of both: `third_party/luajit/COPYRIGHT`, to ship with any binary that contains
+  LuaJIT.
+- See `third_party/luajit/CYBRYD.md` for what was removed from the upstream tree.
+
 ## AngelScript 2.39.0 (`third_party/angelscript`, built when `CYBRYD_WITH_ANGELSCRIPT=ON`)
 
 - Source: https://www.angelcode.com/angelscript/, SDK `angelscript_2.39.0.zip`, with the add-ons
@@ -53,4 +61,4 @@ Third-party code compiled into CyBryd is listed below with its license; every on
   https://github.com/dotnet/roslyn). An application that ships the Mono runtime pack ships its notices
   (`LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` of the pack, copied into `csharp/runtime` with it).
 
-Script engines added by later phases (LuaJIT, CPython) are listed here with their licenses when they are added.
+Script engines added by later phases (CPython) are listed here with their licenses when they are added.

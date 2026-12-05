@@ -451,3 +451,53 @@ Phase P8 (C#), 2026-12-05. Hosts .NET (MIT) installed on the machine or deployed
 - Not done in P8: NativeAOT on Android (Mono only); C# with tracing; callables created while a script's module
   initializer runs (they cannot be called back); `Cy.Construct` with constructor arguments; benchmarks on the device
   (the benchmark is a desktop test).
+
+Phase P9 (LuaJIT), 2026-12-05. Bundles LuaJIT 2.1.1795877850 (MIT).
+
+- Added: `CyBryd::LuaJIT` (`CYBRYD_WITH_LUAJIT`, off by default; x64 and arm64) with `createLuaJitRuntime()`,
+  `createLuaJitCompiler()`, `luaJitVersion()` and `LuaJitRuntimeOptions` (bytecode, JIT, JIT under budgets, hook
+  interval), and the `luajit` plugin (`.lua`). `cmake/CyBrydLuaJIT.cmake` builds LuaJIT from `third_party/luajit`
+  as its Makefile does: the target is probed with the target compiler, minilua, DynASM and buildvm are built for
+  the build machine (`cmake/luajit-host`, also when cross-compiling; `CYBRYD_LUAJIT_HOST_C_COMPILER`), then the VM
+  and the amalgamated engine (`CyBryd::LuaJITEngine`, GC64).
+- Runtime: one VM per execution context; one environment per script with its own copies of the library tables;
+  exports are the returned table or the script's globals; the profile's types, enums, objects, methods, fields and
+  signals as in Luau (`Counter.new()`, `c:add(5)`, `c.changed:connect(fn)`), the same object always the same
+  userdata, static bindings used when the arguments allow. Math values are userdata (`Vec2`, `Vec3`, `Vec4`,
+  `Quat`, `DVec3`) with operators and methods. Errors carry the script's line (`luajit:runtime`, `luajit:syntax`,
+  `luajit:memory`).
+- Sandbox: base functions without `load`, `loadstring`, `loadfile`, `dofile`, `require`, `module`, `getfenv`,
+  `setfenv`, `newproxy`; `string` without `dump`, `table`, `math`, `bit`, `coroutine`, `os.clock`/`time`/`date`/
+  `difftime`, `collectgarbage("count")`; no `debug`, `jit` or `package`; locked metatables (strings, CyBryd
+  values). `io` and the rest of `os` only with `ScriptLimits::allowFileIo`; `ffi` only with `allowNativeFfi`.
+- Limits: a context with an instruction, time or call depth budget runs in the interpreter with a count hook (every
+  1000 instructions by default), so the budgets hold to within the hook's interval; a context without one runs
+  compiled code. Memory quotas are exact, on top of LuaJIT's own allocator (mmap-based: GC64 needs 47-bit
+  addresses, which `malloc` does not give everywhere, Android's tagged heap pointers for one; the JIT's machine code
+  excluded); after a memory error the VM runs a full collection. A time budget cannot be swallowed by `pcall`.
+- Compiler: Lua source to LuaJIT bytecode (with or without line information), in process. Bytecode loads only
+  where `LuaJitRuntimeOptions::allowBytecode` (on by default) and never from mods: LuaJIT does not verify it.
+- Unwinding: SEH on Windows, DWARF (`LUAJIT_UNWIND_EXTERNAL`) on Linux, LuaJIT's internal unwinder on Android (the
+  NDK's LLVM libunwind does not take LuaJIT's registration of JIT-compiled code). No Lua error crosses a C++ frame
+  with live objects: C functions throw a C++ exception that becomes a Lua error once their frame is gone.
+- Mods: `ModLoader` refuses a mod whose granted profile allows native FFI, file or network access
+  (`ScriptLimits::allowNativeFfi`, `allowFileIo`, `allowNetwork`), whatever the policy.
+- Coexistence: LuaJIT's API has C linkage and Luau's C++ linkage, and only the LuaJIT runtime's sources see
+  LuaJIT's headers: both link into one static binary. `cybryd_conformance_luajit` registers every runtime of the
+  build and runs the Luau and LuaJIT conformance suites side by side, plus one C++ object used from both.
+- Tests: `cybryd_conformance_luajit` (conformance 16/16 from `tests/conformance/luajit`; bytecode with and without
+  line information; memory, time, instruction and call depth quotas; the sandbox; FFI per profile; isolation
+  between scripts; values and identity; math values; the JIT for unbudgeted contexts; a benchmark; Luau beside
+  LuaJIT), the plugin's conformance in shared builds (`cybryd_plugin_tests`), and `Mod_NoNativeAccessInModProfiles`.
+- Measured (desktop, clang++ Release): a numeric loop 1.1 ns per iteration compiled, 4.7 ns interpreted with the
+  count hook; a call from Lua into C++ about 155 ns, from C++ into Lua about 150 ns. On a Meta Quest 3: 2.6 ns and
+  16.6 ns per iteration; Lua into C++ about 420 ns, C++ into Lua about 450 ns.
+- Validated (P9): Windows clang++ Release (LuaJIT alone; with C#, Wasm, the graph module and the debugger), MSVC
+  `cl` Release static and shared (the `luajit` plugin passes the conformance suite), clang-cl RelWithDebInfo with
+  ASan and UBSan, the default options without LuaJIT; Linux (WSL Ubuntu 24.04, x86_64) GCC 13 with C#, Wasm, the
+  graph module and the debugger, Clang 18, Clang 18 with ASan and UBSan; Android: NDK 27.2, arm64-v8a, API 28, on a
+  Meta Quest 3 (Android 14), 14/14 with LuaJIT, Wasm and the graph module (`cybryd_conformance_luajit` 18/18).
+  Warnings as errors. The C# benchmark and example of P8 can exceed their profile's 50 ms time budget on a loaded
+  machine (they pass when run again); not a P9 change.
+- Not done in P9: LuaJIT debugging through `IScriptDebugHook` (no breakpoints; `debugger` capability not announced);
+  tracing scopes from LuaJIT scripts; 32-bit targets.

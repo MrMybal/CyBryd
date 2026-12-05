@@ -602,6 +602,13 @@ void ModLoader::checkOne(ModRecord& mod, bool compile) {
                "profile '" + granted + "' is not defined on the host");
         return;
     }
+    // Native FFI, file and network access step outside the sandbox: never given to a mod, whatever the policy.
+    const cysigyr::ScriptLimits& limits = profile->desc.limits;
+    if (limits.allowNativeFfi || limits.allowFileIo || limits.allowNetwork) {
+        refuse(mod, Status(ErrorCode::PermissionDenied, "The mod's profile allows native FFI, files or network"),
+               "profile '" + granted + "' allows native FFI, file or network access, never granted to mods");
+        return;
+    }
     mod.grantedProfile = granted;
 
     for (const LibraryRequirement& req : m.libraries) {

@@ -278,11 +278,15 @@ Le `Variant` 32 octets de CySigyr est le format pivot. Chaque runtime fournit un
 
 | Type | Luau | LuaJIT | AngelScript | C# | Wasm |
 |---|---|---|---|---|---|
-| `Vec3f` | `vector` natif | struct FFI (cdata) | type valeur POD | struct blittable | 3 × f32 ou mémoire linéaire |
-| `Vec2f` / `Vec4f` / `Quatf` | userdata valeur | struct FFI | type valeur POD | struct blittable | mémoire linéaire |
-| `DVec3` (f64, LWC) | **userdata dédiée** (le `vector` de Luau est f32) | struct FFI | type valeur POD | struct blittable | 3 × f64 |
+| `Vec3f` | `vector` natif | userdata valeur (`Vec3`) | type valeur POD | struct blittable | 3 × f32 ou mémoire linéaire |
+| `Vec2f` / `Vec4f` / `Quatf` | userdata valeur | userdata valeur | type valeur POD | struct blittable | mémoire linéaire |
+| `DVec3` (f64, LWC) | **userdata dédiée** (le `vector` de Luau est f32) | userdata valeur (f64) | type valeur POD | struct blittable | 3 × f64 |
 | `Name` | chaîne internée | chaîne | `string` | `string` / struct | `u32` |
-| Objet C++ | userdata → `ObjectHandle` | cdata → handle | handle de type référence | struct `Handle<T>` | `u64` |
+| Objet C++ | userdata → `ObjectHandle` | userdata → `ObjectHandle` | handle de type référence | struct `Handle<T>` | `u64` |
+
+**Réalisé en P9** pour LuaJIT : des userdata (comme Luau) plutôt que des structs FFI, la FFI n'étant ouverte
+qu'aux profils `allowNativeFfi` ; les objets et les valeurs mathématiques ont donc la même forme dans tous les
+profils.
 
 ### 4.6 Deux niveaux de bindings
 
@@ -463,6 +467,28 @@ reste (ABI, table d'objets, appels, signaux, chargement, rechargement à chaud) 
   compilé dans ses propres unités de compilation, avec des chemins d'inclusion séparés, et un test de
   link « tous les runtimes activés » est obligatoire dans la CI. Si un conflit de symboles apparaît en
   build statique monolithique, LuaJIT n'est proposé qu'en plugin dynamique.
+* **Réalisé en P9** (LuaJIT 2.1, x64 et arm64, GC64) :
+  * Pas de conflit : l'API de LuaJIT a une liaison C (`lua_*`, `luaL_*`), celle de Luau une liaison C++, et seuls
+    les sources du runtime LuaJIT voient ses en-têtes. Luau et LuaJIT se lient dans un même binaire statique :
+    `cybryd_conformance_luajit` charge tous les runtimes du build et passe les deux suites de conformance côte à
+    côte. LuaJIT est aussi livré en plugin (`cybryd_luajit_plugin`) dans les builds partagés.
+  * Budgets : un contexte avec un budget d'instructions, de temps ou de profondeur d'appel tourne dans
+    l'interpréteur, avec un crochet de comptage toutes les `hookInterval` instructions (1000 par défaut) : les
+    budgets tiennent, à la granularité du crochet près (annoncée comme approximative). Un contexte sans budget
+    (`ScriptLimits::unlimited()`, ou un simple plafond mémoire) exécute le code compilé par le JIT, environ 4 fois
+    plus vite sur une boucle numérique. `LuaJitRuntimeOptions::jitUnderBudgets` garde le JIT partout, les budgets ne
+    tenant alors que dans le code interprété.
+  * Mémoire : quota exact, posé sur l'allocateur de LuaJIT (fondé sur mmap : GC64 exige des adresses sur 47 bits,
+    ce que `malloc` ne donne pas partout, les pointeurs étiquetés d'Android par exemple), hors code machine du JIT ;
+    après un dépassement, la VM fait une collecte complète (LuaJIT n'a pas de collecte d'urgence).
+  * Sandbox : un environnement par script, avec ses propres copies des bibliothèques ; ni `load`, `loadstring`,
+    `require`, `debug`, `jit`, `getfenv`/`setfenv`, ni `string.dump` ; `io` et le reste de `os` seulement avec
+    `allowFileIo`, `ffi` seulement avec `allowNativeFfi`. Un mod ne reçoit jamais un profil qui ouvre la FFI, les
+    fichiers ou le réseau (§ 9.3).
+  * Erreurs : LuaJIT déroule en SEH sous Windows, en DWARF sous Linux, avec son dérouleur interne sous Android
+    (le libunwind de l'NDK n'accepte pas l'enregistrement du code JIT tel que LuaJIT le fait) ; aucune erreur Lua
+    ne traverse un cadre C++ vivant (les fonctions C lèvent une exception C++ convertie en erreur Lua une fois leur
+    cadre quitté).
 
 ### 6.7 Python (éditeur uniquement)
 
@@ -671,7 +697,8 @@ ou profil réduit). Un mod en échec est déchargé entièrement et ses dépenda
 * Les mods contenant du code natif ne sont acceptés qu'avec `CYBRYD_ALLOW_NATIVE_MODS=ON` **et** un
   accord explicite de l'hôte ; ils ne sont pas sandboxés. **En P5**, ils restent refusés : `PermissionDenied`
   par défaut, `NotSupported` quand l'option et la politique les autorisent (non implémentés).
-* FFI de LuaJIT et E/S fichiers ou réseau toujours interdites dans le profil `Mod`.
+* FFI de LuaJIT et E/S fichiers ou réseau toujours interdites dans le profil `Mod`. **Réalisé en P9** : le
+  `ModLoader` refuse un mod dont le profil accordé a `allowNativeFfi`, `allowFileIo` ou `allowNetwork`.
 
 ---
 
@@ -776,7 +803,8 @@ d'expressions arbitraires ; points d'arrêt dans les graphes transpilés et les 
 
 Chaque phase se termine par sa validation (tests + conformance) sur Windows, Linux et Android.
 
-> **État au 2026-12-05** : P8 (C#) est validée sur Windows et Linux (CoreCLR) et sur Android (Mono, Quest 3). P0 à
+> **État au 2026-12-05** : P9 (LuaJIT) est validée sur Windows, Linux et Android (Quest 3), Luau et LuaJIT liés
+> dans un même binaire. P8 (C#) est validée sur Windows et Linux (CoreCLR) et sur Android (Mono, Quest 3). P0 à
 > P7 sont validées sur Windows, sur Linux (WSL Ubuntu 24.04, GCC 13 et Clang 18, statique, partagé, trace,
 > ASan/UBSan) et sur Android (NDK 27.2, arm64-v8a, tests exécutés sur un Quest 3 par `scripts/build_android.py
 > --run-tests`), Wasmtime compris sous Linux. Restent : builds partagés Android (pas de préfixe partagé Android de
@@ -831,7 +859,7 @@ Chaque phase se termine par sa validation (tests + conformance) sur Windows, Lin
 
 | Risque | Conséquence | Parade |
 |---|---|---|
-| Conflit `lua.h` / `lua_*` entre Luau et LuaJIT | échec de link en build monolithique | TU séparées, test « tous ON », LuaJIT en plugin seulement si besoin |
+| Conflit `lua.h` / `lua_*` entre Luau et LuaJIT | échec de link en build monolithique | TU séparées, test « tous ON », LuaJIT en plugin seulement si besoin ; écarté en P9 (liaisons C et C++ distinctes) |
 | ABI C++ entre l'hôte et un plugin | crash au chargement | descripteur C, vérification de la configuration CySigyr et de la toolchain |
 | Objets C++ détruits pendant qu'un script les référence | accès mémoire invalide | `ObjectTable` générationnelle, crochet de destruction |
 | Wasm3 peu maintenu | failles non corrigées | WAMR par défaut, Wasm3 optionnel |

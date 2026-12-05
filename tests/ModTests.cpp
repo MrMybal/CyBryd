@@ -421,6 +421,31 @@ CYBRYD_TEST(Mod_ProfileFallback) {
     CYBRYD_CHECK(refusedWith(other, "m.x", ErrorCode::NotFound, "'Nope' is not defined"));
 }
 
+CYBRYD_TEST(Mod_NoNativeAccessInModProfiles) {
+    Host f;
+    CYBRYD_REQUIRE(f.ok);
+    // A host profile that lets scripts out of the sandbox (LuaJIT's ffi and io): grantable by the policy, refused.
+    for (const char* name : {"Ffi", "Files", "Network"}) {
+        ApiProfileDesc open{};
+        open.name = name;
+        open.libraries = {{"cy.test", *ApiVersionRange::parse("^1.0")}};
+        open.limits.allowNativeFfi = std::string_view(name) == "Ffi";
+        open.limits.allowFileIo = std::string_view(name) == "Files";
+        open.limits.allowNetwork = std::string_view(name) == "Network";
+        CYBRYD_REQUIRE(f.host.defineProfile(std::move(open)).ok());
+    }
+    ModPolicy policy{};
+    policy.grantableProfiles = {"Ffi", "Files", "Network"};
+    ModLoader loader(f.host, policy);
+    (void)loader.add(luauMod("m.ffi", R"("requestedProfile": "Ffi")"));
+    (void)loader.add(luauMod("m.files", R"("requestedProfile": "Files")"));
+    (void)loader.add(luauMod("m.network", R"("requestedProfile": "Network")"));
+    (void)loader.check(/*compile=*/false);
+    CYBRYD_CHECK(refusedWith(loader, "m.ffi", ErrorCode::PermissionDenied, "never granted to mods"));
+    CYBRYD_CHECK(refusedWith(loader, "m.files", ErrorCode::PermissionDenied, "never granted to mods"));
+    CYBRYD_CHECK(refusedWith(loader, "m.network", ErrorCode::PermissionDenied, "never granted to mods"));
+}
+
 CYBRYD_TEST(Mod_FailedLoadRefusesDependents) {
     Host f;
     CYBRYD_REQUIRE(f.ok);
