@@ -11,7 +11,10 @@
 #include "cybryd/interop/Interop.h"
 
 #include <cstdio>
+#include <fstream>
 #include <memory>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -125,6 +128,16 @@ i64 asInt(const Result<Variant>& r) {
         return static_cast<i64>(*v);
     }
     return -1;
+}
+
+[[maybe_unused]] std::optional<std::string> readFile(const char* path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        return std::nullopt;
+    }
+    std::ostringstream bytes;
+    bytes << file.rdbuf();
+    return bytes.str();
 }
 
 std::string asString(const Result<Variant>& r) {
@@ -319,20 +332,16 @@ function call() return name() end
 CYBRYD_TEST(Interop_LuauCallsCSharp) {
     InteropHost f;
     CYBRYD_REQUIRE(f.ok);
-    const auto inventory = f.load("game", "csharp", "interop/Inventory.cs", R"(
-using CyBryd;
-
-public static class Script
-{
-    private static CyObject s_kept;
-
-    public static long addItem(CyObject c, long n) => Cy.Call(Cy.Method(Cy.Type("Counter"), "add"), c, n).AsLong();
-    public static string greet(string who) => "hello " + who + " from C#";
-    public static long keep(CyObject c) { s_kept = c; return 1; }
-    public static long useKept() => Cy.Get(Cy.Field(Cy.Type("Counter"), "value"), s_kept).AsLong();
-    public static long secret() => 42;
-}
-)");
+    // The assembly cybrydc compiled when there is one (Android loads assemblies only), else the source.
+    std::optional<std::string> image;
+#if defined(CYBRYD_INTEROP_CSHARP_ASSEMBLY)
+    image = readFile(CYBRYD_INTEROP_CSHARP_ASSEMBLY);
+#endif
+    if (!image.has_value()) {
+        image = readFile(CYBRYD_INTEROP_CSHARP_SOURCE);
+    }
+    CYBRYD_REQUIRE(image.has_value());
+    const auto inventory = f.load("game", "csharp", "interop/Inventory.cs", *image);
     CYBRYD_REQUIRE(inventory.ok());
     CYBRYD_REQUIRE(f.interop->publish("inventory", inventory.value(),
                                       PublishOptions{{"addItem", "greet", "keep", "useKept"}, {"game"}}).ok());

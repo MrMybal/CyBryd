@@ -586,6 +586,8 @@ Phase P11 (Interop), 2026-12-05.
 - Validated (P11): Windows clang++ Release (Interop with every runtime: Luau, AngelScript, LuaJIT, C#, Python, Wasm,
   the graph module and the debugger, 20 tests), MSVC `cl` Release static (with C#) and shared (with C# and Python),
   clang-cl RelWithDebInfo with ASan and UBSan (with LuaJIT), the default options without Interop; Linux (WSL Ubuntu
-  24.04, x86_64) GCC 13 with every runtime, Clang 18 with C#, Clang 18 with ASan and UBSan (with LuaJIT and Python).
-  Warnings as errors.
+  24.04, x86_64) GCC 13 with every runtime, Clang 18 with C#, Clang 18 with ASan and UBSan (with LuaJIT and Python);
+  Android: NDK 27.2, arm64-v8a, API 28, on a Meta Quest 3 (Android 14), 17/17 with Interop, LuaJIT, C# (Mono), Wasm
+  and the graph module (`cybryd_interop_tests` 9/9: Luau calls the C# assembly `cybrydc` compiled at build time from
+  `tests/interop/Inventory.cs`, since devices load assemblies, not sources). Warnings as errors.
 - Not done in P11: C#, AngelScript, Wasm and graphs as callers; asynchronous calls.
