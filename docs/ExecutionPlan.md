@@ -831,7 +831,8 @@ d'expressions arbitraires ; points d'arrêt dans les graphes transpilés et les 
 Chaque phase se termine par sa validation (tests + conformance) sur Windows, Linux et Android.
 
 > **État au 2026-12-05** : P11 (Interop) est validée sur Windows, Linux et Android (Quest 3, C# sur Mono) : un
-> script Luau appelle un script C# avec des handles d'objets, et un script hors profil est refusé. Toutes les phases du plan sont réalisées.
+> script Luau appelle un script C# avec des handles d'objets, et un script hors profil est refusé. Toutes les phases du plan sont réalisées :
+> c'est la version **0.1.0** (VERSION.md liste son contenu et ses limites connues).
 > P10 (Python, éditeur uniquement) est validée sur Windows et Linux (pas d'Android, par
 > conception) : un script d'automatisation éditeur importe, renomme et étiquette des assets puis lance un build.
 > P9 (LuaJIT) est validée sur Windows, Linux et Android (Quest 3), Luau et LuaJIT liés

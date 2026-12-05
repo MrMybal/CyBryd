@@ -6,7 +6,7 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) à plusieurs langages de script à la fois, à partir d'une
 seule déclaration C++, et chaque projet choisit les langages qu'il prend en charge.
 
-> **État : phase P11 (Interop), la dernière phase du plan.** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
+> **État : 0.1.0, la première version (phases P0 à P11 du plan).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
 > conformance et six langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
 > mathématiques et les définitions `.d.luau` générées par profil), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, activé
 > par défaut, avec le bytecode et les déclarations `.as` générées par profil) et **WebAssembly** (`CYBRYD_WITH_WASM`,
@@ -43,8 +43,8 @@ seule déclaration C++, et chaque projet choisit les langages qu'il prend en cha
 > espions, pendant que l'application continue de tourner ; avec `CYBRYD_TRACE`, leurs appels, chargements,
 > statistiques et diagnostics vont dans la capture CyInsightLib de l'application, et les scripts ajoutent leurs
 > propres portées et compteurs via `cy.insight` ([Trace.h](include/cybryd/sdk/Trace.h)).
-> Les autres langages suivent (voir [docs/ExecutionPlan.md](docs/ExecutionPlan.md), section 14, et
-> [docs/Architecture.md](docs/Architecture.md)).
+> Voir [docs/Architecture.md](docs/Architecture.md), [docs/ExecutionPlan.md](docs/ExecutionPlan.md) et
+> [VERSION.md](VERSION.md) (contenu de la 0.1.0 et ses limites connues).
 
 - Licence : MIT. Plateformes : Windows x64, Linux x64, Android arm64. C++20, CMake 3.24+.
 - Dépend de CySokl 0.3.1 et CySigyr 0.2.1 (validé avec CySkalyr 0.12.0 et CyKive 0.5.0).

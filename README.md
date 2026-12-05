@@ -6,7 +6,7 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) to several script languages at once, from a single C++
 declaration, and lets each project choose which languages it supports.
 
-> **Status: phase P11 (Interop), the last phase of the plan.** The core (host, API libraries and profiles, object handles, binder), the
+> **Status: 0.1.0, the first release (phases P0 to P11 of the plan).** The core (host, API libraries and profiles, object handles, binder), the
 > conformance suite and six languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
 > `.d.luau` definitions generated per profile), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, on by default, with
 > bytecode and `.as` declarations generated per profile) and **WebAssembly** (`CYBRYD_WITH_WASM`, off by default:
@@ -41,8 +41,8 @@ declaration, and lets each project choose which languages it supports.
 > breakpoints, stepping, pause, call stacks, variables and watches, while the application keeps running; with
 > `CYBRYD_TRACE` their calls, loads, statistics and diagnostics go to the application's CyInsightLib capture, and
 > scripts add their own scopes and counters through `cy.insight` ([Trace.h](include/cybryd/sdk/Trace.h)).
-> Other languages follow (see [docs/ExecutionPlan.md](docs/ExecutionPlan.md), section 14, and
-> [docs/Architecture.md](docs/Architecture.md)).
+> See [docs/Architecture.md](docs/Architecture.md), [docs/ExecutionPlan.md](docs/ExecutionPlan.md) and
+> [VERSION.md](VERSION.md) (what 0.1.0 contains, and its known limitations).
 
 - License: MIT. Platforms: Windows x64, Linux x64, Android arm64. C++20, CMake 3.24+.
 - Depends on CySokl 0.3.1 and CySigyr 0.2.1 (validated with CySkalyr 0.12.0 and CyKive 0.5.0).

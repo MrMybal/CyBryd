@@ -1,8 +1,45 @@
 # CyBryd Version History
 
-Current library version: **0.1.0**, **in development**.
+Current library version: **0.1.0**, released 2026-12-05.
 
-## Unreleased
+## 0.1.0 — 2026-12-05
+
+First release: the whole plan of `docs/ExecutionPlan.md` (phases P0 to P11). Requires CySokl 0.3.1 and CySigyr 0.2.1
+(validated with CySkalyr 0.12.0 and CyKive 0.5.0). C++20, CMake 3.24+, MIT.
+
+- Core: `BrydHost` over CySigyr's `ScriptHost`, versioned API libraries, API profiles (libraries, limits, rights),
+  the generational object table, the API surface of each profile, the `Binder` every runtime shares, static
+  bindings, the conformance suite (16 cases) and the SDK to add a language.
+- Languages: Luau and AngelScript (on by default), WebAssembly (WAMR, Wasm3, Wasmtime; C/C++ and Rust guest SDKs),
+  C# (CoreCLR on the desktop, Mono on Android, Roslyn in the editor), LuaJIT, Python (CPython, editor only), and
+  node graphs (`nodal`, interpreted or transpiled to Luau, live editing).
+- Tools: `cybrydc` (compile, run, code generation per profile, static bindings, `mod check`, `debug`), dynamic
+  runtime plugins behind a C descriptor, isolated mods (`mod.cybryd.json`), debugging through DAP (VS Code
+  extension), tracing into CyInsightLib, and calls between scripts across runtimes (`CyBryd::Interop`).
+- Validated on Windows x64 (clang++, MSVC `cl` static and shared, clang-cl with ASan and UBSan), Linux x86_64 (WSL
+  Ubuntu 24.04: GCC 13, Clang 18, ASan and UBSan) and Android arm64-v8a (NDK 27.2, API 28, run on a Meta Quest 3).
+  The installed package was checked with a consumer project (`find_package(CyBryd 0.1)`, every enabled runtime and
+  an Interop call): Windows static (clang++) and shared (`cl`), Linux static (GCC).
+- Fixed: the installed `CyBrydConfig.cmake` asked for CySigyr 0.2.0; it now asks for 0.2.1, what CyBryd is built
+  against.
+
+Known limitations of 0.1.0:
+
+- Builds: Linux shared builds against the official CyKive 0.5.0 Linux shared prefix (its static archives are not
+  position-independent; they pass against the same commit rebuilt with `CMAKE_POSITION_INDEPENDENT_CODE=ON`);
+  Android shared builds (no shared Android prefix of CySigyr); Linux arm64 and 32-bit targets not validated; the
+  VS Code extension tested through a DAP client, not the VS Code UI.
+- Languages: no Luau native code generation or type checking (Analysis); a C++ function cannot become an
+  AngelScript function; C# NativeAOT not implemented (Mono on Android); no WAMR AOT, Zig or AssemblyScript SDKs.
+- Debugging: breakpoints through `IScriptDebugHook` for Luau, AngelScript and graphs only (C#: attach a .NET
+  debugger; Python: debugpy; LuaJIT and Wasm: none); no conditional breakpoints, setting variables or expression
+  evaluation. Tracing scopes from LuaJIT and Python scripts and C# tracing not done.
+- Mods: no native mods (`CYBRYD_ALLOW_NATIVE_MODS` reserved), no signing, the manifest content is provisional, no
+  hot reload of mods.
+- Graphs: no graph families (behaviour trees, dialogues, state machines), no latent nodes.
+- Interop: C#, AngelScript, Wasm and graphs are targets only; calls are synchronous.
+
+The history of the phases follows, newest validation notes first.
 
 Linux and Android validation of P0 to P7, 2026-12-04. Nothing changes for code that builds today; the fixes below
 are bugs the other platforms showed.

@@ -2,7 +2,7 @@
 
 include(CMakeFindDependencyMacro)
 find_dependency(CySokl 0.3.1 CONFIG)
-find_dependency(CySigyr 0.2.0 CONFIG)
+find_dependency(CySigyr 0.2.1 CONFIG)
 if(@CYBRYD_WITH_PYTHON@)
     find_dependency(Python3 3.10 COMPONENTS Development.Embed) # CyBryd::Python links the CPython of the machine
 endif()

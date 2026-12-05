@@ -1,12 +1,13 @@
 # CyBryd Architecture
 
-> Status: **phase P7** — the core, the conformance suite, Luau, AngelScript, code generation (`cybrydc`, static
-> bindings), the Wasm runtime (WAMR, Wasm3, Wasmtime; C/C++ and Rust guest SDKs), dynamic plugins and mods
-> (`ModLoader`, `cybrydc mod check`) and node graphs (`CyBryd::Graph`: the `nodal` runtime, interpreted or
-> transpiled to Luau, live editing, generated palette), debugging (`DebugAdapter` in the SDK, the DAP server of
-> `CyBryd::Debug`, `cybrydc debug`, a VS Code extension) and tracing (`CYBRYD_TRACE`, `cy.insight`) are implemented (see
-> [VERSION.md](../VERSION.md)); the other modules below are still design. The complete specification, decisions
-> and roadmap live in [ExecutionPlan.md](ExecutionPlan.md) (French).
+> Status: **0.1.0**, every module below is implemented: the core, the conformance suite, Luau, AngelScript, code
+> generation (`cybrydc`, static bindings), the Wasm runtime (WAMR, Wasm3, Wasmtime; C/C++ and Rust guest SDKs), C#
+> (CoreCLR, Mono on Android), LuaJIT, Python (editor only), dynamic plugins and mods (`ModLoader`,
+> `cybrydc mod check`), node graphs (`CyBryd::Graph`: the `nodal` runtime, interpreted or transpiled to Luau, live
+> editing, generated palette), debugging (`DebugAdapter` in the SDK, the DAP server of `CyBryd::Debug`,
+> `cybrydc debug`, a VS Code extension), tracing (`CYBRYD_TRACE`, `cy.insight`) and calls between scripts
+> (`CyBryd::Interop`). [VERSION.md](../VERSION.md) lists what each phase brought and the known limitations. The
+> complete specification, decisions and roadmap live in [ExecutionPlan.md](ExecutionPlan.md) (French).
 
 CyBryd is the scripting layer of the Cyngine ecosystem. It embeds the script languages that
 [CySigyr](../../CySigyr) deliberately leaves out, and exposes the types reflected by CySigyr to all of
@@ -46,7 +47,8 @@ CyBryd::Codegen    .cysigyr.json + libraries -> .d.luau / .as / .cs / .pyi / was
                    optional static (Variant-free) C++ bindings
 CyBryd::Graph      shared node-graph model, palette generated from libraries, "nodal" interpreter,
                    graph -> script transpilers with node source maps
-CyBryd::Interop    (optional) direct cross-runtime calls (Variant values and object handles only)
+CyBryd::Interop    (optional) calls between scripts across runtimes: exports the host publishes, the caller's
+                   profile checked (ProfileRights::Interop), Variant values and object handles only
 CyBryd::Debug      (editor) Debug Adapter Protocol server over cysigyr::IScriptDebugHook (DapServer,
                    loopback TCP / stdio / in-process transports); runtimes debug through the SDK's DebugAdapter
 CYBRYD_TRACE       (optional) CyInsightLib bridge, built into the SDK (cybryd/sdk/Trace.h, cy.insight)
