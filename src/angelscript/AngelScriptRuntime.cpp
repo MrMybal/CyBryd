@@ -909,11 +909,33 @@ struct ReturnSink {
     void f32v(f32 v) const { gen->SetReturnFloat(v); }
     void f64v(f64 v) const { gen->SetReturnDouble(v); }
     void object(void* p) const { gen->SetReturnObject(p); }
+    /// A value object (string, math value): AngelScript copies it at once.
+    template <class T>
+    void value(T v) const {
+        gen->SetReturnObject(&v);
+    }
+};
+
+/// Value objects given to a prepared context: a parameter by reference (`const string &in`) keeps a pointer to
+/// them, so they live until the call returns.
+class ArgStorage {
+public:
+    template <class T>
+    T* hold(T v) {
+        auto p = std::make_shared<T>(std::move(v));
+        T* raw = p.get();
+        items_.push_back(std::move(p));
+        return raw;
+    }
+
+private:
+    std::vector<std::shared_ptr<void>> items_;
 };
 
 struct ArgSink {
     asIScriptContext* ctx;
     asUINT index;
+    ArgStorage* storage;
     void u8v(u8 v) const { ctx->SetArgByte(index, v); }
     void u16v(u16 v) const { ctx->SetArgWord(index, v); }
     void u32v(u32 v) const { ctx->SetArgDWord(index, v); }
@@ -921,6 +943,10 @@ struct ArgSink {
     void f32v(f32 v) const { ctx->SetArgFloat(index, v); }
     void f64v(f64 v) const { ctx->SetArgDouble(index, v); }
     void object(void* p) const { ctx->SetArgObject(index, p); }
+    template <class T>
+    void value(T v) const {
+        ctx->SetArgObject(index, storage->hold(std::move(v)));
+    }
 };
 
 template <class T>
@@ -929,7 +955,7 @@ Status putMath(const Variant& v, const auto& sink) {
     if (!value) {
         return Status(ErrorCode::InvalidArgument, "Expected a math value of another type");
     }
-    sink.object(&*value);
+    sink.value(*value);
     return Status::success();
 }
 
@@ -995,7 +1021,7 @@ Status toAs(ContextEngine& ce, int typeId, const Variant& v, const Sink& sink) {
         } else if (v.kind() != cysigyr::VariantKind::Void) {
             return Status(ErrorCode::InvalidArgument, "Expected a string");
         }
-        sink.object(&text);
+        sink.value(std::move(text));
         return Status::success();
     }
     case VK::Vec2: return putMath<cysigyr::Vec2f>(v, sink);
@@ -1502,6 +1528,7 @@ Result<Variant> AngelScriptRuntime::invokeFunction(ContextEngine& ce, AsScript& 
         return Status(ErrorCode::InvalidArgument, "Wrong number of arguments for this AngelScript function");
     }
     cleanupAtThreadExit();
+    ArgStorage storage; // outlives the context's use of the arguments (destroyed after it is returned)
     asIScriptContext* ctx = ce.engine->RequestContext();
     if (ctx == nullptr) {
         return Status(ErrorCode::OutOfMemory, "Could not get an AngelScript context");
@@ -1519,7 +1546,7 @@ Result<Variant> AngelScriptRuntime::invokeFunction(ContextEngine& ce, AsScript& 
     for (asUINT i = 0; i < args.size(); ++i) {
         int typeId = 0;
         (void)function->GetParam(i, &typeId);
-        CY_TRY(toAs(ce, typeId, args[i], ArgSink{ctx, i}));
+        CY_TRY(toAs(ce, typeId, args[i], ArgSink{ctx, i, &storage}));
     }
     invocations_.fetch_add(1, std::memory_order_relaxed);
     ce.lastCtx = nullptr; // contexts are pooled: a new call is a new place for the debugger

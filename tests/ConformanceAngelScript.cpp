@@ -229,6 +229,8 @@ CYBRYD_TEST(AngelScript_ValuesAndIdentity) {
     const auto h = f.load(conformance::kFullProfile, "tests/values.as",
                           "bool same(Counter@ a, Counter@ b) { return a is b; }\n"
                           "string text(string s) { return s + '!'; }\n"
+                          "string textRef(const string &in s) { return s + '?'; }\n"
+                          "float sumRef(const Vec3 &in v) { return v.x + v.y + v.z; }\n"
                           "int unbind(Counter@ c) { uint64 id = c.changed.connect(function(v) {}); c.changed.disconnect(id); return 1; }\n"
                           "int asBase(DerivedCounter@ d) { Counter@ c = d; DerivedCounter@ back = cast<DerivedCounter>(c); return back is d ? 1 : 0; }\n"
                           "int notDerived(Counter@ c) { return cast<DerivedCounter>(c) is null ? 1 : 0; }\n"
@@ -243,6 +245,13 @@ CYBRYD_TEST(AngelScript_ValuesAndIdentity) {
     const auto text = f.invoke(h.value(), "text", {Variant(std::string_view("hi"))});
     CYBRYD_REQUIRE(text.ok());
     CYBRYD_CHECK(text.value().asStringView().value_or("") == "hi!");
+    // Parameters by reference keep a pointer to the argument: it lives until the call returns.
+    const auto textRef = f.invoke(h.value(), "textRef", {Variant::fromOwnedString("a string longer than any small-string buffer")});
+    CYBRYD_REQUIRE(textRef.ok());
+    CYBRYD_CHECK(textRef.value().asStringView().value_or("") == "a string longer than any small-string buffer?");
+    const auto sumRef = f.invoke(h.value(), "sumRef", {Variant::fromValue(cysigyr::Vec3f{1.0f, 2.0f, 3.0f})});
+    CYBRYD_REQUIRE(sumRef.ok());
+    CYBRYD_CHECK(sumRef.value().tryGet<f32>().value_or(0.0f) == 6.0f);
 
     CYBRYD_CHECK(asInt(f.invoke(h.value(), "unbind", {arg})) == 1);
     CYBRYD_CHECK(c.changed.listenerCount() == 0);
@@ -255,7 +264,7 @@ CYBRYD_TEST(AngelScript_ValuesAndIdentity) {
     const int before = f.hook.diagnostics;
     CYBRYD_CHECK(f.invoke(h.value(), "nullAccess").failed());
     CYBRYD_CHECK(f.hook.diagnostics == before + 1);
-    CYBRYD_CHECK(f.hook.lastLine == 6);
+    CYBRYD_CHECK(f.hook.lastLine == 8);
     CYBRYD_CHECK(f.hook.lastCode == "angelscript:runtime");
     CYBRYD_CHECK(f.invoke(h.value(), "missing").status().code() == ErrorCode::NotFound);
     CYBRYD_CHECK(f.host.scriptHost().unloadScript(h.value()).ok());

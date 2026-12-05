@@ -724,6 +724,20 @@ ou profil réduit). Un mod en échec est déchargé entièrement et ses dépenda
   d'une VM (table Lua, objet .NET, référence Wasm) : sinon les GC s'entremêlent et les cycles deviennent
   impossibles à collecter.
 * Profils respectés : un script ne peut appeler un export que si son profil le permet.
+* **Réalisé en P11** ([Interop.h](../include/cybryd/interop/Interop.h)) :
+  * L'hôte publie ce qui est appelable : `interop->publish("inventory", script, {exports, callers})`, un nom, les
+    exports offerts (tous par défaut) et les profils appelants (tous ceux qui ont le droit, par défaut).
+  * Côté script, la bibliothèque `cy.interop` : `Interop.find("inventory", "addItem")` rend une fonction,
+    `Interop.has(...)` un booléen. Le profil de l'appelant doit lister `cy.interop` **et** avoir
+    `ProfileRights::Interop` (le profil par défaut voit toutes les bibliothèques mais n'a pas ce droit). Tout est
+    revérifié à chaque appel : dépublier un script ou retirer un profil arrête les fonctions déjà données.
+  * Le profil de l'appelant est connu sans toucher aux runtimes : `Binder::call` / `callFast`, par où passent tous
+    les appels de scripts vers C++, posent le contexte appelant sur le thread (`cybryd/sdk/CallingScript.h`).
+  * Ne passent que des valeurs et des objets C++ (le même objet, en handle du runtime cible) ; une fonction en
+    argument ou en résultat est refusée. Appels synchrones par `ScriptHost::invokeExport`, la cible sous les limites
+    de son propre contexte ; imbrication bornée (`InteropOptions::maxDepth`, 16 par défaut).
+  * Appelants : Luau, LuaJIT, Python. Cibles : tous les runtimes. C#, AngelScript, Wasm et les graphes ne sont
+    encore que cibles (ils ne reçoivent pas de fonction venue de C++, ou pas sans type).
 
 ---
 
@@ -816,7 +830,9 @@ d'expressions arbitraires ; points d'arrêt dans les graphes transpilés et les 
 
 Chaque phase se termine par sa validation (tests + conformance) sur Windows, Linux et Android.
 
-> **État au 2026-12-05** : P10 (Python, éditeur uniquement) est validée sur Windows et Linux (pas d'Android, par
+> **État au 2026-12-05** : P11 (Interop) est validée sur Windows et Linux : un script Luau appelle un script C#
+> avec des handles d'objets, et un script hors profil est refusé. Toutes les phases du plan sont réalisées.
+> P10 (Python, éditeur uniquement) est validée sur Windows et Linux (pas d'Android, par
 > conception) : un script d'automatisation éditeur importe, renomme et étiquette des assets puis lance un build.
 > P9 (LuaJIT) est validée sur Windows, Linux et Android (Quest 3), Luau et LuaJIT liés
 > dans un même binaire. P8 (C#) est validée sur Windows et Linux (CoreCLR) et sur Android (Mono, Quest 3). P0 à

@@ -6,7 +6,7 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) to several script languages at once, from a single C++
 declaration, and lets each project choose which languages it supports.
 
-> **Status: phase P10 (Python).** The core (host, API libraries and profiles, object handles, binder), the
+> **Status: phase P11 (Interop), the last phase of the plan.** The core (host, API libraries and profiles, object handles, binder), the
 > conformance suite and six languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
 > `.d.luau` definitions generated per profile), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, on by default, with
 > bytecode and `.as` declarations generated per profile) and **WebAssembly** (`CYBRYD_WITH_WASM`, off by default:
@@ -23,7 +23,10 @@ declaration, and lets each project choose which languages it supports.
 > profile's API as the `cyngine` module, an `Editor` profile for automation, asset import and builds, no sandbox,
 > refused for shipping and Android builds and by the mod loader; [PythonRuntime.h](include/cybryd/python/PythonRuntime.h)).
 > They link side by side
-> in one binary, Luau and LuaJIT included. Code generation targets are
+> in one binary, Luau and LuaJIT included, and with **Interop** (`CYBRYD_WITH_INTEROP`, off by default) scripts call
+> the exports of scripts the host publishes, across languages (`Interop.find("inventory", "addItem")` from Luau,
+> LuaJIT or Python, to a script in any runtime), with values and object handles only and the caller's profile
+> checked ([Interop.h](include/cybryd/interop/Interop.h)). Code generation targets are
 > registrable, the **`cybrydc`** tool compiles scripts and runs them, and **static bindings** (C++ calls without
 > `Variant`, generated at build time with `cybryd_add_static_bindings()`) give the same results as the dynamic path.
 > Runtimes load as **plugins** behind a C descriptor that refuses an incompatible build cleanly
@@ -55,6 +58,7 @@ python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wa
 python scripts/build.py -D CYBRYD_WITH_CSHARP=ON   # C# (needs the .NET 8 SDK or later)
 python scripts/build.py -D CYBRYD_WITH_LUAJIT=ON   # LuaJIT (x64 and arm64)
 python scripts/build.py -D CYBRYD_WITH_PYTHON=ON   # Python, editor only (needs CPython 3.10+ with its headers)
+python scripts/build.py -D CYBRYD_WITH_INTEROP=ON   # calls between scripts across runtimes
 python3 scripts/build.py --compiler g++   # Linux (also clang++), dependencies from build/install-linux[-shared]
 python scripts/build_android.py --run-tests   # Android arm64-v8a (NDK), tests run on the device through adb
 ```

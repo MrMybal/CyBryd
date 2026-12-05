@@ -549,3 +549,43 @@ is vendored.
 - Not validated: Linux shared builds with Python (the official CyKive 0.5.0 Linux shared prefix is not
   position-independent, see above). Not done in P10: debugging Python scripts through `IScriptDebugHook` (attach a
   Python debugger such as debugpy instead; `debugger` capability not announced); tracing scopes from Python scripts.
+
+Phase P11 (Interop), 2026-12-05.
+
+- Added: `CyBryd::Interop` (`CYBRYD_WITH_INTEROP`, off by default), `include/cybryd/interop/Interop.h`:
+  `Interop::create(host, InteropOptions)` (one per host; registers the `Interop` namespace, type
+  `cybryd.interop.Interop`, and declares the library `cy.interop` 1.0), `publish(name, script, PublishOptions)`
+  (the exports other scripts may call, all by default, and the profiles that may call them, every profile with the
+  right by default), `unpublish`, `published`, `call(callerProfile, name, export, args)` for C++ acting for a
+  profile, and `stats()`. Scripts call `Interop.find("inventory", "addItem")`, which returns a function (an error
+  when refused), and `Interop.has(name, export)`.
+- Rules: the caller's profile lists `cy.interop` and has `ProfileRights::Interop` (the default profile sees every
+  library but has no such right); the target is published, with that export and that caller; only values and C++
+  objects cross (the same object, as a handle of the target's runtime; an object keeps its owner and a dead one
+  fails cleanly), never a function, as an argument or a result; calls are synchronous through
+  `ScriptHost::invokeExport`, the target under its own context's limits; nested calls are bounded
+  (`InteropOptions::maxDepth`, 16). Everything is checked again at each call: unpublishing a script, removing a
+  profile or destroying the Interop stops the functions already handed out.
+- Added: `cybryd/sdk/CallingScript.h`: `callingScript()` gives the script context calling into C++ on the current
+  thread; `Binder::call` and `Binder::callFast` set it (`CallingScriptScope`) for every runtime. This is how
+  `Interop.find` knows its caller's profile.
+- Callers: Luau, LuaJIT and Python. Targets: every runtime. C#, AngelScript, Wasm and graphs are targets only (they
+  take no function from C++, or AngelScript only typed ones: its contexts get an `angelscript:api` note that
+  `Interop.find` is not exposed).
+- Changed: `python::editorProfile()` has `ProfileRights::Interop`.
+- Tests: `cybryd_interop_tests`: publication and C++ calls; Luau calling Luau with C++ and Luau-owned objects;
+  refusals (no right, the default profile, no library, a profile that is not a caller, an unpublished or unknown
+  export); functions refused both ways; nested calls and the depth limit; functions that follow the publication and
+  the Interop's lifetime; the P11 acceptance test, Luau calling C# with object handles (a C++ object changed by C#,
+  a Luau-owned object, a handle kept by C# that dies with its object, refusals outside the profile); Luau calling
+  AngelScript; LuaJIT and Python calling Luau.
+- Fixed: AngelScript exports with a parameter by reference (`const string &in`, `const Vec3 &in`) read a temporary
+  already destroyed when called from C++ (AngelScript keeps a pointer to such an argument): the strings and math
+  values given to a call now live until it returns. Found by Luau calling AngelScript through Interop; covered by
+  `AngelScript_ValuesAndIdentity`.
+- Validated (P11): Windows clang++ Release (Interop with every runtime: Luau, AngelScript, LuaJIT, C#, Python, Wasm,
+  the graph module and the debugger, 20 tests), MSVC `cl` Release static (with C#) and shared (with C# and Python),
+  clang-cl RelWithDebInfo with ASan and UBSan (with LuaJIT), the default options without Interop; Linux (WSL Ubuntu
+  24.04, x86_64) GCC 13 with every runtime, Clang 18 with C#, Clang 18 with ASan and UBSan (with LuaJIT and Python).
+  Warnings as errors.
+- Not done in P11: C#, AngelScript, Wasm and graphs as callers; asynchronous calls.

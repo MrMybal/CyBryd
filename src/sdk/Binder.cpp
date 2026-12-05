@@ -3,11 +3,16 @@
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "cybryd/sdk/Binder.h"
 
+#include "cybryd/sdk/CallingScript.h"
+
 #include <array>
 #include <memory>
 
 namespace cybryd {
 namespace {
+
+thread_local CallingScript tCalling{};
+thread_local bool tHasCalling = false;
 
 bool isObjectVariant(const Variant& v) noexcept {
     return v.kind() == cysigyr::VariantKind::TypedPtr || v.kind() == cysigyr::VariantKind::ConstTypedPtr;
@@ -23,6 +28,21 @@ void signalTrampoline(void* userData, cysokl::Span<const Variant> args) noexcept
 void deleteCallable(void* userData) noexcept { delete static_cast<cysigyr::ScriptCallable*>(userData); }
 
 } // namespace
+
+std::optional<CallingScript> callingScript() noexcept {
+    return tHasCalling ? std::optional<CallingScript>(tCalling) : std::nullopt;
+}
+
+CallingScriptScope::CallingScriptScope(BrydHost& host, ScriptContextId context) noexcept
+    : previous_(tCalling), hadPrevious_(tHasCalling) {
+    tCalling = CallingScript{&host, context};
+    tHasCalling = true;
+}
+
+CallingScriptScope::~CallingScriptScope() {
+    tCalling = previous_;
+    tHasCalling = hadPrevious_;
+}
 
 Binder::Binder(BrydHost& host, std::shared_ptr<const ApiSurface> surface) noexcept
     : host_(&host), surface_(std::move(surface)) {}
@@ -129,6 +149,7 @@ Result<Variant> Binder::call(const ExposedType& type, const ExposedMethod& metho
     (void)type;
     const cysigyr::MethodMeta& meta = *method.meta;
     const cysokl::Span<const Variant> argSpan(args.data(), args.size());
+    const CallingScriptScope calling(*host_, surface_->context());
     if (method.isStatic) {
         return meta.invoke(cysigyr::AnyMutView{}, argSpan);
     }
@@ -212,6 +233,7 @@ Status Binder::callFast(const ExposedMethod& method, ObjectHandle self, std::spa
     if (args.size() < b.requiredCount || args.size() > b.paramCount) {
         return Status(ErrorCode::InvalidArgument, "Wrong number of arguments");
     }
+    const CallingScriptScope calling(*host_, surface_->context());
     void* object = nullptr;
     if (!method.isStatic) {
         const ExposedType* declaring = surface_->findType(method.meta->ownerTypeId);

@@ -18,6 +18,7 @@
 #include "cybryd/core/Version.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/CallingScript.h"
 
 #if defined(CYBRYD_WITH_LUAU) && CYBRYD_WITH_LUAU
 #include "cybryd/luau/LuauDefinitions.h"
@@ -38,6 +39,9 @@
 #endif
 #if defined(CYBRYD_WITH_PYTHON) && CYBRYD_WITH_PYTHON
 #include "cybryd/python/PythonRuntime.h"
+#endif
+#if defined(CYBRYD_WITH_INTEROP) && CYBRYD_WITH_INTEROP
+#include "cybryd/interop/Interop.h"
 #endif
 #if defined(CYBRYD_WITH_GRAPH) && CYBRYD_WITH_GRAPH
 #include "cybryd/graph/Graph.h"

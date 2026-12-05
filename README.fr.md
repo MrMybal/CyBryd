@@ -6,7 +6,7 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) à plusieurs langages de script à la fois, à partir d'une
 seule déclaration C++, et chaque projet choisit les langages qu'il prend en charge.
 
-> **État : phase P10 (Python).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
+> **État : phase P11 (Interop), la dernière phase du plan.** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
 > conformance et six langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
 > mathématiques et les définitions `.d.luau` générées par profil), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, activé
 > par défaut, avec le bytecode et les déclarations `.as` générées par profil) et **WebAssembly** (`CYBRYD_WITH_WASM`,
@@ -23,7 +23,11 @@ seule déclaration C++, et chaque projet choisit les langages qu'il prend en cha
 > tout son écosystème, l'API du profil en module `cyngine`, un profil `Editor` pour l'automatisation, l'import
 > d'assets et les builds, sans sandbox, refusé pour les builds shipping et Android et par le chargeur de mods ;
 > [PythonRuntime.h](include/cybryd/python/PythonRuntime.h)).
-> Ils se lient côte à côte dans un même binaire, Luau et LuaJIT compris. Les cibles de génération sont enregistrables, l'outil **`cybrydc`** compile les scripts et les exécute, et
+> Ils se lient côte à côte dans un même binaire, Luau et LuaJIT compris, et avec **Interop** (`CYBRYD_WITH_INTEROP`,
+> désactivé par défaut) les scripts appellent les exports des scripts que l'hôte publie, d'un langage à l'autre
+> (`Interop.find("inventory", "addItem")` depuis Luau, LuaJIT ou Python, vers un script de n'importe quel runtime),
+> avec seulement des valeurs et des handles d'objets, le profil de l'appelant vérifié
+> ([Interop.h](include/cybryd/interop/Interop.h)). Les cibles de génération sont enregistrables, l'outil **`cybrydc`** compile les scripts et les exécute, et
 > les **bindings statiques** (appels C++ sans `Variant`, générés au build par `cybryd_add_static_bindings()`) donnent
 > les mêmes résultats que le chemin dynamique.
 > Les runtimes se chargent en **plugins** derrière un descripteur C qui refuse proprement un build incompatible
@@ -56,6 +60,7 @@ python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wa
 python scripts/build.py -D CYBRYD_WITH_CSHARP=ON   # C# (SDK .NET 8 ou plus récent)
 python scripts/build.py -D CYBRYD_WITH_LUAJIT=ON   # LuaJIT (x64 et arm64)
 python scripts/build.py -D CYBRYD_WITH_PYTHON=ON   # Python, éditeur seulement (CPython 3.10+ avec ses en-têtes)
+python scripts/build.py -D CYBRYD_WITH_INTEROP=ON   # appels entre scripts de runtimes différents
 python3 scripts/build.py --compiler g++   # Linux (aussi clang++), dépendances de build/install-linux[-shared]
 python scripts/build_android.py --run-tests   # Android arm64-v8a (NDK), tests exécutés sur l'appareil par adb
 ```

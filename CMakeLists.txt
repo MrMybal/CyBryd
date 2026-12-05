@@ -31,7 +31,7 @@ option(CYBRYD_WITH_CSHARP "C# runtime (CoreCLR on desktop, Mono on Android; buil
 option(CYBRYD_WITH_LUAJIT "LuaJIT runtime (third_party/luajit; x64 and arm64)" OFF)
 option(CYBRYD_WITH_PYTHON "CPython runtime (editor and tools only; links the CPython 3.10+ of the machine)" OFF)
 option(CYBRYD_WITH_GRAPH "Nodal graph core and the 'nodal' runtime" ON)
-option(CYBRYD_WITH_INTEROP "Direct calls between runtimes" OFF)
+option(CYBRYD_WITH_INTEROP "Direct calls between scripts of any runtime (exports the host publishes; values and object handles only)" OFF)
 option(CYBRYD_WITH_DEBUG "Debug Adapter Protocol server (editor)" OFF)
 option(CYBRYD_TRACE "Instrument CyBryd with the application's shared CyInsightLib runtime" OFF)
 option(CYBRYD_TRACE_FETCH "With CYBRYD_TRACE: fetch CyInsightLib when no package or target provides it" OFF)
@@ -47,11 +47,6 @@ option(CYBRYD_PLUGINS "Dynamic loading of language plugins; with CYBRYD_BUILD_SH
 option(CYBRYD_ALLOW_NATIVE_MODS "Allow mods with native code (not sandboxed), with the host's consent (ModPolicy)" OFF)
 option(CYBRYD_INSTALL "Generate install and find_package(CyBryd) export rules" ${PROJECT_IS_TOP_LEVEL})
 
-foreach(_mod IN ITEMS INTEROP)
-    if(CYBRYD_WITH_${_mod})
-        message(FATAL_ERROR "CYBRYD_WITH_${_mod}: this module is not implemented yet (see docs/ExecutionPlan.md, section 14)")
-    endif()
-endforeach()
 include(cmake/CyBrydTrace.cmake)
 
 # ---------------------------------------------------------------------------
@@ -353,6 +348,15 @@ if(CYBRYD_WITH_PYTHON)
     list(APPEND _cybryd_export_targets cybryd_python)
 endif()
 
+if(CYBRYD_WITH_INTEROP)
+    # Calls between scripts across runtimes (P11): the cy.interop library and the host's publications.
+    cybryd_add_library(cybryd_interop Interop
+        SOURCES src/interop/Interop.cpp
+        DEPS cybryd_sdk)
+    target_compile_definitions(cybryd_interop PUBLIC CYBRYD_WITH_INTEROP=1)
+    list(APPEND _cybryd_export_targets cybryd_interop)
+endif()
+
 if(CYBRYD_WITH_GRAPH)
     # Graph model, palette, the 'nodal' runtime (interpreter) and the Luau transpiler (P6).
     cybryd_add_library(cybryd_graph Graph
@@ -450,6 +454,9 @@ if(CYBRYD_WITH_PYTHON)
 endif()
 if(CYBRYD_WITH_GRAPH)
     target_link_libraries(cybryd INTERFACE cybryd_graph)
+endif()
+if(CYBRYD_WITH_INTEROP)
+    target_link_libraries(cybryd INTERFACE cybryd_interop)
 endif()
 if(CYBRYD_WITH_DEBUG)
     target_link_libraries(cybryd INTERFACE cybryd_debug)
@@ -639,6 +646,12 @@ if(CYBRYD_BUILD_TESTS)
             target_compile_definitions(cybryd_example_python PRIVATE
                 CYBRYD_EXAMPLE_PYTHON_SCRIPT="${_cybryd_test_src}/examples/python/automation.py")
         endif()
+        if(CYBRYD_WITH_INTEROP)
+            # Calls between scripts across runtimes (P11): Luau -> C# with object handles, refusals, depth.
+            cybryd_add_test(cybryd_interop_tests tests/InteropTests.cpp)
+            target_link_libraries(cybryd_interop_tests PRIVATE CyBryd::Conformance)
+            set_tests_properties(cybryd_interop_tests PROPERTIES TIMEOUT 300)
+        endif()
         if(CYBRYD_WITH_LUAU AND CYBRYD_WITH_ANGELSCRIPT)
             # Both runtimes in one host and one binary: no symbol clash, both suites pass side by side.
             cybryd_add_test(cybryd_conformance_multi tests/ConformanceMulti.cpp)
@@ -715,7 +728,7 @@ if(CYBRYD_BUILD_TESTS)
     # CPython is started once per process and never finalized (by design, see PythonRuntime.h): LeakSanitizer would
     # report its interpreter state at exit. The suppressions name CPython's library and extension modules only.
     if(CYBRYD_WITH_PYTHON AND CYBRYD_SANITIZE_ADDRESS AND NOT WIN32)
-        foreach(_t IN ITEMS cybryd_conformance_python cybryd_example_python cybryd_plugin_tests)
+        foreach(_t IN ITEMS cybryd_conformance_python cybryd_example_python cybryd_plugin_tests cybryd_interop_tests)
             if(TEST ${_t})
                 set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT
                     "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan_python.supp")

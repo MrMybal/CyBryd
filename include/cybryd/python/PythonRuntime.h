@@ -78,12 +78,14 @@ struct PythonRuntimeOptions {
 [[nodiscard]] CYBRYD_PYTHON_API std::string pythonVersion();
 
 /// The `Editor` profile of docs/ExecutionPlan.md, section 4.3: every library (and types without one), the
-/// EditorCallable methods, ScriptLimits::unlimited(). For BrydHost::defineProfile.
+/// EditorCallable methods, interop calls to the scripts the host publishes (CyBryd::Interop), and
+/// ScriptLimits::unlimited(). For BrydHost::defineProfile.
 [[nodiscard]] inline ApiProfileDesc editorProfile(std::string name = "editor") {
     ApiProfileDesc desc{};
     desc.name = std::move(name);
     desc.limits = cysigyr::ScriptLimits::unlimited();
-    desc.rights = ProfileRights::AllLibraries | ProfileRights::EditorApi | ProfileRights::LiveEditing;
+    desc.rights = ProfileRights::AllLibraries | ProfileRights::EditorApi | ProfileRights::LiveEditing |
+                  ProfileRights::Interop;
     return desc;
 }
 
