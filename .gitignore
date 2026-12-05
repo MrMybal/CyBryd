@@ -33,6 +33,11 @@ Cargo.lock
 *.cytrace
 .claude/
 .codex/
+.CyDocBuild/node_modules/
+.CyDocBuild/internal/
+node_modules/
+AGENTS.md
+CLAUDE.md
 
 # Vendored prebuilt Wasmtime C API (see third_party/wasmtime/CYBRYD.md).
 !third_party/wasmtime/lib/**/*.dll

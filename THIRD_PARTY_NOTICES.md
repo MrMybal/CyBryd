@@ -69,3 +69,18 @@ Third-party code compiled into CyBryd is listed below with its license; every on
 - License: Python Software Foundation License Version 2 (PSF-2.0, permissive). Copyright (c) 2001 Python Software
   Foundation; All Rights Reserved (https://github.com/python/cpython, `LICENSE`). An editor that redistributes
   CPython ships its `LICENSE.txt`, which also lists the licenses of the libraries inside CPython's distribution.
+
+## CyInsightLib 0.1.1 (optional tracing; distributed separately)
+
+- Source: https://github.com/MrMybal/CyInsightLib, tag `v0.1.1` when fetched by CMake.
+- License: MIT. Used only with `CYBRYD_TRACE=ON`, as one shared runtime with the application.
+  Preserve the license supplied with that dependency.
+
+## CyDoc 0.2.0 (documentation only)
+
+- Source: https://github.com/MrMybal/CyDoc, tag `v0.2.0`, commit
+  `dd4e7dd2e0372871ae4540d6fb4d4508b0be5924`. MIT; the official package archive is in `.CyDocBuild/vendor/`.
+- The generated reader is distributed in `Documentation/`; generation uses marked, PrismJS and esbuild (MIT).
+  Exact build dependencies are pinned in `.CyDocBuild/package-lock.json`.
+- Full documentation-tool license texts are distributed in `Documentation/DocData/licenses/`.
+  These tools are not dependencies of the CyBryd C++ runtime.

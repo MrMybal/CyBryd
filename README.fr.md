@@ -1,55 +1,59 @@
-# CyBryd
+<table width="100%">
+  <tr>
+    <td width="300" align="left" valign="top">
+      <a href="Documentation/Documentation.html#/fr/overview">Manuel local</a><br>
+      <a href="https://github.com/MrMybal/CyBryd">Dépôt</a><br><br>
+      <sub>README</sub><br>
+      <a href="README.md">English</a> · <a href="README.fr.md">Français</a>
+    </td>
+    <td width="400" align="center" valign="middle">
+      <strong>CyBryd</strong>
+    </td>
+    <td width="300" align="right" valign="top">
+      <p><sub>Licence</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
+      <p><sub>Version</sub><br><a href="VERSION.md"><strong>0.1.0</strong></a><br><strong>Première version</strong></p>
+      <sub>Windows x64 · Linux x64 · Android arm64</sub>
+    </td>
+  </tr>
+</table>
 
-[English](README.md)
+<h1 align="center">CyBryd</h1>
 
-**CyBryd** est la couche de scripting de l'écosystème **Cyngine**. Elle expose les types réfléchis par
-[CySigyr](https://github.com/MrMybal/CySigyr) à plusieurs langages de script à la fois, à partir d'une
-seule déclaration C++, et chaque projet choisit les langages qu'il prend en charge.
+**CyBryd** est la couche de scripting de l'écosystème **Cyngine**, destinée aux développeurs de jeux, d'éditeurs et d'outils C++. Une déclaration de type réfléchie avec [CySigyr](https://github.com/MrMybal/CySigyr) expose la même API à plusieurs langages ; chaque application choisit ses runtimes.
 
-> **État : 0.1.0, la première version (phases P0 à P11 du plan).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
-> conformance et six langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
-> mathématiques et les définitions `.d.luau` générées par profil), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, activé
-> par défaut, avec le bytecode et les déclarations `.as` générées par profil) et **WebAssembly** (`CYBRYD_WITH_WASM`,
-> désactivé par défaut : modules compilés par clang, Rust et d'autres chaînes, exécutés par WAMR, Wasm3 ou Wasmtime
-> derrière une même interface, une instance par script, l'ABI CyBryd dans [guest/c/cybryd.h](guest/c/cybryd.h), des
-> SDK invités C/C++ et Rust et des bindings invités typés générés par profil) et **C#** (`CYBRYD_WITH_CSHARP`,
-> désactivé par défaut : CoreCLR sur desktop via `hostfxr`, Mono sur Android, un `AssemblyLoadContext` collectible par
-> script pour le hot-reload, sources compilées par le Roslyn du SDK dans l'éditeur et assemblies sur les appareils,
-> bindings typés avec `cybrydc codegen cs.guest` ; [CSharpRuntime.h](include/cybryd/csharp/CSharpRuntime.h)) et
-> **LuaJIT** (`CYBRYD_WITH_LUAJIT`, désactivé par défaut, x64 et arm64 : scripts Lua 5.1, un environnement isolé par
-> script, le compilateur JIT pour les contextes sans budget et l'interpréteur aux budgets exacts sinon, `ffi`
-> seulement pour les profils qui autorisent la FFI native ; [LuaJitRuntime.h](include/cybryd/luajit/LuaJitRuntime.h))
-> et, pour l'éditeur seulement, **Python** (`CYBRYD_WITH_PYTHON`, désactivé par défaut : le CPython de la machine et
-> tout son écosystème, l'API du profil en module `cyngine`, un profil `Editor` pour l'automatisation, l'import
-> d'assets et les builds, sans sandbox, refusé pour les builds shipping et Android et par le chargeur de mods ;
-> [PythonRuntime.h](include/cybryd/python/PythonRuntime.h)).
-> Ils se lient côte à côte dans un même binaire, Luau et LuaJIT compris, et avec **Interop** (`CYBRYD_WITH_INTEROP`,
-> désactivé par défaut) les scripts appellent les exports des scripts que l'hôte publie, d'un langage à l'autre
-> (`Interop.find("inventory", "addItem")` depuis Luau, LuaJIT ou Python, vers un script de n'importe quel runtime),
-> avec seulement des valeurs et des handles d'objets, le profil de l'appelant vérifié
-> ([Interop.h](include/cybryd/interop/Interop.h)). Les cibles de génération sont enregistrables, l'outil **`cybrydc`** compile les scripts et les exécute, et
-> les **bindings statiques** (appels C++ sans `Variant`, générés au build par `cybryd_add_static_bindings()`) donnent
-> les mêmes résultats que le chemin dynamique.
-> Les runtimes se chargent en **plugins** derrière un descripteur C qui refuse proprement un build incompatible
-> ([Plugin.h](include/cybryd/core/Plugin.h)), et les **mods** (`mod.cybryd.json`) s'exécutent isolés, une VM ou une
-> instance par mod sous le profil accordé par l'hôte ([Mod.h](include/cybryd/core/Mod.h), `cybrydc mod check`).
-> Les **graphes nodaux** (`CYBRYD_WITH_GRAPH`, activé par défaut) s'exécutent dans le runtime `nodal`, interprétés ou
-> transpilés en Luau avec le même comportement, des erreurs qui pointent leur nœud, et se modifient pendant que le
-> jeu tourne ([Graph.h](include/cybryd/graph/Graph.h), [NodalRuntime.h](include/cybryd/graph/NodalRuntime.h) ; la
-> palette de nœuds d'un profil avec `cybrydc codegen graph.palette`).
-> Les scripts Luau, AngelScript et les graphes se **déboguent** depuis VS Code ou tout client DAP
-> (`CYBRYD_WITH_DEBUG` : [DapServer.h](include/cybryd/debug/DapServer.h), `cybrydc debug`,
-> [tools/vscode-cybryd](tools/vscode-cybryd)) : points d'arrêt, pas à pas, pause, piles d'appels, variables et
-> espions, pendant que l'application continue de tourner ; avec `CYBRYD_TRACE`, leurs appels, chargements,
-> statistiques et diagnostics vont dans la capture CyInsightLib de l'application, et les scripts ajoutent leurs
-> propres portées et compteurs via `cy.insight` ([Trace.h](include/cybryd/sdk/Trace.h)).
-> Voir [docs/Architecture.md](docs/Architecture.md), [docs/ExecutionPlan.md](docs/ExecutionPlan.md) et
-> [VERSION.md](VERSION.md) (contenu de la 0.1.0 et ses limites connues).
+> **0.1.0 · Première version** — Les phases P0 à P11 sont implémentées. Consultez les [changements et limites connues](VERSION.md) et le [suivi des problèmes](https://github.com/MrMybal/CyBryd/issues) avant intégration.
 
-- Licence : MIT. Plateformes : Windows x64, Linux x64, Android arm64. C++20, CMake 3.24+.
-- Dépend de CySokl 0.3.1 et CySigyr 0.2.1 (validé avec CySkalyr 0.12.0 et CyKive 0.5.0).
+## Utiliser CyBryd
 
-## Compiler
+Déclarez les types avec CySigyr, regroupez l'API en bibliothèques versionnées et accordez aux profils les bibliothèques, droits et limites nécessaires. Un `BrydHost` enregistre les runtimes et charge chaque script sous le profil choisi.
+
+- **Langages** : Luau, AngelScript et graphes nodaux par défaut ; LuaJIT, WebAssembly (WAMR, Wasm3, Wasmtime), C# et Python en option. Python est réservé à l'éditeur et aux outils ; C# et Python exécutent du code de confiance.
+- **Bindings** : définitions d'éditeur, SDK invités C/C++ et Rust, bindings C# et Python, appels statiques C++ générés au build.
+- **Contenu** : plugins de runtime, mods isolés par contexte, graphes interprétés ou transpilés en Luau et modification à chaud selon les droits du profil.
+- **Outils** : `cybrydc`, débogage DAP de Luau/AngelScript/graphes, traces CyInsightLib et appels synchrones entre exports de scripts avec Interop.
+
+Le [manuel bilingue](Documentation/Documentation.html#/fr/overview) couvre compilation, profils, runtimes, génération, mods, graphes et intégration. Après récupération des sources, ouvrez **`Documentation/Documentation.html`** directement, en conservant `DocData/` à côté ; aucun serveur n'est nécessaire. GitHub affiche le fichier HTML comme une source, sans exécuter le lecteur.
+
+---
+
+## Installation
+
+La bibliothèque se compile depuis les sources. Prérequis : **C++20**, **CMake 3.24+**, **Python 3**, paquets CMake installés de **CySokl 0.3.1** et **CySigyr 0.2.1**, avec les bindings de script. Les paquets de référence utilisent aussi CySkalyr 0.12.0 et CyKive 0.5.0.
+
+Les notes de version consignent les validations Windows x64, Linux x86_64 et Android arm64-v8a. Les combinaisons partagées Linux/Android et les autres limites sont détaillées dans [VERSION.md](VERSION.md).
+
+## Sources et compilation
+
+```sh
+git clone https://github.com/MrMybal/CyBryd.git
+cd CyBryd
+python scripts/build.py --install-prefix build/install
+```
+
+Le script trouve les dépendances dans les préfixes installés des dépôts voisins, configure, compile et lance les tests. `--prefix` ou `CYBRYD_DEPS_PREFIX` sélectionne un préfixe unique. L'intégration utilise `find_package(CyBryd 0.1 CONFIG REQUIRED)` et `CyBryd::CyBryd`.
+
+<details>
+<summary>Options de compilation, runtimes et plateformes</summary>
 
 ```sh
 python scripts/build.py                 # Release, tests, ctest (Windows : trouve Visual Studio seul)
@@ -105,3 +109,37 @@ Un projet construit son propre `cybrydc` avec sa réflexion (voir `include/cybry
 ```cmake
 cybryd_add_static_bindings(MyGame GENERATOR mygame_cybrydc PROFILE Gameplay LIBRARIES cy.math)
 ```
+
+</details>
+
+---
+
+## Licence
+
+CyBryd est sous [licence MIT](LICENSE). Conservez les [notices complètes des composants tiers](THIRD_PARTY_NOTICES.md) et les textes fournis par chaque dépendance.
+
+| Bibliothèque · source | Licence · conditions | Utilisation / périmètre |
+| --- | --- | --- |
+| [CySokl 0.3.1](https://github.com/MrMybal/CySokl), [CySigyr 0.2.1](https://github.com/MrMybal/CySigyr) | [MIT](THIRD_PARTY_NOTICES.md) | Paquets C++ requis, distribués séparément |
+| [CySkalyr 0.12.0](https://github.com/MrMybal/CySkalyr), [CyKive 0.5.0](https://github.com/MrMybal/CyKive) | MIT | Dépendances selon la configuration de CySigyr |
+| [Luau 0.748](https://github.com/luau-lang/luau) | [MIT](third_party/luau/LICENSE.txt) · [Lua](third_party/luau/lua_LICENSE.txt) | Runtime par défaut |
+| [AngelScript 2.39.0](https://www.angelcode.com/angelscript/) | [zlib](third_party/angelscript/LICENSE.txt) | Runtime par défaut et extensions sélectionnées |
+| [LuaJIT 2.1.1795877850](https://github.com/LuaJIT/LuaJIT) | [MIT / Lua](third_party/luajit/COPYRIGHT) | Runtime optionnel |
+| [WAMR 2.4.6](https://github.com/bytecodealliance/wasm-micro-runtime) | [Apache-2.0 + LLVM](third_party/wamr/LICENSE) · [Attributions](third_party/wamr/ATTRIBUTIONS.md) | Moteur Wasm optionnel |
+| [Wasm3 0.9.0](https://github.com/wasm3/wasm3) | [MIT](third_party/wasm3/LICENSE) | Moteur Wasm optionnel |
+| [Wasmtime 51.0.0](https://github.com/bytecodealliance/wasmtime) | [Apache-2.0 + LLVM](third_party/wasmtime/LICENSE) | Moteur Wasm précompilé optionnel |
+| [.NET / Roslyn](https://github.com/dotnet/runtime) | [MIT et notices](THIRD_PARTY_NOTICES.md) | Hôte C# et compilateur optionnels ; pack Mono sur Android |
+| [CPython 3.10+](https://github.com/python/cpython) | [PSF-2.0](THIRD_PARTY_NOTICES.md) | Interpréteur optionnel, éditeur uniquement |
+| [CyInsightLib 0.1.1](https://github.com/MrMybal/CyInsightLib) | [MIT](THIRD_PARTY_NOTICES.md) | Traces optionnelles ; runtime partagé par le processus |
+| [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc/tree/v0.2.0) | [MIT](Documentation/DocData/licenses/cydoc.txt) | Lecteur et génération de documentation |
+| [marked](https://github.com/markedjs/marked), [PrismJS](https://github.com/PrismJS/prism), [esbuild](https://github.com/evanw/esbuild) | [MIT](Documentation/DocData/licenses/) | Génération de documentation uniquement |
+
+Ce tableau est un index des licences, sans remplacer les notices complètes.
+
+## Références
+
+- [Manuel](Documentation/Documentation.html#/fr/overview)
+- [Architecture](docs/Architecture.md)
+- [Plan de conception](docs/ExecutionPlan.md)
+- [Notes de version](VERSION.md)
+- [Dépôt et problèmes](https://github.com/MrMybal/CyBryd)

@@ -10,7 +10,7 @@
 > complete specification, decisions and roadmap live in [ExecutionPlan.md](ExecutionPlan.md) (French).
 
 CyBryd is the scripting layer of the Cyngine ecosystem. It embeds the script languages that
-[CySigyr](../../CySigyr) deliberately leaves out, and exposes the types reflected by CySigyr to all of
+[CySigyr](https://github.com/MrMybal/CySigyr) deliberately leaves out, and exposes the types reflected by CySigyr to all of
 them at once, from a single C++ declaration. Every language is an optional module; new languages and
 visual (nodal) systems are added as plugins through the same SDK the built-in languages use.
 
