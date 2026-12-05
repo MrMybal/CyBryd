@@ -324,7 +324,7 @@ CYBRYD_TEST(Mod_Refusals) {
     policy.grantableProfiles = {"Bare"};
     ModLoader loader(f.host, policy);
     (void)loader.add(modMemory("builtin:m.runtime2", Files{{"mod.cybryd.json",
-        R"({"id":"m.runtime2","version":"1","runtimes":["luau","python"],"entryPoints":[{"file":"main.luau"}]})"},
+        R"({"id":"m.runtime2","version":"1","runtimes":["luau","ruby"],"entryPoints":[{"file":"main.luau"}]})"},
         {"main.luau", std::string(kOkScript)}}));
     (void)loader.add(luauMod("m.nolib", R"("libraries": {"cy.nope": "^1.0"})"));
     (void)loader.add(luauMod("m.libversion", R"("libraries": {"cy.test": "^2.0"})"));
@@ -349,8 +349,8 @@ CYBRYD_TEST(Mod_Refusals) {
     (void)loader.add(modMemory("builtin:m.unlisted", Files{{"mod.cybryd.json",
         R"({"id":"m.unlisted","version":"1","entryPoints":[{"file":"main.luau"}]})"},
         {"main.luau", std::string(kOkScript)}}));
-    (void)loader.add(modMemory("builtin:m.unknownext", Files{{"mod.cybryd.json", manifest("m.unknownext", {}, "a.py")},
-                                                              {"a.py", "print(1)"}}));
+    (void)loader.add(modMemory("builtin:m.unknownext", Files{{"mod.cybryd.json", manifest("m.unknownext", {}, "a.rb")},
+                                                              {"a.rb", "puts 1"}}));
     (void)loader.add(luauMod("m.syntax", {}, "function onLoad( return 1 end"));
     const Status dup = loader.add(luauMod("m.bareok"));
     CYBRYD_CHECK(dup.code() == ErrorCode::AlreadyExists);
@@ -361,7 +361,7 @@ CYBRYD_TEST(Mod_Refusals) {
     CYBRYD_CHECK(order.size() == 1 && order[0] == "m.bareok");
     CYBRYD_CHECK(record(loader, "m.bareok").state == ModState::Ready);
     CYBRYD_CHECK(record(loader, "m.bareok").grantedProfile == "Bare");
-    CYBRYD_CHECK(refusedWith(loader, "m.runtime2", ErrorCode::NotFound, "runtime 'python'"));
+    CYBRYD_CHECK(refusedWith(loader, "m.runtime2", ErrorCode::NotFound, "runtime 'ruby'"));
     CYBRYD_CHECK(refusedWith(loader, "m.nolib", ErrorCode::NotFound, "'cy.nope' is not declared"));
     CYBRYD_CHECK(refusedWith(loader, "m.libversion", ErrorCode::VersionMismatch, "1.2.0"));
     CYBRYD_CHECK(refusedWith(loader, "m.admin", ErrorCode::PermissionDenied, "'Admin' is not granted"));
@@ -444,6 +444,19 @@ CYBRYD_TEST(Mod_NoNativeAccessInModProfiles) {
     CYBRYD_CHECK(refusedWith(loader, "m.ffi", ErrorCode::PermissionDenied, "never granted to mods"));
     CYBRYD_CHECK(refusedWith(loader, "m.files", ErrorCode::PermissionDenied, "never granted to mods"));
     CYBRYD_CHECK(refusedWith(loader, "m.network", ErrorCode::PermissionDenied, "never granted to mods"));
+}
+
+CYBRYD_TEST(Mod_NeverRunsPython) {
+    Host f;
+    CYBRYD_REQUIRE(f.ok);
+    // Refused whether the host has the Python runtime or not: CPython has no sandbox.
+    ModLoader loader(f.host);
+    CYBRYD_CHECK(loader.add(modMemory("builtin:m.py", Files{
+        {"mod.cybryd.json", R"({"id":"m.py","version":"1","runtimes":["python"],
+                               "entryPoints":[{"file":"main.py","export":"onLoad"}]})"},
+        {"main.py", "def onLoad():\n    return 3\n"}})).ok());
+    (void)loader.check(/*compile=*/false);
+    CYBRYD_CHECK(refusedWith(loader, "m.py", ErrorCode::PermissionDenied, "never mods"));
 }
 
 CYBRYD_TEST(Mod_FailedLoadRefusesDependents) {

@@ -29,7 +29,7 @@ option(CYBRYD_WITH_ANGELSCRIPT "AngelScript runtime (third_party/angelscript)" O
 option(CYBRYD_WITH_WASM "Wasm runtime (engines: WAMR, Wasm3, Wasmtime)" OFF)
 option(CYBRYD_WITH_CSHARP "C# runtime (CoreCLR on desktop, Mono on Android; building needs the .NET 8 SDK)" OFF)
 option(CYBRYD_WITH_LUAJIT "LuaJIT runtime (third_party/luajit; x64 and arm64)" OFF)
-option(CYBRYD_WITH_PYTHON "CPython runtime (editor and tools only)" OFF)
+option(CYBRYD_WITH_PYTHON "CPython runtime (editor and tools only; links the CPython 3.10+ of the machine)" OFF)
 option(CYBRYD_WITH_GRAPH "Nodal graph core and the 'nodal' runtime" ON)
 option(CYBRYD_WITH_INTEROP "Direct calls between runtimes" OFF)
 option(CYBRYD_WITH_DEBUG "Debug Adapter Protocol server (editor)" OFF)
@@ -47,11 +47,6 @@ option(CYBRYD_PLUGINS "Dynamic loading of language plugins; with CYBRYD_BUILD_SH
 option(CYBRYD_ALLOW_NATIVE_MODS "Allow mods with native code (not sandboxed), with the host's consent (ModPolicy)" OFF)
 option(CYBRYD_INSTALL "Generate install and find_package(CyBryd) export rules" ${PROJECT_IS_TOP_LEVEL})
 
-foreach(_lang IN ITEMS PYTHON)
-    if(CYBRYD_WITH_${_lang})
-        message(FATAL_ERROR "CYBRYD_WITH_${_lang}: this runtime is not implemented yet (see docs/ExecutionPlan.md, section 14)")
-    endif()
-endforeach()
 foreach(_mod IN ITEMS INTEROP)
     if(CYBRYD_WITH_${_mod})
         message(FATAL_ERROR "CYBRYD_WITH_${_mod}: this module is not implemented yet (see docs/ExecutionPlan.md, section 14)")
@@ -338,6 +333,26 @@ if(CYBRYD_WITH_CSHARP)
     list(APPEND _cybryd_export_targets cybryd_csharp)
 endif()
 
+if(CYBRYD_WITH_PYTHON)
+    # Refuses Android and shipping builds (CySigyr without editor metadata), finds CPython.
+    include(cmake/CyBrydPython.cmake)
+    cybryd_embed_text("${CMAKE_CURRENT_SOURCE_DIR}/src/python/cyngine.py"
+                      "${CMAKE_CURRENT_BINARY_DIR}/cybryd_python/CyngineSource.h" kCyngineSource)
+    cybryd_add_library(cybryd_python Python
+        SOURCES
+            src/python/PythonRuntime.cpp
+            src/python/PythonCompiler.cpp
+            src/python/PythonStubs.cpp
+        DEPS cybryd_sdk)
+    target_link_libraries(cybryd_python PRIVATE Python3::Python)
+    target_include_directories(cybryd_python PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/cybryd_python")
+    target_compile_definitions(cybryd_python PUBLIC CYBRYD_WITH_PYTHON=1)
+    if(CYBRYD_PYTHON_HOME)
+        target_compile_definitions(cybryd_python PRIVATE CYBRYD_PYTHON_HOME="${CYBRYD_PYTHON_HOME}")
+    endif()
+    list(APPEND _cybryd_export_targets cybryd_python)
+endif()
+
 if(CYBRYD_WITH_GRAPH)
     # Graph model, palette, the 'nodal' runtime (interpreter) and the Luau transpiler (P6).
     cybryd_add_library(cybryd_graph Graph
@@ -378,13 +393,14 @@ endif()
 # builds: a plugin shares the host's CyBryd and CySigyr. Not linked by anything; installed in <libdir>/cybryd/plugins.
 set(_cybryd_plugin_targets)
 if(CYBRYD_PLUGINS AND CYBRYD_BUILD_SHARED)
-    foreach(_rt IN ITEMS luau luajit angelscript wasm csharp)
+    foreach(_rt IN ITEMS luau luajit angelscript wasm csharp python)
         if(TARGET cybryd_${_rt})
             set(_src_luau LuauPlugin.cpp)
             set(_src_luajit LuaJitPlugin.cpp)
             set(_src_angelscript AngelScriptPlugin.cpp)
             set(_src_wasm WasmPlugin.cpp)
             set(_src_csharp CSharpPlugin.cpp)
+            set(_src_python PythonPlugin.cpp)
             add_library(cybryd_${_rt}_plugin MODULE src/plugins/${_src_${_rt}})
             cybryd_apply_compiler_flags(cybryd_${_rt}_plugin)
             target_link_libraries(cybryd_${_rt}_plugin PRIVATE cybryd_${_rt})
@@ -399,6 +415,12 @@ if(CYBRYD_PLUGINS AND CYBRYD_BUILD_SHARED)
                 add_custom_command(TARGET cybryd_wasm_plugin POST_BUILD
                     COMMAND ${CMAKE_COMMAND} -E copy_if_different
                         "$<TARGET_FILE:cybryd_wasm_wasmtime_api>" "$<TARGET_FILE_DIR:cybryd_wasm_plugin>"
+                    VERBATIM)
+            endif()
+            if(WIN32 AND _rt STREQUAL "python" AND EXISTS "${CYBRYD_PYTHON_DLL}")
+                add_custom_command(TARGET cybryd_python_plugin POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${CYBRYD_PYTHON_DLL}" "$<TARGET_FILE_DIR:cybryd_python_plugin>"
                     VERBATIM)
             endif()
         endif()
@@ -422,6 +444,9 @@ if(CYBRYD_WITH_WASM)
 endif()
 if(CYBRYD_WITH_CSHARP)
     target_link_libraries(cybryd INTERFACE cybryd_csharp)
+endif()
+if(CYBRYD_WITH_PYTHON)
+    target_link_libraries(cybryd INTERFACE cybryd_python)
 endif()
 if(CYBRYD_WITH_GRAPH)
     target_link_libraries(cybryd INTERFACE cybryd_graph)
@@ -476,10 +501,10 @@ if(CYBRYD_BUILD_TESTS)
         endif()
     endfunction()
 
-    # DLLs the tests load from outside the build tree: the sanitizer runtime, Wasmtime.
+    # DLLs the tests load from outside the build tree: the sanitizer runtime, Wasmtime, CPython.
     function(cybryd_test_path test)
         set(_mods)
-        foreach(_d IN ITEMS ${CYBRYD_CLANG_RT_DIR} ${CYBRYD_WASMTIME_RUNTIME_DIR})
+        foreach(_d IN ITEMS ${CYBRYD_CLANG_RT_DIR} ${CYBRYD_WASMTIME_RUNTIME_DIR} ${CYBRYD_PYTHON_RUNTIME_DIR})
             list(APPEND _mods "PATH=path_list_prepend:${_d}")
         endforeach()
         if(CYBRYD_TRACE)
@@ -556,7 +581,7 @@ if(CYBRYD_BUILD_TESTS)
                     if(WIN32 AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
                         set(_prepend "--modify$<SEMICOLON>PATH=path_list_prepend:")
                         set(_mods)
-                        foreach(_d IN ITEMS ${CYBRYD_CLANG_RT_DIR} ${CYBRYD_WASMTIME_RUNTIME_DIR})
+                        foreach(_d IN ITEMS ${CYBRYD_CLANG_RT_DIR} ${CYBRYD_WASMTIME_RUNTIME_DIR} ${CYBRYD_PYTHON_RUNTIME_DIR})
                             string(APPEND _mods "${_prepend}${_d}$<SEMICOLON>")
                         endforeach()
                         if(CYBRYD_TRACE)
@@ -604,6 +629,16 @@ if(CYBRYD_BUILD_TESTS)
                     CYBRYD_EXAMPLE_CSHARP_SCRIPT="${_cybryd_cs_assembly_dir}/hello.dll")
             endif()
         endif()
+        if(CYBRYD_WITH_PYTHON)
+            # The suite, Python-specific tests, and the editor automation example (the P10 acceptance test).
+            cybryd_add_test(cybryd_conformance_python tests/ConformancePython.cpp)
+            target_link_libraries(cybryd_conformance_python PRIVATE CyBryd::Conformance)
+            target_compile_definitions(cybryd_conformance_python PRIVATE
+                CYBRYD_PYTHON_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/python")
+            cybryd_add_test(cybryd_example_python examples/python/PythonEditorExample.cpp)
+            target_compile_definitions(cybryd_example_python PRIVATE
+                CYBRYD_EXAMPLE_PYTHON_SCRIPT="${_cybryd_test_src}/examples/python/automation.py")
+        endif()
         if(CYBRYD_WITH_LUAU AND CYBRYD_WITH_ANGELSCRIPT)
             # Both runtimes in one host and one binary: no symbol clash, both suites pass side by side.
             cybryd_add_test(cybryd_conformance_multi tests/ConformanceMulti.cpp)
@@ -641,7 +676,7 @@ if(CYBRYD_BUILD_TESTS)
                 GENERATOR ${_cybryd_static_generator}
                 PROFILE conf.full
                 NAME conf_static
-                RUNTIME_PATH ${CYBRYD_WASMTIME_RUNTIME_DIR})
+                RUNTIME_PATH ${CYBRYD_WASMTIME_RUNTIME_DIR} ${CYBRYD_PYTHON_RUNTIME_DIR})
             target_compile_definitions(cybryd_static_tests PRIVATE
                 CYBRYD_LUAU_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/luau"
                 CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/angelscript")
@@ -674,7 +709,18 @@ if(CYBRYD_BUILD_TESTS)
             $<$<TARGET_EXISTS:cybryd_luau_plugin>:CYBRYD_TEST_LUAU_SCRIPTS="${_cybryd_test_src}/tests/conformance/luau">
             $<$<TARGET_EXISTS:cybryd_luajit_plugin>:CYBRYD_TEST_LUAJIT_SCRIPTS="${_cybryd_test_src}/tests/conformance/luajit">
             $<$<TARGET_EXISTS:cybryd_angelscript_plugin>:CYBRYD_TEST_ANGELSCRIPT_SCRIPTS="${_cybryd_test_src}/tests/conformance/angelscript">
+            $<$<TARGET_EXISTS:cybryd_python_plugin>:CYBRYD_TEST_PYTHON_SCRIPTS="${_cybryd_test_src}/tests/conformance/python">
             $<$<TARGET_EXISTS:cybryd_wasm_plugin>:CYBRYD_TEST_HAVE_WASM_PLUGIN=1>)
+    endif()
+    # CPython is started once per process and never finalized (by design, see PythonRuntime.h): LeakSanitizer would
+    # report its interpreter state at exit. The suppressions name CPython's library and extension modules only.
+    if(CYBRYD_WITH_PYTHON AND CYBRYD_SANITIZE_ADDRESS AND NOT WIN32)
+        foreach(_t IN ITEMS cybryd_conformance_python cybryd_example_python cybryd_plugin_tests)
+            if(TEST ${_t})
+                set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT
+                    "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan_python.supp")
+            endif()
+        endforeach()
     endif()
 
     # Debugging (P7): asynchronous stops in each runtime, the DAP server when CYBRYD_WITH_DEBUG is on.

@@ -1,0 +1,6 @@
+# CyBryd - tests/lsan_python.supp
+# LeakSanitizer suppressions for the tests that start CPython (CMakeLists.txt, CYBRYD_WITH_PYTHON with
+# CYBRYD_SANITIZE_ADDRESS). CPython is started once per process and never finalized (include/cybryd/python/
+# PythonRuntime.h): its interpreter state and extension modules are still allocated at exit, by design.
+leak:libpython3
+leak:/lib-dynload/

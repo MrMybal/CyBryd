@@ -498,6 +498,19 @@ reste (ABI, table d'objets, appels, signaux, chargement, rechargement à chaud) 
 * Pas de sandbox ni de quotas (CPython ne le permet pas sérieusement) : c'est accepté car l'éditeur est
   un environnement de confiance.
 * `CYBRYD_WITH_PYTHON` est **refusé par CMake** dans les presets shipping et Android.
+* **Réalisé en P10** (CPython 3.10 ou plus récent, celui de la machine, lié et non embarqué) :
+  * API C de CPython, sans nanobind : le module natif `_cyngine` et le module `cyngine` (Python, embarqué dans la
+    bibliothèque) résolvent l'API du profil par nom à l'usage (`cyngine.Counter()`, `c.add(5)`,
+    `c.changed.connect(fn)`, arguments nommés). Même objet C++, même objet Python ; énumérations en `IntEnum` ;
+    valeurs maths en tuples immuables. `cybrydc codegen python.stubs` produit `cyngine.pyi` pour les éditeurs.
+  * Un CPython par processus, démarré au premier chargement et jamais finalisé (CPython ne redémarre pas de façon
+    fiable) ; un éditeur qui embarque déjà CPython garde son interpréteur. Le GIL n'est tenu que pendant les appels
+    venus de CyBryd ; chaque script est un module à part (hors `sys.modules`).
+  * Refus : CMake refuse l'option pour Android et les autres systèmes d'appareils, et contre un CySigyr sans
+    métadonnées éditeur (build shipping) ; `ModLoader` refuse le runtime `python` quelle que soit la politique.
+    Les limites d'un contexte ne sont pas appliquées ; un profil qui en pose reçoit un avertissement
+    (`python:limits`). Profil `Editor` prêt à l'emploi : `python::editorProfile()`.
+  * Artefact : `.pyc` au format de CPython, lié à sa version mineure (refusé avec `python:bytecode` sinon).
 
 ### 6.8 Haxe
 
@@ -803,7 +816,9 @@ d'expressions arbitraires ; points d'arrêt dans les graphes transpilés et les 
 
 Chaque phase se termine par sa validation (tests + conformance) sur Windows, Linux et Android.
 
-> **État au 2026-12-05** : P9 (LuaJIT) est validée sur Windows, Linux et Android (Quest 3), Luau et LuaJIT liés
+> **État au 2026-12-05** : P10 (Python, éditeur uniquement) est validée sur Windows et Linux (pas d'Android, par
+> conception) : un script d'automatisation éditeur importe, renomme et étiquette des assets puis lance un build.
+> P9 (LuaJIT) est validée sur Windows, Linux et Android (Quest 3), Luau et LuaJIT liés
 > dans un même binaire. P8 (C#) est validée sur Windows et Linux (CoreCLR) et sur Android (Mono, Quest 3). P0 à
 > P7 sont validées sur Windows, sur Linux (WSL Ubuntu 24.04, GCC 13 et Clang 18, statique, partagé, trace,
 > ASan/UBSan) et sur Android (NDK 27.2, arm64-v8a, tests exécutés sur un Quest 3 par `scripts/build_android.py
@@ -864,6 +879,7 @@ Chaque phase se termine par sa validation (tests + conformance) sur Windows, Lin
 | Objets C++ détruits pendant qu'un script les référence | accès mémoire invalide | `ObjectTable` générationnelle, crochet de destruction |
 | Wasm3 peu maintenu | failles non corrigées | WAMR par défaut, Wasm3 optionnel |
 | Poids de .NET sur Android | taille, démarrage | NativeAOT, module optionnel |
+| Version de CPython de l'éditeur différente de celle du build | `.pyc` refusés, extension incompatible | `.pyc` recompilés depuis les sources ; CPython lié est celui trouvé par CMake, `pythonVersion()` le donne |
 | Quotas imprécis (LuaJIT, certains moteurs Wasm) | sandbox plus faible | capacités annoncées, conformance, profil `Mod` limité aux runtimes fiables |
 | Bytecode non fiable | exécution de code arbitraire | interdit pour les mods (§ 9.3) |
 | `AttributeSet` retiré en shipping | bibliothèques vides en shipping | registre CyBryd indépendant des attributs (§ 4.2) |

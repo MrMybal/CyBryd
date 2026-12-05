@@ -25,6 +25,7 @@ constexpr usize kMaxManifestBytes = 1u << 20;
 constexpr usize kDiskFileLimit = 64u << 20;
 constexpr std::string_view kWasmRuntime = "wasm";
 constexpr std::string_view kNativeRuntime = "native";
+constexpr std::string_view kPythonRuntime = "python"; ///< not sandboxed: the editor's, never a mod's
 
 void setDetail(std::string* detail, std::string text) {
     if (detail != nullptr) {
@@ -573,6 +574,11 @@ void ModLoader::checkOne(ModRecord& mod, bool compile) {
     for (const std::string& runtime : m.runtimes) {
         if (runtime == kNativeRuntime) {
             refuseNative({});
+            return;
+        }
+        if (runtime == kPythonRuntime) {
+            refuse(mod, Status(ErrorCode::PermissionDenied, "Mods never run Python"),
+                   "Python is not sandboxed: it runs editor scripts, never mods");
             return;
         }
         if (host_.findRuntime(runtime) == nullptr) {

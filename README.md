@@ -6,8 +6,8 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) to several script languages at once, from a single C++
 declaration, and lets each project choose which languages it supports.
 
-> **Status: phase P9 (LuaJIT).** The core (host, API libraries and profiles, object handles, binder), the
-> conformance suite and five languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
+> **Status: phase P10 (Python).** The core (host, API libraries and profiles, object handles, binder), the
+> conformance suite and six languages are in place: **Luau** (`CYBRYD_WITH_LUAU`, on by default, with math values and
 > `.d.luau` definitions generated per profile), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, on by default, with
 > bytecode and `.as` declarations generated per profile) and **WebAssembly** (`CYBRYD_WITH_WASM`, off by default:
 > modules built with clang, Rust and other toolchains, run by WAMR, Wasm3 or Wasmtime behind one interface, one
@@ -18,7 +18,11 @@ declaration, and lets each project choose which languages it supports.
 > `cybrydc codegen cs.guest`; [CSharpRuntime.h](include/cybryd/csharp/CSharpRuntime.h)) and **LuaJIT**
 > (`CYBRYD_WITH_LUAJIT`, off by default, x64 and arm64: Lua 5.1 scripts, one sandboxed environment per script, the
 > JIT compiler for contexts without budgets and the interpreter with exact budgets otherwise, `ffi` only for
-> profiles that allow native FFI; [LuaJitRuntime.h](include/cybryd/luajit/LuaJitRuntime.h)). They link side by side
+> profiles that allow native FFI; [LuaJitRuntime.h](include/cybryd/luajit/LuaJitRuntime.h)) and, for the editor
+> only, **Python** (`CYBRYD_WITH_PYTHON`, off by default: the CPython of the machine with its whole ecosystem, the
+> profile's API as the `cyngine` module, an `Editor` profile for automation, asset import and builds, no sandbox,
+> refused for shipping and Android builds and by the mod loader; [PythonRuntime.h](include/cybryd/python/PythonRuntime.h)).
+> They link side by side
 > in one binary, Luau and LuaJIT included. Code generation targets are
 > registrable, the **`cybrydc`** tool compiles scripts and runs them, and **static bindings** (C++ calls without
 > `Variant`, generated at build time with `cybryd_add_static_bindings()`) give the same results as the dynamic path.
@@ -50,6 +54,7 @@ python scripts/build.py -D CYBRYD_WITH_ANGELSCRIPT=OFF   # without AngelScript
 python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wasm: WAMR, Wasm3 and Wasmtime
 python scripts/build.py -D CYBRYD_WITH_CSHARP=ON   # C# (needs the .NET 8 SDK or later)
 python scripts/build.py -D CYBRYD_WITH_LUAJIT=ON   # LuaJIT (x64 and arm64)
+python scripts/build.py -D CYBRYD_WITH_PYTHON=ON   # Python, editor only (needs CPython 3.10+ with its headers)
 python3 scripts/build.py --compiler g++   # Linux (also clang++), dependencies from build/install-linux[-shared]
 python scripts/build_android.py --run-tests   # Android arm64-v8a (NDK), tests run on the device through adb
 ```
@@ -74,6 +79,11 @@ LuaJIT is built from `third_party/luajit` by CMake: its build tools (minilua, bu
 machine, also when cross-compiling (`CYBRYD_LUAJIT_HOST_C_COMPILER` names their compiler; by default the target's
 compiler natively, else one found on the machine). A context with an instruction, time or call depth budget runs
 in LuaJIT's interpreter with a count hook, so its budgets hold; a context without one runs compiled code.
+
+Python links the CPython 3.10 or later found by CMake (`Python3_ROOT_DIR` picks one; on Linux the `python3-dev`
+package): an editor running Python scripts needs that CPython, and its `.pyc` files load only on the same minor
+version. CMake refuses `CYBRYD_WITH_PYTHON` for Android and against a CySigyr built without editor metadata.
+Python scripts are trusted code: no sandbox, no quotas, never mods.
 
 `CYBRYD_PLUGINS` (ON) enables dynamic plugin loading (in shared builds each runtime is also built as a plugin
 module); `CYBRYD_ALLOW_NATIVE_MODS` (OFF) is reserved for native mods, not implemented yet.

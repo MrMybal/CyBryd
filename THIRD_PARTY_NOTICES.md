@@ -61,4 +61,11 @@ Third-party code compiled into CyBryd is listed below with its license; every on
   https://github.com/dotnet/roslyn). An application that ships the Mono runtime pack ships its notices
   (`LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` of the pack, copied into `csharp/runtime` with it).
 
-Script engines added by later phases (CPython) are listed here with their licenses when they are added.
+## CPython (linked when `CYBRYD_WITH_PYTHON=ON`; not in the source tree)
+
+- CyBryd's Python runtime links the CPython 3.10 or later installed on the machine (`pythonXY.dll` /
+  `libpython3.XY.so`, found by CMake); nothing of CPython is vendored. On Windows the build copies `pythonXY.dll`
+  beside the `python` plugin. Not modified. Editor and tools only: never in shipping builds nor on devices.
+- License: Python Software Foundation License Version 2 (PSF-2.0, permissive). Copyright (c) 2001 Python Software
+  Foundation; All Rights Reserved (https://github.com/python/cpython, `LICENSE`). An editor that redistributes
+  CPython ships its `LICENSE.txt`, which also lists the licenses of the libraries inside CPython's distribution.

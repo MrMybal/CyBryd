@@ -503,3 +503,49 @@ Phase P9 (LuaJIT), 2026-12-05. Bundles LuaJIT 2.1.1795877850 (MIT).
   exceed; each now runs under a profile of its own without a time budget.
 - Not done in P9: LuaJIT debugging through `IScriptDebugHook` (no breakpoints; `debugger` capability not announced);
   tracing scopes from LuaJIT scripts; 32-bit targets.
+
+Phase P10 (Python), 2026-12-05. Links the CPython 3.10+ installed on the machine (PSF license); nothing of CPython
+is vendored.
+
+- Added: `CyBryd::Python` (`CYBRYD_WITH_PYTHON`, off by default; editor and tools only) with `createPythonRuntime()`,
+  `createPythonCompiler()`, `pythonStubsTarget()`, `pythonVersion()`, `PythonRuntimeOptions` (PYTHONHOME, folders
+  put in front of `sys.path`, bytecode) and `python::editorProfile()` (the `Editor` profile of the plan: every
+  library, `EditorApi` and `LiveEditing` rights, `ScriptLimits::unlimited()`), and the `python` plugin (`.py`).
+  `cmake/CyBrydPython.cmake` finds CPython (`Python3` `Development.Embed`) and refuses to configure for Android and
+  other device systems, and against a CySigyr built without editor metadata (a shipping build). On Windows the
+  build copies `pythonXY.dll` beside the plugin and puts CPython's folder on the tests' `PATH`.
+- Runtime: one CPython per process, started by the first load or compile and never finalized; a host process that
+  already runs CPython (an editor embedding it) keeps its interpreter. The GIL is held only during calls from
+  CyBryd. Each script is a module of its own (not in `sys.modules`): its exports are the callables at its top level.
+  `import cyngine` gives the profile's API, resolved by name when used (`cyngine.Counter()`, `c.add(5)`,
+  `c.value = 3`, `c.changed.connect(fn)`, `cyngine.Mode.Run`, keyword arguments by parameter name); anything
+  outside the profile raises `cyngine.AccessError`. The same C++ object is always the same Python object; enums
+  are `IntEnum` classes; math values are immutable tuples (`Vec2`, `Vec3`, `Vec4`, `DVec3`, `Quat`) with
+  operators; C++ functions arrive as `cyngine.NativeFunction` and Python callables leave as `ScriptCallable`.
+  Errors carry the script's line and traceback (`python:syntax`, `python:runtime`, `python:memory`). Hot reload
+  checks the new source before replacing the module (a syntax error keeps the old version).
+- Trust: no sandbox and no quotas (`ScriptLimits` are not enforced; a script loaded under a profile with limits
+  gets one `python:limits` warning per context). `ModLoader` refuses the `python` runtime whatever the policy.
+- Compiler: source to `.pyc` (CPython's format: magic number, marshal data), in process; loads only on the same
+  CPython minor version (`python:bytecode` otherwise).
+- Codegen: `python.stubs` writes `cyngine.pyi` (the profile's types, enums, methods, fields and signals, typed for
+  editors and type checkers).
+- Tests: `cybryd_conformance_python` (conformance 15/16 from `tests/conformance/python`, `context_limits` skipped:
+  no quotas; `.pyc` round trip and bad magic; runtime errors and lines; keyword arguments; isolation between
+  scripts; objects and enums; native functions; the standard library; the Editor profile; the API refused outside
+  calls; hot reload; stubs; several hosts sharing one interpreter), `cybryd_example_python` (the P10 acceptance
+  test: an editor exposes its asset database and build to the Editor profile; `examples/python/automation.py`
+  imports a folder of exported files, tags, sizes and renames each asset in a post-import hook, starts a build and
+  writes a JSON report with `json` and `pathlib`), the plugin's conformance in shared builds
+  (`cybryd_plugin_tests`), and `Mod_NeverRunsPython`.
+- Changed: `Mod_Refusals` uses `ruby` / `.rb` as its unknown runtime and extension (`.py` is now Python's).
+- Sanitizers: CPython is never finalized, so LeakSanitizer reports its interpreter state at exit; the Python tests
+  run with `tests/lsan_python.supp` (CPython's library and extension modules only) in Linux ASan builds.
+- Validated (P10): Windows (CPython 3.12) clang++ Release, MSVC `cl` Release static and shared (the `python` plugin
+  passes the conformance suite: 15 passed, 1 skipped), clang-cl RelWithDebInfo with ASan and UBSan, clang++ with
+  Python, LuaJIT, C#, Wasm, the graph module and the debugger (19 tests), the default options without Python; Linux
+  (WSL Ubuntu 24.04, x86_64, CPython 3.12) GCC 13 with Python, LuaJIT, C#, Wasm, the graph module and the debugger
+  (19 tests), Clang 18, Clang 18 with ASan and UBSan. Warnings as errors.
+- Not validated: Linux shared builds with Python (the official CyKive 0.5.0 Linux shared prefix is not
+  position-independent, see above). Not done in P10: debugging Python scripts through `IScriptDebugHook` (attach a
+  Python debugger such as debugpy instead; `debugger` capability not announced); tracing scopes from Python scripts.

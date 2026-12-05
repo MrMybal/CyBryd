@@ -6,8 +6,8 @@
 [CySigyr](https://github.com/MrMybal/CySigyr) à plusieurs langages de script à la fois, à partir d'une
 seule déclaration C++, et chaque projet choisit les langages qu'il prend en charge.
 
-> **État : phase P9 (LuaJIT).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
-> conformance et cinq langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
+> **État : phase P10 (Python).** Le cœur (hôte, bibliothèques et profils d'API, handles d'objets, binder), la suite de
+> conformance et six langages sont en place : **Luau** (`CYBRYD_WITH_LUAU`, activé par défaut, avec les valeurs
 > mathématiques et les définitions `.d.luau` générées par profil), **AngelScript** (`CYBRYD_WITH_ANGELSCRIPT`, activé
 > par défaut, avec le bytecode et les déclarations `.as` générées par profil) et **WebAssembly** (`CYBRYD_WITH_WASM`,
 > désactivé par défaut : modules compilés par clang, Rust et d'autres chaînes, exécutés par WAMR, Wasm3 ou Wasmtime
@@ -18,7 +18,11 @@ seule déclaration C++, et chaque projet choisit les langages qu'il prend en cha
 > bindings typés avec `cybrydc codegen cs.guest` ; [CSharpRuntime.h](include/cybryd/csharp/CSharpRuntime.h)) et
 > **LuaJIT** (`CYBRYD_WITH_LUAJIT`, désactivé par défaut, x64 et arm64 : scripts Lua 5.1, un environnement isolé par
 > script, le compilateur JIT pour les contextes sans budget et l'interpréteur aux budgets exacts sinon, `ffi`
-> seulement pour les profils qui autorisent la FFI native ; [LuaJitRuntime.h](include/cybryd/luajit/LuaJitRuntime.h)).
+> seulement pour les profils qui autorisent la FFI native ; [LuaJitRuntime.h](include/cybryd/luajit/LuaJitRuntime.h))
+> et, pour l'éditeur seulement, **Python** (`CYBRYD_WITH_PYTHON`, désactivé par défaut : le CPython de la machine et
+> tout son écosystème, l'API du profil en module `cyngine`, un profil `Editor` pour l'automatisation, l'import
+> d'assets et les builds, sans sandbox, refusé pour les builds shipping et Android et par le chargeur de mods ;
+> [PythonRuntime.h](include/cybryd/python/PythonRuntime.h)).
 > Ils se lient côte à côte dans un même binaire, Luau et LuaJIT compris. Les cibles de génération sont enregistrables, l'outil **`cybrydc`** compile les scripts et les exécute, et
 > les **bindings statiques** (appels C++ sans `Variant`, générés au build par `cybryd_add_static_bindings()`) donnent
 > les mêmes résultats que le chemin dynamique.
@@ -51,6 +55,7 @@ python scripts/build.py -D CYBRYD_WITH_ANGELSCRIPT=OFF   # sans AngelScript
 python scripts/build.py -D CYBRYD_WITH_WASM=ON -D CYBRYD_WASM_WASMTIME=ON   # Wasm : WAMR, Wasm3 et Wasmtime
 python scripts/build.py -D CYBRYD_WITH_CSHARP=ON   # C# (SDK .NET 8 ou plus récent)
 python scripts/build.py -D CYBRYD_WITH_LUAJIT=ON   # LuaJIT (x64 et arm64)
+python scripts/build.py -D CYBRYD_WITH_PYTHON=ON   # Python, éditeur seulement (CPython 3.10+ avec ses en-têtes)
 python3 scripts/build.py --compiler g++   # Linux (aussi clang++), dépendances de build/install-linux[-shared]
 python scripts/build_android.py --run-tests   # Android arm64-v8a (NDK), tests exécutés sur l'appareil par adb
 ```
@@ -77,6 +82,12 @@ la machine de build, y compris en compilation croisée (`CYBRYD_LUAJIT_HOST_C_CO
 par défaut celui de la cible en natif, sinon un compilateur trouvé sur la machine). Un contexte avec un budget
 d'instructions, de temps ou de profondeur d'appel tourne dans l'interpréteur de LuaJIT avec un crochet de comptage,
 ses budgets tiennent donc ; un contexte sans budget exécute du code compilé.
+
+Python se lie au CPython 3.10 ou plus récent trouvé par CMake (`Python3_ROOT_DIR` en choisit un ; sous Linux, le
+paquet `python3-dev`) : un éditeur qui exécute des scripts Python a besoin de ce CPython, et ses `.pyc` ne se
+chargent que sur la même version mineure. CMake refuse `CYBRYD_WITH_PYTHON` pour Android et contre un CySigyr
+compilé sans métadonnées éditeur. Les scripts Python sont du code de confiance : ni sandbox, ni quotas, jamais de
+mods.
 
 `CYBRYD_PLUGINS` (ON) active le chargement dynamique de plugins (en build partagé, chaque runtime est aussi produit
 en module plugin) ; `CYBRYD_ALLOW_NATIVE_MODS` (OFF) est réservé aux mods natifs, pas encore implémentés.

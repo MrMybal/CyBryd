@@ -256,7 +256,8 @@ private:
     std::string dir_;
 };
 
-void runtimePluginConformance(std::string_view runtime, std::string_view extension, const char* scripts) {
+void runtimePluginConformance(std::string_view runtime, std::string_view extension, const char* scripts,
+                               std::size_t expectedSkips = 0) {
     Host f;
     CYBRYD_REQUIRE(f.ok);
     CYBRYD_REQUIRE(conformance::installFixtures(f.host).ok());
@@ -273,7 +274,7 @@ void runtimePluginConformance(std::string_view runtime, std::string_view extensi
     const conformance::ConformanceReport report = conformance::runConformance(f.host, language);
     std::printf("%s", report.toString().c_str());
     CYBRYD_CHECK(report.allPassed());
-    CYBRYD_CHECK(report.count(conformance::CaseOutcome::Skipped) == 0);
+    CYBRYD_CHECK(report.count(conformance::CaseOutcome::Skipped) == expectedSkips);
 }
 
 } // namespace
@@ -283,6 +284,10 @@ CYBRYD_TEST(Plugin_LuauPluginConformance) { runtimePluginConformance("luau", ".l
 #endif
 #if defined(CYBRYD_TEST_LUAJIT_SCRIPTS)
 CYBRYD_TEST(Plugin_LuaJitPluginConformance) { runtimePluginConformance("luajit", ".lua", CYBRYD_TEST_LUAJIT_SCRIPTS); }
+#endif
+#if defined(CYBRYD_TEST_PYTHON_SCRIPTS)
+// context_limits is skipped: Python enforces no quotas (editor only).
+CYBRYD_TEST(Plugin_PythonPluginConformance) { runtimePluginConformance("python", ".py", CYBRYD_TEST_PYTHON_SCRIPTS, 1); }
 #endif
 #if defined(CYBRYD_TEST_ANGELSCRIPT_SCRIPTS)
 CYBRYD_TEST(Plugin_AngelScriptPluginConformance) {

@@ -36,6 +36,9 @@
 #if defined(CYBRYD_WITH_CSHARP) && CYBRYD_WITH_CSHARP
 #include "cybryd/csharp/CSharpRuntime.h"
 #endif
+#if defined(CYBRYD_WITH_PYTHON) && CYBRYD_WITH_PYTHON
+#include "cybryd/python/PythonRuntime.h"
+#endif
 #if defined(CYBRYD_WITH_GRAPH) && CYBRYD_WITH_GRAPH
 #include "cybryd/graph/Graph.h"
 #include "cybryd/graph/NodalRuntime.h"
@@ -63,6 +66,9 @@ namespace cybryd {
 #endif
 #if defined(CYBRYD_WITH_CSHARP) && CYBRYD_WITH_CSHARP
     CY_TRY(host.registerRuntime(csharp::createCSharpRuntime())); // .NET starts at the first C# load or compile
+#endif
+#if defined(CYBRYD_WITH_PYTHON) && CYBRYD_WITH_PYTHON
+    CY_TRY(host.registerRuntime(python::createPythonRuntime())); // CPython starts at the first Python load or compile
 #endif
 #if defined(CYBRYD_WITH_GRAPH) && CYBRYD_WITH_GRAPH
     CY_TRY(host.registerRuntime(graph::createNodalRuntime()));

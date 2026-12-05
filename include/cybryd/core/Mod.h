@@ -13,7 +13,8 @@
 // ModLoader, for each mod (cybrydc mod check runs the same checks without loading):
 //   1. reads the manifest (strict JSON, unknown members refused) and the mod's file list;
 //   2. checks the CyBryd version range, the dependencies (present, in range, no cycle) and orders the mods;
-//   3. checks that the runtimes it names are registered, and the semver range of each API library it uses;
+//   3. checks that the runtimes it names are registered (never "python": CPython is not sandboxed, it runs editor
+//      scripts only), and the semver range of each API library it uses;
 //   4. assigns a profile: the requested one if ModPolicy grants it, else the policy's default one or a refusal;
 //      the profile must make every library of the mod visible, and must not allow native FFI, files or network
 //      (ScriptLimits::allowNativeFfi, allowFileIo, allowNetwork: LuaJIT's ffi and io step outside the sandbox);
