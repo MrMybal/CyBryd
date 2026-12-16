@@ -707,8 +707,22 @@ internal static unsafe class Bridge
         return core != null ? System.IO.Path.GetFullPath(System.IO.Path.Combine(core, "..", "..", "..")) : null;
     }
 
-    /// <summary>What scripts compile against: the .NET 8 reference assemblies of the SDK when present (scripts then
-    /// run on every runtime from .NET 8, Mono on Android included), else the running runtime's assemblies.</summary>
+    /// <summary>The major version of .NET CyBryd.dll was built for (its TargetFramework, ".NETCoreApp,Version=v9.0").</summary>
+    private static int TargetMajor()
+    {
+        string? framework = typeof(Bridge).Assembly
+            .GetCustomAttribute<System.Runtime.Versioning.TargetFrameworkAttribute>()?.FrameworkName;
+        int at = framework?.IndexOf("Version=v", StringComparison.Ordinal) ?? -1;
+        if (at >= 0 && Version.TryParse(framework!.Substring(at + "Version=v".Length), out Version? v))
+        {
+            return v.Major;
+        }
+        return Environment.Version.Major;
+    }
+
+    /// <summary>What scripts compile against: the reference assemblies of the SDK for the .NET version CyBryd.dll
+    /// targets when present (scripts then run on every runtime from that version, Mono on Android included), else the
+    /// running runtime's assemblies.</summary>
     private static IReadOnlyList<string> References()
     {
         lock (Gate)
@@ -722,14 +736,16 @@ internal static unsafe class Bridge
             if (string.IsNullOrEmpty(dir) && DotnetRoot() is string root)
             {
                 string packs = System.IO.Path.Combine(root, "packs", "Microsoft.NETCore.App.Ref");
+                // The reference assemblies of the .NET version CyBryd.dll targets (that of the SDK that built it).
+                int major = TargetMajor();
                 Version? best = null;
                 if (Directory.Exists(packs))
                 {
                     foreach (string pack in Directory.GetDirectories(packs))
                     {
-                        string candidate = System.IO.Path.Combine(pack, "ref", "net8.0");
+                        string candidate = System.IO.Path.Combine(pack, "ref", $"net{major}.0");
                         if (Version.TryParse(System.IO.Path.GetFileName(pack).Split('-')[0], out Version? v) &&
-                            v.Major == 8 && Directory.Exists(candidate) && (best == null || v > best))
+                            v.Major == major && Directory.Exists(candidate) && (best == null || v > best))
                         {
                             best = v;
                             dir = candidate;

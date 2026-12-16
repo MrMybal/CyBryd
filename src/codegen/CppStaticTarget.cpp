@@ -160,10 +160,10 @@ private:
         const std::string target = m.isStatic ? o->cpp + "::" + *cpp : "static_cast<" + o->cpp + "*>(self)->" + *cpp;
         const std::string call = target + "(" + args + ")";
         code_ += "// " + *signature + "\n";
-        code_ += "void " + fn + "(void*" + (m.isStatic ? "" : " self") + ", const cybryd::StaticValue*" +
-                 (meta.params.empty() ? "" : " a") + ", cybryd::StaticValue*" +
-                 (result == StaticKind::Void ? "" : " r") + ") noexcept {\n";
-        code_ += result == StaticKind::Void ? "    " + call + ";\n" : "    r->store(" + call + ");\n";
+        // staticReturn gives back the value, or the failure of a member that returns cysokl::Status / Result<T>.
+        code_ += "cybryd::Status " + fn + "(void*" + (m.isStatic ? "" : " self") + ", const cybryd::StaticValue*" +
+                 (meta.params.empty() ? "" : " a") + ", cybryd::StaticValue* r) noexcept {\n";
+        code_ += "    return cybryd::staticReturn(r, [&]() -> decltype(auto) { return " + call + "; });\n";
         code_ += "}\n\n";
 
         std::string params = "nullptr";
@@ -215,11 +215,11 @@ private:
         const StaticKind kind = *staticKindOf(registry_, meta.typeId);
         code_ += "// " + *signature + "\n";
         if (accessor == StaticMember::Get) {
-            code_ += "void " + fn + "(void* self, const cybryd::StaticValue*, cybryd::StaticValue* r) noexcept {\n";
-            code_ += "    r->store(" + field + ");\n}\n\n";
+            code_ += "cybryd::Status " + fn + "(void* self, const cybryd::StaticValue*, cybryd::StaticValue* r) noexcept {\n";
+            code_ += "    r->store(" + field + ");\n    return cybryd::Status::success();\n}\n\n";
         } else {
-            code_ += "void " + fn + "(void* self, const cybryd::StaticValue* a, cybryd::StaticValue*) noexcept {\n";
-            code_ += "    cybryd::staticAssign(" + field + ", a[0]);\n}\n\n";
+            code_ += "cybryd::Status " + fn + "(void* self, const cybryd::StaticValue* a, cybryd::StaticValue*) noexcept {\n";
+            code_ += "    cybryd::staticAssign(" + field + ", a[0]);\n    return cybryd::Status::success();\n}\n\n";
         }
         std::string params = "nullptr";
         std::string defaults = "nullptr";

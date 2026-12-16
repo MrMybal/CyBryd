@@ -11,7 +11,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Licence</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.md"><strong>0.1.0</strong></a><br><strong>Première version</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.md"><strong>0.2.0</strong></a><br><strong>Corrections du moteur</strong></p>
       <sub>Windows x64 · Linux x64 · Android arm64</sub>
     </td>
   </tr>
@@ -21,7 +21,7 @@
 
 **CyBryd** est la couche de scripting de l'écosystème **Cyngine**, destinée aux développeurs de jeux, d'éditeurs et d'outils C++. Une déclaration de type réfléchie avec [CySigyr](https://github.com/MrMybal/CySigyr) expose la même API à plusieurs langages ; chaque application choisit ses runtimes.
 
-> **0.1.0 · Première version** — Les phases P0 à P11 sont implémentées. Consultez les [changements et limites connues](VERSION.md) et le [suivi des problèmes](https://github.com/MrMybal/CyBryd/issues) avant intégration.
+> **0.2.0 · Corrections du moteur** — Les phases P0 à P11 sont implémentées ; la 0.2.0 reprend ce que Cyngine a corrigé dans sa copie. Consultez les [changements et limites connues](VERSION.md) et le [suivi des problèmes](https://github.com/MrMybal/CyBryd/issues) avant intégration.
 
 ## Utiliser CyBryd
 
@@ -38,7 +38,7 @@ Le [manuel bilingue](Documentation/Documentation.html#/fr/overview) couvre compi
 
 ## Installation
 
-La bibliothèque se compile depuis les sources. Prérequis : **C++20**, **CMake 3.24+**, **Python 3**, paquets CMake installés de **CySokl 0.3.1** et **CySigyr 0.2.1**, avec les bindings de script. Les paquets de référence utilisent aussi CySkalyr 0.12.0 et CyKive 0.5.0.
+La bibliothèque se compile depuis les sources. Prérequis : **C++20**, **CMake 3.24+**, **Python 3**, paquets CMake installés de **CySokl 0.4.0** et **CySigyr 0.2.2**, avec les bindings de script. Les paquets de référence utilisent aussi CySkalyr 0.12.1 et CyKive 0.5.0.
 
 Les notes de version consignent les validations Windows x64, Linux x86_64 et Android arm64-v8a. Les combinaisons partagées Linux/Android et les autres limites sont détaillées dans [VERSION.md](VERSION.md).
 
@@ -50,7 +50,7 @@ cd CyBryd
 python scripts/build.py --install-prefix build/install
 ```
 
-Le script trouve les dépendances dans les préfixes installés des dépôts voisins, configure, compile et lance les tests. `--prefix` ou `CYBRYD_DEPS_PREFIX` sélectionne un préfixe unique. L'intégration utilise `find_package(CyBryd 0.1 CONFIG REQUIRED)` et `CyBryd::CyBryd`.
+Le script trouve les dépendances dans les préfixes installés des dépôts voisins, configure, compile et lance les tests. `--prefix` ou `CYBRYD_DEPS_PREFIX` sélectionne un préfixe unique. L'intégration utilise `find_package(CyBryd 0.2 CONFIG REQUIRED)` et `CyBryd::CyBryd`.
 
 <details>
 <summary>Options de compilation, runtimes et plateformes</summary>
@@ -120,7 +120,7 @@ CyBryd est sous [licence MIT](LICENSE). Conservez les [notices complètes des co
 
 | Bibliothèque · source | Licence · conditions | Utilisation / périmètre |
 | --- | --- | --- |
-| [CySokl 0.3.1](https://github.com/MrMybal/CySokl), [CySigyr 0.2.1](https://github.com/MrMybal/CySigyr) | [MIT](THIRD_PARTY_NOTICES.md) | Paquets C++ requis, distribués séparément |
+| [CySokl 0.4.0](https://github.com/MrMybal/CySokl), [CySigyr 0.2.2](https://github.com/MrMybal/CySigyr) | [MIT](THIRD_PARTY_NOTICES.md) | Paquets C++ requis, distribués séparément |
 | [CySkalyr 0.12.0](https://github.com/MrMybal/CySkalyr), [CyKive 0.5.0](https://github.com/MrMybal/CyKive) | MIT | Dépendances selon la configuration de CySigyr |
 | [Luau 0.748](https://github.com/luau-lang/luau) | [MIT](third_party/luau/LICENSE.txt) · [Lua](third_party/luau/lua_LICENSE.txt) | Runtime par défaut |
 | [AngelScript 2.39.0](https://www.angelcode.com/angelscript/) | [zlib](third_party/angelscript/LICENSE.txt) | Runtime par défaut et extensions sélectionnées |

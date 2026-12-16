@@ -119,8 +119,14 @@ struct Sink {
 };
 
 thread_local InstanceState* tCurrent = nullptr;
-thread_local ErrorCode tLastCode = ErrorCode::Ok;
-thread_local std::string tLastError;
+/// The text of the last refusal on this thread, in a buffer of the thread rather than a std::string: a string of a
+/// thread holds heap memory until the thread ends, after an application that counts what is left allocated at its
+/// end has counted (the main thread's ends with the process). Longer messages are cut.
+struct LastError {
+    char text[512];
+    usize size = 0;
+};
+thread_local LastError tLastError;
 
 /// The bridge, once .NET started (process-wide: callables may outlive their runtime).
 std::atomic<const abi::ManagedApi*> gBridge{nullptr};
@@ -197,7 +203,10 @@ Status managedFailure(i32 code) {
 class CSharpRuntime final : public IBrydRuntime {
 public:
     explicit CSharpRuntime(const CSharpRuntimeOptions& options);
-    ~CSharpRuntime() override { shutdown(); }
+    ~CSharpRuntime() override {
+        shutdown();
+        detail::releaseManagedText(); // nothing of the language stays in the heap once it is gone
+    }
 
     void attach(BrydHost& host) noexcept override { host_ = &host; }
     [[nodiscard]] IScriptCompiler* compiler() noexcept override { return compiler_.get(); }
@@ -676,11 +685,9 @@ Result<abi::Value> fromVariant(InstanceState& st, const Variant& v) {
 }
 
 i32 failWith(const Status& status) noexcept {
-    tLastCode = status.code();
-    try {
-        tLastError = status.message() != nullptr ? status.message() : "C++ call failed";
-    } catch (...) {
-    }
+    const char* message = status.message() != nullptr ? status.message() : "C++ call failed";
+    tLastError.size = std::min<usize>(std::strlen(message), sizeof(tLastError.text));
+    std::memcpy(tLastError.text, message, tLastError.size);
     return static_cast<i32>(status.code());
 }
 
@@ -941,11 +948,11 @@ i32 hostLog(i32 severity, const u8* message, i32 length, const u8* code, i32 cod
 }
 
 i32 hostLastError(u8* buffer, i32 capacity) noexcept {
-    const auto n = static_cast<i32>(std::min<usize>(tLastError.size(), static_cast<usize>(std::max(capacity, 0))));
+    const auto n = static_cast<i32>(std::min<usize>(tLastError.size, static_cast<usize>(std::max(capacity, 0))));
     if (n > 0 && buffer != nullptr) {
-        std::memcpy(buffer, tLastError.data(), static_cast<usize>(n));
+        std::memcpy(buffer, tLastError.text, static_cast<usize>(n));
     }
-    return static_cast<i32>(tLastError.size());
+    return static_cast<i32>(tLastError.size);
 }
 
 void hostDiagnostic(void* sinkPtr, i32 severity, const u8* message, i32 length, i32 line, i32 column, i32 endLine,

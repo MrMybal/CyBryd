@@ -203,7 +203,7 @@ CYBRYD_TEST(Codegen_SignaturesAndRegistry) {
     CYBRYD_CHECK(!staticKindOf(h.reg, TypeId::of<cysokl::Name>()).has_value());
 
     // Registry: malformed, duplicates, idempotent add, revision.
-    static const StaticFn noop = [](void*, const StaticValue*, StaticValue*) noexcept {};
+    static const StaticFn noop = [](void*, const StaticValue*, StaticValue*) noexcept { return Status::success(); };
     static const StaticBinding good[] = {
         {"cybryd.conformance.Extra", "ping", StaticMember::Method, 1, StaticKind::I32, nullptr, nullptr, 0, 0, noop}};
     static const StaticBinding other[] = {

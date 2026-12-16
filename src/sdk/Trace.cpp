@@ -10,6 +10,7 @@
 #include <CyInsightLib/Macros.hpp>
 #endif
 
+#include <memory>
 #include <vector>
 
 namespace cybryd::trace {
@@ -37,18 +38,48 @@ namespace {
 /// The scopes open on this thread: calls into scripts (CallScope) and those scripts opened themselves.
 thread_local std::vector<cyi::ScopeToken> tScopes;
 
+/// The three caches of this file, made at their first use and given back by releaseCaches(): an application that
+/// counts what is left allocated when it stops finds nothing of the trace there.
+struct Caches {
+    std::mutex mutex; ///< Guards the making and the release of the three below, and the use of `metrics`.
+    std::unique_ptr<SiteCache> script;
+    std::unique_ptr<SiteCache> diagnostic;
+    // Behind a pointer: an empty map already holds memory with some standard libraries.
+    std::unique_ptr<std::unordered_map<std::string, const cyi::Site*>> metrics;
+};
+
+Caches& caches() {
+    static Caches all; // holds no memory of its own until a cache is made
+    return all;
+}
+
 SiteCache& scriptSites() {
-    static SiteCache sites("script");
-    return sites;
+    Caches& all = caches();
+    std::scoped_lock lock(all.mutex);
+    if (all.script == nullptr) {
+        all.script = std::make_unique<SiteCache>("script");
+    }
+    return *all.script;
+}
+
+SiteCache& diagnosticSites() {
+    Caches& all = caches();
+    std::scoped_lock lock(all.mutex);
+    if (all.diagnostic == nullptr) {
+        all.diagnostic = std::make_unique<SiteCache>("cybryd.diagnostic");
+    }
+    return *all.diagnostic;
 }
 
 const cyi::Site* metricSite(std::string_view category, std::string_view name) {
     // Metric sites carry their numeric type: made directly (MakeSite deduplicates, the cache spares its lock).
-    static std::mutex mutex;
-    static std::unordered_map<std::string, const cyi::Site*> sites;
+    Caches& all = caches();
     std::string key = std::string(category) + '\n' + std::string(name);
-    std::scoped_lock lock(mutex);
-    if (const auto it = sites.find(key); it != sites.end()) {
+    std::scoped_lock lock(all.mutex);
+    if (all.metrics == nullptr) {
+        all.metrics = std::make_unique<std::unordered_map<std::string, const cyi::Site*>>();
+    }
+    if (const auto it = all.metrics->find(key); it != all.metrics->end()) {
         return it->second;
     }
     cyi::SiteDesc desc;
@@ -56,7 +87,7 @@ const cyi::Site* metricSite(std::string_view category, std::string_view name) {
     desc.category = category;
     desc.numeric = cyi::NumericType::Double;
     const cyi::Site* site = cyi::MakeSite(desc);
-    sites.emplace(std::move(key), site);
+    all.metrics->emplace(std::move(key), site);
     return site;
 }
 
@@ -128,6 +159,11 @@ SiteCache::SiteCache(std::string category) : category_(std::move(category)) {}
 
 SiteCache::~SiteCache() = default;
 
+void SiteCache::clear() noexcept {
+    std::scoped_lock lock(mutex_);
+    std::unordered_map<std::string, const void*>().swap(sites_);
+}
+
 const void* SiteCache::site(std::string_view name, std::string_view file, u32 line) {
 #if defined(CYBRYD_TRACE) && CYBRYD_TRACE
     std::string key;
@@ -181,8 +217,8 @@ CallScope::~CallScope() {
 void logDiagnostic(const cysigyr::ScriptDiagnostic& d) noexcept {
 #if defined(CYBRYD_TRACE) && CYBRYD_TRACE
     try {
-        static SiteCache sites("cybryd.diagnostic");
-        const auto* site = static_cast<const cyi::Site*>(sites.site(d.runtimeName.empty() ? "script" : d.runtimeName));
+        const auto* site =
+            static_cast<const cyi::Site*>(diagnosticSites().site(d.runtimeName.empty() ? "script" : d.runtimeName));
         if (site == nullptr) {
             return;
         }
@@ -228,6 +264,19 @@ void publishStats(std::string_view runtimeName, const cysigyr::ScriptRuntimeStat
 #else
     (void)runtimeName;
     (void)s;
+#endif
+}
+
+void releaseCaches() noexcept {
+#if defined(CYBRYD_TRACE) && CYBRYD_TRACE
+    Caches& all = caches();
+    {
+        std::scoped_lock lock(all.mutex);
+        all.script.reset();
+        all.diagnostic.reset();
+        all.metrics.reset();
+    }
+    std::vector<cyi::ScopeToken>().swap(tScopes);
 #endif
 }
 

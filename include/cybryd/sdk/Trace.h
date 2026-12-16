@@ -51,6 +51,9 @@ public:
     SiteCache& operator=(const SiteCache&) = delete;
 
     [[nodiscard]] const void* site(std::string_view name, std::string_view file = {}, u32 line = 0);
+    /// Forgets every site and gives back the memory of the cache. CyInsightLib keeps its sites: asking again for
+    /// one gives the same site back.
+    void clear() noexcept;
 
 private:
     std::string category_;
@@ -68,8 +71,9 @@ public:
     CallScope& operator=(const CallScope&) = delete;
 
 private:
-    usize mark_ = 0;
-    bool open_ = false;
+    // A build without trace uses neither field, and Clang says so (-Wunused-private-field).
+    [[maybe_unused]] usize mark_ = 0;
+    [[maybe_unused]] bool open_ = false;
 };
 
 /// A diagnostic as a log of the capture (level from its severity).
@@ -80,6 +84,13 @@ CYBRYD_SDK_API void publishStats(std::string_view runtimeName, const cysigyr::Sc
 /// Registers the Insight namespace (type "cybryd.trace.Insight") and declares the library "cy.insight" 1.0 in
 /// `host`. Idempotent. A profile lists "cy.insight" to give it to its scripts.
 [[nodiscard]] CYBRYD_SDK_API Status installInsightLibrary(BrydHost& host);
+
+/// Gives back what the trace keeps between calls: the sites of the scripts' own scopes, of the diagnostics and of
+/// the statistics, and the calling thread's stack of open scopes. Without it they live as long as the process. For
+/// an application that counts what is left allocated when it stops: call it when scripting shuts down, on the
+/// thread the scripts ran on, never while a script runs. Using the trace again afterwards makes them again.
+/// Does nothing without CYBRYD_TRACE.
+CYBRYD_SDK_API void releaseCaches() noexcept;
 
 } // namespace cybryd::trace
 CYBRYD_DLL_CLASSES_END

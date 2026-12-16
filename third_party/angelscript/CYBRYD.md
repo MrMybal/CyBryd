@@ -5,7 +5,10 @@ Upstream: https://www.angelcode.com/angelscript/, SDK `angelscript_2.39.0.zip` (
 `include/angelscript.h`).
 
 Kept: `angelscript/include`, `angelscript/source` (as `include/` and `source/`) and the add-ons `scriptstdstring`
-and `scriptarray` (as `add_on/`). Local changes: none to the sources. Upstream's project files, samples, docs and
+and `scriptarray` (as `add_on/`). Local changes: one, marked `CyBryd:` in the source. `add_on/scriptstdstring`
+gains `ReleaseStdStringFactory()`, which frees the string factory before the process ends (upstream frees it only
+then, from a static object), so that an application that counts what is left allocated when it stops finds nothing
+there; the runtime calls it when its last script engine is released. Upstream's project files, samples, docs and
 the other add-ons are not included.
 
 CyBryd builds the engine from `cmake/CyBrydAngelScript.cmake` with `AS_MAX_PORTABILITY`: every function is

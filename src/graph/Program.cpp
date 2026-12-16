@@ -18,29 +18,44 @@ namespace {
 
 using cysigyr::TypeId;
 
-const std::unordered_map<u64, VType>& primitives() {
-    static const std::unordered_map<u64, VType> table = [] {
-        std::unordered_map<u64, VType> t;
-        t[TypeId::of<void>().value()] = VType::Nil;
-        t[TypeId::of<bool>().value()] = VType::Boolean;
-        for (const TypeId id : {TypeId::of<i8>(), TypeId::of<i16>(), TypeId::of<i32>(), TypeId::of<i64>(),
-                                TypeId::of<u8>(), TypeId::of<u16>(), TypeId::of<u32>(), TypeId::of<u64>(),
-                                TypeId::of<f32>(), TypeId::of<f64>()}) {
-            t[id.value()] = VType::Number;
+// A fixed array, not a function-local std::unordered_map: the map was built at its first use and held heap memory
+// until the process ended. Twenty-two entries, looked up when a graph is compiled: a linear search.
+struct PrimitiveType {
+    u64 id;
+    VType kind;
+};
+
+const VType* primitiveOf(TypeId id) {
+    static const PrimitiveType table[] = {
+        {TypeId::of<void>().value(), VType::Nil},
+        {TypeId::of<bool>().value(), VType::Boolean},
+        {TypeId::of<i8>().value(), VType::Number},
+        {TypeId::of<i16>().value(), VType::Number},
+        {TypeId::of<i32>().value(), VType::Number},
+        {TypeId::of<i64>().value(), VType::Number},
+        {TypeId::of<u8>().value(), VType::Number},
+        {TypeId::of<u16>().value(), VType::Number},
+        {TypeId::of<u32>().value(), VType::Number},
+        {TypeId::of<u64>().value(), VType::Number},
+        {TypeId::of<f32>().value(), VType::Number},
+        {TypeId::of<f64>().value(), VType::Number},
+        {TypeId::of<std::string>().value(), VType::String},
+        {TypeId::of<std::string_view>().value(), VType::String},
+        {TypeId::of<cysokl::Name>().value(), VType::String},
+        {TypeId::of<cysokl::String>().value(), VType::String},
+        {TypeId::of<cysigyr::Vec2f>().value(), VType::Vec2},
+        {TypeId::of<cysigyr::Vec3f>().value(), VType::Vec3},
+        {TypeId::of<cysigyr::Vec4f>().value(), VType::Vec4},
+        {TypeId::of<cysigyr::Quatf>().value(), VType::Quat},
+        {TypeId::of<cysigyr::DVec3>().value(), VType::DVec3},
+        {TypeId::of<cysigyr::ScriptCallable>().value(), VType::Function},
+    };
+    for (const PrimitiveType& entry : table) {
+        if (entry.id == id.value()) {
+            return &entry.kind;
         }
-        for (const TypeId id : {TypeId::of<std::string>(), TypeId::of<std::string_view>(), TypeId::of<cysokl::Name>(),
-                                TypeId::of<cysokl::String>()}) {
-            t[id.value()] = VType::String;
-        }
-        t[TypeId::of<cysigyr::Vec2f>().value()] = VType::Vec2;
-        t[TypeId::of<cysigyr::Vec3f>().value()] = VType::Vec3;
-        t[TypeId::of<cysigyr::Vec4f>().value()] = VType::Vec4;
-        t[TypeId::of<cysigyr::Quatf>().value()] = VType::Quat;
-        t[TypeId::of<cysigyr::DVec3>().value()] = VType::DVec3;
-        t[TypeId::of<cysigyr::ScriptCallable>().value()] = VType::Function;
-        return t;
-    }();
-    return table;
+    }
+    return nullptr;
 }
 
 struct NamedType {
@@ -176,8 +191,8 @@ private:
         if (callable != nullptr) {
             return PinType{VType::Function, nullptr};
         }
-        if (const auto it = primitives().find(id.value()); it != primitives().end()) {
-            return PinType{it->second, nullptr};
+        if (const VType* primitive = primitiveOf(id)) {
+            return PinType{*primitive, nullptr};
         }
         if (enums_.contains(id.value())) {
             return PinType{VType::Number, nullptr};

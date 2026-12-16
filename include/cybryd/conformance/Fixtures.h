@@ -5,6 +5,8 @@
 //   Counter        (library conf.core)   value: rw field, id: read-only field, secret: not scriptable
 //                                        add(amount, times = 1) -> value, reset(), apply(fn) -> fn(value),
 //                                        store(fn), fire() -> stored(value) or -1, signal changed(value),
+//                                        take(amount) -> Result<i32>: value - amount, refused (OutOfRange) above
+//                                        value; check(minimum) -> Status: refused (InvalidArgument) below it,
 //                                        adminReset() editor-only, hiddenMethod() hidden (`script.hidden`)
 //   DerivedCounter (library conf.core)   Counter + doubleValue() -> value * 2
 //   Math           (library conf.core)   namespace: add(a, b), lerp(a, b, t)
@@ -48,6 +50,24 @@ struct Counter {
     i32 apply(cysigyr::ScriptFunction<i32(i32)> fn) { return fn(value).valueOr(-1); }
     void store(cysigyr::ScriptFunction<i32(i32)> fn) { stored = std::move(fn); }
     i32 fire() { return stored ? stored(value).valueOr(-1) : -1; }
+    /// A method that refuses (Result<T>): what is left, or OutOfRange when the counter does not hold `amount`.
+    cysokl::Result<i32> take(i32 amount) {
+        if (amount > value) {
+            return Status(ErrorCode::OutOfRange, kTakeRefusal);
+        }
+        value -= amount;
+        return value;
+    }
+    /// A method that refuses (Status): nothing, or InvalidArgument when the value is below `minimum`.
+    Status check(i32 minimum) const {
+        if (value < minimum) {
+            return Status(ErrorCode::InvalidArgument, kCheckRefusal);
+        }
+        return Status::success();
+    }
+
+    static constexpr const char* kTakeRefusal = "the counter does not hold that much";
+    static constexpr const char* kCheckRefusal = "the counter is below the minimum";
 };
 
 struct DerivedCounter : Counter {

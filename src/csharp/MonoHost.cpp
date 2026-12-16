@@ -154,20 +154,43 @@ ManagedStart startMono(const abi::HostApi& host, const CSharpRuntimeOptions& opt
 
 } // namespace
 
+namespace {
+
+/// The start of Mono, once per process. Outside startManaged so that releaseManagedText reaches it.
+struct ProcessStart {
+    std::mutex mutex;
+    ManagedStart started;
+    bool attempted = false;
+};
+
+ProcessStart& processStart() {
+    static ProcessStart state;
+    return state;
+}
+
+} // namespace
+
 const ManagedStart& startManaged(const abi::HostApi& host, const CSharpRuntimeOptions& options) {
-    static std::mutex mutex;
-    static ManagedStart started;
-    static bool attempted = false;
-    std::scoped_lock lock(mutex);
-    if (!attempted) {
-        attempted = true;
+    ProcessStart& state = processStart();
+    std::scoped_lock lock(state.mutex);
+    if (!state.attempted) {
+        state.attempted = true;
         try {
-            started = startMono(host, options);
+            state.started = startMono(host, options);
         } catch (const std::exception& e) {
-            started.error = e.what();
+            state.started.error = e.what();
         }
+    } else if (state.started.api == nullptr && state.started.error.empty()) {
+        // releaseManagedText gave the first reason back.
+        state.started.error = "the .NET runtime failed to start earlier in this process";
     }
-    return started;
+    return state.started;
+}
+
+void releaseManagedText() noexcept {
+    ProcessStart& state = processStart();
+    std::scoped_lock lock(state.mutex);
+    std::string().swap(state.started.error);
 }
 
 } // namespace cybryd::csharp::detail

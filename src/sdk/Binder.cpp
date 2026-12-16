@@ -244,15 +244,13 @@ Status Binder::callFast(const ExposedMethod& method, ObjectHandle self, std::spa
         object = view.rawPtr();
     }
     if (args.size() == b.paramCount) {
-        b.fn(object, args.data(), &result);
-        return Status::success();
+        return b.fn(object, args.data(), &result); // a member that refuses fails the call
     }
     std::array<StaticValue, cysigyr::MethodMeta::kMaxParams> full;
     for (usize i = 0; i < b.paramCount; ++i) {
         full[i] = i < args.size() ? args[i] : b.defaults[i];
     }
-    b.fn(object, full.data(), &result);
-    return Status::success();
+    return b.fn(object, full.data(), &result);
 }
 
 Status Binder::getFast(const ExposedField& field, ObjectHandle self, StaticValue& result) const {
@@ -261,8 +259,7 @@ Status Binder::getFast(const ExposedField& field, ObjectHandle self, StaticValue
         return Status(ErrorCode::Internal, "Exposed field without declaring type");
     }
     CY_TRY_ASSIGN(const cysigyr::AnyMutView view, selfView(*declaring, self));
-    field.fastGet->fn(view.rawPtr(), nullptr, &result);
-    return Status::success();
+    return field.fastGet->fn(view.rawPtr(), nullptr, &result);
 }
 
 Status Binder::setFast(const ExposedField& field, ObjectHandle self, const StaticValue& value) const {
@@ -271,8 +268,7 @@ Status Binder::setFast(const ExposedField& field, ObjectHandle self, const Stati
         return Status(ErrorCode::Internal, "Exposed field without declaring type");
     }
     CY_TRY_ASSIGN(const cysigyr::AnyMutView view, selfView(*declaring, self));
-    field.fastSet->fn(view.rawPtr(), &value, nullptr);
-    return Status::success();
+    return field.fastSet->fn(view.rawPtr(), &value, nullptr);
 }
 
 } // namespace cybryd

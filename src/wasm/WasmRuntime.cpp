@@ -29,6 +29,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace cybryd::wasm {
@@ -191,10 +192,22 @@ FuncType sig(std::initializer_list<ValType> params, std::initializer_list<ValTyp
     return FuncType{std::vector<ValType>(params), std::vector<ValType>(results)};
 }
 
-/// The "cybryd" import module, ABI version 1. Static storage: engines may keep pointers to it.
-const std::vector<HostFunction>& hostFunctions() {
+/// The "cybryd" import module, ABI version 1, and the type of `cy_dispatch`.
+struct ImportTables {
+    std::vector<HostFunction> functions;
+    FuncType dispatch;
+};
+
+// Built with the first Wasm runtime and freed with the last one (engines keep pointers to them): nothing allocated
+// before main, and nothing left when the application ends. As function-local statics, they lived until the process
+// ended, and an application that counts what is left allocated when it stops found them.
+std::mutex gTablesMutex;
+ImportTables* gTables = nullptr;
+usize gTableUsers = 0;
+
+ImportTables* buildTables() {
     using V = ValType;
-    static const std::vector<HostFunction> list = {
+    std::vector<HostFunction> functions = {
         {"type", sig({V::I32, V::I32}, {V::I32}), &hostType},
         {"method", sig({V::I32, V::I32, V::I32}, {V::I32}), &hostMethod},
         {"field", sig({V::I32, V::I32, V::I32}, {V::I32}), &hostField},
@@ -214,21 +227,47 @@ const std::vector<HostFunction>& hostFunctions() {
         {"log", sig({V::I32, V::I32}, {}), &hostLog},
         {"fail", sig({V::I32, V::I32}, {}), &hostFail},
     };
-    return list;
+    return new ImportTables{std::move(functions), sig({V::I32, V::I32}, {})};
 }
 
-const HostFunction* findHostFunction(std::string_view name) {
-    for (const HostFunction& f : hostFunctions()) {
+/// A share of the import tables. Each WasmRuntime holds one, released after its engine.
+class TablesLease {
+public:
+    TablesLease() {
+        std::scoped_lock lock(gTablesMutex);
+        if (gTableUsers++ == 0) {
+            gTables = buildTables();
+        }
+        tables_ = gTables;
+    }
+    ~TablesLease() {
+        if (tables_ == nullptr) {
+            return;
+        }
+        std::scoped_lock lock(gTablesMutex);
+        if (--gTableUsers == 0) {
+            delete gTables;
+            gTables = nullptr;
+        }
+    }
+    TablesLease(TablesLease&& other) noexcept : tables_(std::exchange(other.tables_, nullptr)) {}
+    TablesLease(const TablesLease&) = delete;
+    TablesLease& operator=(const TablesLease&) = delete;
+    TablesLease& operator=(TablesLease&&) = delete;
+
+    [[nodiscard]] const ImportTables& get() const noexcept { return *tables_; }
+
+private:
+    const ImportTables* tables_ = nullptr;
+};
+
+const HostFunction* findHostFunction(const ImportTables& tables, std::string_view name) {
+    for (const HostFunction& f : tables.functions) {
         if (f.name == name) {
             return &f;
         }
     }
     return nullptr;
-}
-
-const FuncType& dispatchType() {
-    static const FuncType t = sig({ValType::I32, ValType::I32}, {});
-    return t;
 }
 
 std::optional<i64> integerOf(const Variant& v) {
@@ -254,7 +293,7 @@ std::optional<i64> integerOf(const Variant& v) {
 
 class WasmRuntime final : public IBrydRuntime {
 public:
-    WasmRuntime(std::unique_ptr<IWasmEngine> engine, const WasmRuntimeOptions& options);
+    WasmRuntime(TablesLease tables, std::unique_ptr<IWasmEngine> engine, const WasmRuntimeOptions& options);
     ~WasmRuntime() override { shutdown(); }
 
     void attach(BrydHost& host) noexcept override { host_ = &host; }
@@ -556,6 +595,7 @@ private:
         st.handles.clear();
     }
 
+    TablesLease tables_; // first: released after the engine, which keeps pointers to the tables
     BrydHost* host_ = nullptr;
     std::unique_ptr<IWasmEngine> engine_;
     WasmRuntimeOptions options_;
@@ -1073,7 +1113,7 @@ Result<std::shared_ptr<IWasmModule>> WasmRuntime::prepare(cysokl::ByteSpan bytes
         if (imp.kind != ExternKind::Function || imp.module != kImportModule) {
             problem = "imports '" + imp.module + "." + imp.name +
                       "': a module may only import functions of the module \"cybryd\"";
-        } else if (const HostFunction* f = findHostFunction(imp.name); f == nullptr) {
+        } else if (const HostFunction* f = findHostFunction(tables_.get(), imp.name); f == nullptr) {
             problem = "imports 'cybryd." + imp.name + "', which is not in the CyBryd ABI (version " +
                       std::to_string(kAbiVersion) + ")";
         } else if (!(info.types[imp.typeIndex] == f->type)) {
@@ -1085,7 +1125,7 @@ Result<std::shared_ptr<IWasmModule>> WasmRuntime::prepare(cysokl::ByteSpan bytes
             linkError = true;
         }
     }
-    if (const FuncType* d = info.exportedFunction("cy_dispatch"); d != nullptr && !(*d == dispatchType())) {
+    if (const FuncType* d = info.exportedFunction("cy_dispatch"); d != nullptr && !(*d == tables_.get().dispatch)) {
         diagnose("export 'cy_dispatch' has the type " + d->toString() + ", expected (i32, i32) -> ()", "wasm:link");
         linkError = true;
     }
@@ -1304,7 +1344,7 @@ Result<Variant> WasmRuntime::callFunction(const FunctionTarget& target, cysokl::
             InstanceState& s;
             ~Pop() { s.frames.pop_back(); }
         } pop{st};
-        return st.instance->call("cy_dispatch", dispatchType(), slots, {}, trap);
+        return st.instance->call("cy_dispatch", tables_.get().dispatch, slots, {}, trap);
     }();
     if (called.failed() || st.lastStatus.failed()) {
         return failure(script, st, called, trap);
@@ -1353,8 +1393,11 @@ private:
     WasmRuntime& runtime_;
 };
 
-WasmRuntime::WasmRuntime(std::unique_ptr<IWasmEngine> engine, const WasmRuntimeOptions& options)
-    : engine_(std::move(engine)), options_(options), compiler_(std::make_unique<WasmValidator>(*this)) {}
+WasmRuntime::WasmRuntime(TablesLease tables, std::unique_ptr<IWasmEngine> engine, const WasmRuntimeOptions& options)
+    : tables_(std::move(tables)),
+      engine_(std::move(engine)),
+      options_(options),
+      compiler_(std::make_unique<WasmValidator>(*this)) {}
 
 using EngineFactory = Result<std::unique_ptr<IWasmEngine>> (*)(HostFunctions);
 struct EngineEntry {
@@ -1389,8 +1432,10 @@ std::vector<std::string_view> availableEngines() {
 Result<std::unique_ptr<IBrydRuntime>> createWasmRuntime(const WasmRuntimeOptions& options) {
     for (const EngineEntry& e : engines()) {
         if (options.engine.empty() || options.engine == e.name) {
-            CY_TRY_ASSIGN(std::unique_ptr<IWasmEngine> engine, e.create(hostFunctions()));
-            return std::unique_ptr<IBrydRuntime>(std::make_unique<WasmRuntime>(std::move(engine), options));
+            TablesLease tables;
+            CY_TRY_ASSIGN(std::unique_ptr<IWasmEngine> engine, e.create(tables.get().functions));
+            return std::unique_ptr<IBrydRuntime>(
+                std::make_unique<WasmRuntime>(std::move(tables), std::move(engine), options));
         }
     }
     return Status(ErrorCode::NotFound, "This Wasm engine is not in this build of CyBryd");

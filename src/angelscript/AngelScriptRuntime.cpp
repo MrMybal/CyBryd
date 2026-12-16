@@ -49,6 +49,7 @@ constexpr usize kMaxArgs = cysigyr::MethodMeta::kMaxParams;
 
 class AngelScriptRuntime;
 struct ContextEngine;
+void engineReleased() noexcept; // see gLiveEngines
 struct AsScript;
 
 struct Anchor {
@@ -576,6 +577,7 @@ private:
         if (ce.engine != nullptr) {
             ce.engine->ShutDownAndRelease(); // proxies held by scripts release their handles
             ce.engine = nullptr;
+            engineReleased();
         }
     }
 
@@ -697,6 +699,17 @@ void lineCallback(void* ctxArg, void* param) {
     }
     if (ce.runtime->debug().armed()) {
         ce.runtime->debugAt(ce, ctx);
+    }
+}
+
+/// The script engines alive in the process, whatever the runtime that made them. When the last one is released nothing
+/// refers to the string factory of the std::string add-on any more, and it is freed: otherwise it lives until the
+/// process ends, and an application that counts what is left allocated when it stops finds it.
+std::atomic<int> gLiveEngines{0};
+
+void engineReleased() noexcept {
+    if (gLiveEngines.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        ReleaseStdStringFactory();
     }
 }
 
@@ -1426,12 +1439,14 @@ Result<ContextEngine*> AngelScriptRuntime::contextEngine(ScriptContextId context
     if (ce->engine == nullptr) {
         return Status(ErrorCode::Internal, "Could not create an AngelScript engine");
     }
+    gLiveEngines.fetch_add(1, std::memory_order_relaxed);
     ce->engine->SetUserData(ce.get());
     (void)ce->engine->SetMessageCallback(asFUNCTION(messageCallback), ce.get(), asCALL_CDECL);
     (void)ce->engine->SetEngineProperty(asEP_GENERIC_CALL_MODE, 0); // generic functions borrow handle arguments
     (void)ce->engine->SetEngineProperty(asEP_ALLOW_UNSAFE_REFERENCES, 0);
     if (Status st = registerApi(*ce); st.failed()) {
         ce->engine->ShutDownAndRelease();
+        engineReleased();
         return st;
     }
     ContextEngine* raw = ce.get();

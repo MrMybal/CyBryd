@@ -152,6 +152,20 @@ public:
 
 static CStdStringFactoryCleaner cleaner;
 
+// CyBryd: the cleaner above frees the factory when the process ends. ReleaseStdStringFactory frees it earlier, under
+// the same condition (no string constant left in it), for an application that counts what is left allocated when it
+// stops: the runtime calls it when its last script engine is released. The next engine makes a new factory.
+void ReleaseStdStringFactory()
+{
+	asAcquireExclusiveLock();
+	if (stringFactory && stringFactory->stringCache.empty())
+	{
+		delete stringFactory;
+		stringFactory = 0;
+	}
+	asReleaseExclusiveLock();
+}
+
 
 static void ConstructString(string *thisPointer)
 {

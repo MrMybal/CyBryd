@@ -30,6 +30,9 @@
 //                              rotation(b) -> b.rotation.w          mode(b) -> b.mode (number)
 //                              cycle(b) -> b:cycle()                offset(b) -> b:offset((1, 1, 1)) (a Vec3f)
 //                              tag(b) -> b.tag (a string)
+//   method_refusal             take(c, n) -> c.take(n)      check(c, n) -> c.check(n); return 1
+//                              Counter.take and Counter.check refuse (they return a failed Result<i32> / Status):
+//                              the call fails with the method's message, c is unchanged, the script keeps working.
 //   load_error                 a script that does not load: loadScript fails and a diagnostic reaches the debug hook
 //   context_limits             spin(): never returns on its own; must fail under conf.sandbox (needs InstructionQuotas)
 //   unknown_profile            (host only) loading under an undefined profile fails with NotFound
@@ -93,8 +96,8 @@ struct ConformanceReport {
 [[nodiscard]] CYBRYD_CONFORMANCE_API std::span<const std::string_view> caseIds() noexcept;
 
 /// Runs the suite against the runtime `language.runtimeName()`, already registered in `host` (initialized).
-/// Installs the fixtures if needed (installFixtures). Uses the ScriptHost debug hook during the load_error case and
-/// leaves it unset afterwards.
+/// Installs the fixtures if needed (installFixtures). Uses the ScriptHost debug hook during the load_error and
+/// method_refusal cases and leaves it unset afterwards.
 [[nodiscard]] CYBRYD_CONFORMANCE_API ConformanceReport runConformance(BrydHost& host, const IConformanceLanguage& language);
 
 } // namespace cybryd::conformance

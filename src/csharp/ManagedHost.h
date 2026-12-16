@@ -28,6 +28,11 @@ struct ManagedStart {
 /// their options). `host` must have static storage duration.
 [[nodiscard]] const ManagedStart& startManaged(const abi::HostApi& host, const CSharpRuntimeOptions& options);
 
+/// Frees the texts the start keeps for the life of the process (what hostfxr wrote, why the start failed). .NET itself
+/// stays as it is: it starts once and never stops. A failed start stays failed, and is reported from then on without
+/// its first reason. Called when a C# runtime is destroyed.
+void releaseManagedText() noexcept;
+
 /// The directory of CyBryd.dll for `options`: managedDir, else CYBRYD_CSHARP_DIR, else <executable dir>/csharp,
 /// else the build tree's (CYBRYD_CSHARP_BUILD_DIR).
 [[nodiscard]] std::string managedDirectory(const CSharpRuntimeOptions& options);

@@ -8,7 +8,6 @@
 
 #include <cstdio>
 #include <string>
-#include <unordered_map>
 
 namespace cybryd::graph {
 namespace {
@@ -19,27 +18,39 @@ std::string pinType(const ApiSurface& surface, TypeId id, const cysigyr::Callabl
     if (callable != nullptr) {
         return "function";
     }
-    static const std::unordered_map<u64, std::string_view> names = [] {
-        std::unordered_map<u64, std::string_view> t;
-        t[TypeId::of<bool>().value()] = "boolean";
-        for (const TypeId n : {TypeId::of<i8>(), TypeId::of<i16>(), TypeId::of<i32>(), TypeId::of<i64>(), TypeId::of<u8>(),
-                               TypeId::of<u16>(), TypeId::of<u32>(), TypeId::of<u64>(), TypeId::of<f32>(), TypeId::of<f64>()}) {
-            t[n.value()] = "number";
+    // A fixed array, not a function-local std::unordered_map, which held heap memory until the process ended (see
+    // primitiveOf in Program.cpp).
+    struct PinName {
+        u64 id;
+        std::string_view name;
+    };
+    static const PinName names[] = {
+        {TypeId::of<bool>().value(), "boolean"},
+        {TypeId::of<i8>().value(), "number"},
+        {TypeId::of<i16>().value(), "number"},
+        {TypeId::of<i32>().value(), "number"},
+        {TypeId::of<i64>().value(), "number"},
+        {TypeId::of<u8>().value(), "number"},
+        {TypeId::of<u16>().value(), "number"},
+        {TypeId::of<u32>().value(), "number"},
+        {TypeId::of<u64>().value(), "number"},
+        {TypeId::of<f32>().value(), "number"},
+        {TypeId::of<f64>().value(), "number"},
+        {TypeId::of<std::string>().value(), "string"},
+        {TypeId::of<std::string_view>().value(), "string"},
+        {TypeId::of<cysokl::Name>().value(), "string"},
+        {TypeId::of<cysokl::String>().value(), "string"},
+        {TypeId::of<cysigyr::Vec2f>().value(), "Vec2"},
+        {TypeId::of<cysigyr::Vec3f>().value(), "Vec3"},
+        {TypeId::of<cysigyr::Vec4f>().value(), "Vec4"},
+        {TypeId::of<cysigyr::Quatf>().value(), "Quat"},
+        {TypeId::of<cysigyr::DVec3>().value(), "DVec3"},
+        {TypeId::of<cysigyr::ScriptCallable>().value(), "function"},
+    };
+    for (const PinName& entry : names) {
+        if (entry.id == id.value()) {
+            return std::string(entry.name);
         }
-        for (const TypeId n : {TypeId::of<std::string>(), TypeId::of<std::string_view>(), TypeId::of<cysokl::Name>(),
-                               TypeId::of<cysokl::String>()}) {
-            t[n.value()] = "string";
-        }
-        t[TypeId::of<cysigyr::Vec2f>().value()] = "Vec2";
-        t[TypeId::of<cysigyr::Vec3f>().value()] = "Vec3";
-        t[TypeId::of<cysigyr::Vec4f>().value()] = "Vec4";
-        t[TypeId::of<cysigyr::Quatf>().value()] = "Quat";
-        t[TypeId::of<cysigyr::DVec3>().value()] = "DVec3";
-        t[TypeId::of<cysigyr::ScriptCallable>().value()] = "function";
-        return t;
-    }();
-    if (const auto it = names.find(id.value()); it != names.end()) {
-        return std::string(it->second);
     }
     for (const ExposedEnum& e : surface.enums()) {
         if (e.meta->id == id) {
@@ -52,7 +63,8 @@ std::string pinType(const ApiSurface& surface, TypeId id, const cysigyr::Callabl
     return "any";
 }
 
-const char* text(const char* s) noexcept { return s != nullptr ? s : ""; }
+// Unused when CySigyr has no editor texts (CYSIGYR_WITH_EDITOR_META=0), and Clang says so.
+[[maybe_unused]] const char* text(const char* s) noexcept { return s != nullptr ? s : ""; }
 
 template <typename Meta>
 void present(PaletteNode& node, const Meta& meta, std::string_view fallbackCategory) {

@@ -13,11 +13,12 @@
 namespace cybryd::conformance {
 namespace {
 
-constexpr std::array<std::string_view, 16> kCaseIds{
+constexpr std::array<std::string_view, 17> kCaseIds{
     "load_and_invoke", "static_call",         "method_call_defaults", "engine_object",
     "visibility",      "dead_object",         "script_owned_object",  "inheritance",
     "callable_roundtrip", "callable_invalidated", "hot_reload",       "signal_bind",
-    "math_values",     "load_error",          "context_limits",       "unknown_profile",
+    "math_values",     "method_refusal",      "load_error",           "context_limits",
+    "unknown_profile",
 };
 
 struct Outcome {
@@ -161,6 +162,7 @@ private:
         if (id == "hot_reload") return hotReload();
         if (id == "signal_bind") return signalBind();
         if (id == "math_values") return mathValues();
+        if (id == "method_refusal") return methodRefusal();
         if (id == "load_error") return loadError();
         if (id == "context_limits") return contextLimits();
         if (id == "unknown_profile") return unknownProfile();
@@ -457,6 +459,66 @@ private:
         const Result<Variant> tag = s.invoke("tag", {arg});
         if (tag.failed() || tag.value().asStringView().value_or("") != "hero") {
             return fail("tag(b) did not return \"hero\"");
+        }
+        return pass();
+    }
+
+    /// A call that fails because the C++ method refused (it returned a failed Status or Result<T>) fails the export;
+    /// the method's message reaches the host, in the status of the call or in a diagnostic of the runtime (a runtime
+    /// that reports script errors as diagnostics). The object is unchanged and the script goes on working.
+    Outcome methodRefusal() {
+        Counter c{};
+        c.value = 5;
+        CYBRYD_CONF_LOAD(s, "method_refusal", kFullProfile);
+        const Variant arg = Variant::fromPtr(&c);
+        DiagnosticRecorder recorder;
+        host_.scriptHost().setDebugHook(&recorder);
+        struct UnsetHook { // as load_error does: the hook is left unset afterwards
+            cysigyr::ScriptHost& host;
+            ~UnsetHook() { host.setDebugHook(nullptr); }
+        } unset{host_.scriptHost()};
+        const auto reported = [&](const Status& status, std::string_view message) {
+            if (std::string_view(status.message()).find(message) != std::string_view::npos) {
+                return true;
+            }
+            for (const cysigyr::ScriptDiagnostic& d : recorder.diagnostics) {
+                if (d.message.find(message) != std::string::npos) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        const auto refused = [&](std::string_view what, const Result<Variant>& r, std::string_view message,
+                                 i32 value) -> std::optional<Outcome> {
+            if (r.ok()) {
+                return fail(std::string(what) + " succeeded: the C++ method refused it");
+            }
+            if (!reported(r.status(), message)) {
+                return fail(std::string(what) + " failed without the method's message (" + describe(r.status()) + ")");
+            }
+            if (c.value != value) {
+                return fail(std::string(what) + " changed the counter to " + std::to_string(c.value));
+            }
+            return std::nullopt;
+        };
+        if (Outcome o = expectInt("take(c, 2)", s.invoke("take", {arg, Variant(i32{2})}), 3);
+            o.outcome != CaseOutcome::Passed) {
+            return o;
+        }
+        if (auto o = refused("take(c, 10)", s.invoke("take", {arg, Variant(i32{10})}), Counter::kTakeRefusal, 3)) {
+            return std::move(*o);
+        }
+        if (Outcome o = expectInt("check(c, 1)", s.invoke("check", {arg, Variant(i32{1})}), 1);
+            o.outcome != CaseOutcome::Passed) {
+            return o;
+        }
+        if (auto o = refused("check(c, 100)", s.invoke("check", {arg, Variant(i32{100})}), Counter::kCheckRefusal, 3)) {
+            return std::move(*o);
+        }
+        // The script survives its refusals.
+        if (Outcome o = expectInt("take(c, 1)", s.invoke("take", {arg, Variant(i32{1})}), 2);
+            o.outcome != CaseOutcome::Passed) {
+            return o;
         }
         return pass();
     }

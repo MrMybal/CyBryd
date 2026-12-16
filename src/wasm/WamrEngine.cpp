@@ -97,7 +97,10 @@ void releaseRuntime() noexcept {
     }
     (void)wasm_runtime_unregister_natives(moduleName(), g.symbols.data());
     wasm_runtime_destroy();
-    g.symbols.clear();
+    // The three tables are given back with the last engine: clear() kept their storage until the process ended.
+    std::vector<NativeSymbol>().swap(g.symbols);
+    std::vector<std::string>().swap(g.names);
+    std::vector<std::string>().swap(g.signatures);
 }
 
 class WamrModule final : public IWasmModule {

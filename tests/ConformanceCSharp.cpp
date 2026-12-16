@@ -390,4 +390,47 @@ public static class Script
     std::printf("  C# loop %6.2f ns/iter   C# -> C++ %7.1f ns/call   C++ -> C# %7.1f ns/call\n", compute, calls, into);
 }
 
+// The .NET installation named with forward slashes, as a host that writes portable paths names it: CoreCLR starts
+// (on Windows it did not: E_INVALIDARG, no load_assembly delegate). .NET starts once per process, so this case runs in
+// a process of its own (its own ctest test, with CYBRYD_TEST_FILTER naming it) and is skipped in the others.
+CYBRYD_TEST(CSharp_RootWithForwardSlashes) {
+#ifndef CYBRYD_TEST_DOTNET_ROOT
+    std::printf("  skipped: the .NET installation is not known to this build\n");
+#else
+    if (cybryd::test::testFilter() != "CSharp_RootWithForwardSlashes") {
+        std::printf("  skipped: runs in a process of its own\n");
+        return;
+    }
+    std::string root = CYBRYD_TEST_DOTNET_ROOT;
+    for (char& c : root) {
+        if (c == '\\') {
+            c = '/';
+        }
+    }
+    std::printf("  dotnetRoot = %s\n", root.c_str());
+    csharp::CSharpRuntimeOptions options;
+    options.dotnetRoot = root;
+    cysigyr::TypeRegistry reg;
+    BrydHost host;
+    RecordingHook hook;
+    CYBRYD_REQUIRE(host.initialize(reg).ok() && conformance::installFixtures(host).ok() &&
+                   host.registerRuntime(csharp::createCSharpRuntime(options)).ok());
+    host.scriptHost().setDebugHook(&hook);
+    const std::string source = "public static class Script { public static int main() => 42; }";
+    cysigyr::ScriptLoadRequest r{};
+    r.virtualPath = "tests/root.cs";
+    r.payload = cysokl::ByteSpan(reinterpret_cast<const std::byte*>(source.data()), source.size());
+    r.kind = cysigyr::ScriptSourceKind::TextSource;
+    const auto loaded = host.loadScript(conformance::kFullProfile, r, csharp::kRuntimeName);
+    if (loaded.failed()) {
+        std::printf("  load: %s\n", loaded.status().message()); // the diagnostics are printed by the hook
+    }
+    CYBRYD_REQUIRE(loaded.ok());
+    const auto r42 = host.scriptHost().invokeExport(loaded.value(), "main", cysokl::Span<const Variant>());
+    CYBRYD_CHECK(r42.ok() && r42.value().extract<i64>().valueOr(0) == 42);
+    host.scriptHost().setDebugHook(nullptr);
+    host.shutdown();
+#endif
+}
+
 int main() { return cybryd::test::runAll("cybryd_csharp_tests"); }

@@ -17,6 +17,9 @@
 //   Vec2..DVec3  cysigyr::Vec2f, Vec3f, Vec4f,   the value
 //                Quatf, DVec3
 //
+// A method may refuse: one that returns cysokl::Status or cysokl::Result<T> gives back nothing or its T, and its failure
+// is the failure of the call, as on the dynamic path (CySigyr 0.2.2). A binding therefore returns a Status.
+//
 // A binding is trusted only while it matches the reflection: the generator stores a signature (owner, member,
 // static or not, types, default values) and ApiSurface::build compares it with the live metadata. A mismatch (the
 // C++ changed since the bindings were generated) leaves the member on the dynamic path and is listed in
@@ -137,11 +140,48 @@ void staticAssign(T& field, const StaticValue& v) noexcept {
     field = v.to<T>();
 }
 
+namespace detail {
+template <typename R>
+struct StaticResultOf {
+    static constexpr bool kFallible = false;
+};
+template <typename T>
+struct StaticResultOf<cysokl::Result<T>> {
+    static constexpr bool kFallible = true;
+};
+} // namespace detail
+
+/// Runs a generated call and gives back what the member returned: the value into `result` (unless it is void), and
+/// the failure of a member that returns cysokl::Status or cysokl::Result<T> as the Status of the call.
+template <typename Call>
+[[nodiscard]] Status staticReturn(StaticValue* result, Call&& call) noexcept {
+    using R = std::remove_cvref_t<decltype(call())>;
+    if constexpr (std::is_void_v<R>) {
+        call();
+        return Status::success();
+    } else if constexpr (std::is_same_v<R, Status>) {
+        return call();
+    } else if constexpr (detail::StaticResultOf<R>::kFallible) {
+        R returned = call();
+        if (!returned.ok()) {
+            return returned.status();
+        }
+        if constexpr (!std::is_same_v<R, cysokl::Result<void>>) {
+            result->store(returned.value());
+        }
+        return Status::success();
+    } else {
+        result->store(call());
+        return Status::success();
+    }
+}
+
 enum class StaticMember : u8 { Method, Get, Set };
 
 /// A generated function. `self` is the object already cast to the declaring type (nullptr for a static method);
 /// `args` holds exactly `paramCount` values (defaults filled in); `result` receives the return value or the field.
-using StaticFn = void (*)(void* self, const StaticValue* args, StaticValue* result) noexcept;
+/// Returns the failure of a member that refuses (cysokl::Status or cysokl::Result<T>), success otherwise.
+using StaticFn = Status (*)(void* self, const StaticValue* args, StaticValue* result) noexcept;
 
 /// One generated binding, in static storage.
 struct StaticBinding {

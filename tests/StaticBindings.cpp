@@ -246,6 +246,41 @@ CYBRYD_TEST(Static_Registered) {
     CYBRYD_CHECK(rebuilt.value()->staticBindingCount() == 0);
 }
 
+// A method that refuses (cysokl::Result<T> / cysokl::Status, CySigyr 0.2.2) has a static binding too: the generated
+// function gives back the value, or the method's failure as its Status.
+CYBRYD_TEST(Static_MethodRefusal) {
+    Host h(true);
+    CYBRYD_REQUIRE(h.ok);
+    auto surface = h.host.surface(*h.host.contextOf(conformance::kFullProfile));
+    CYBRYD_REQUIRE(surface.ok());
+    const ApiSurface& s = *surface.value();
+    const ExposedType* counter = s.findType("Counter");
+    CYBRYD_REQUIRE(counter != nullptr);
+    const StaticBinding* take = s.findMethod(*counter, "take")->fast;
+    const StaticBinding* check = s.findMethod(*counter, "check")->fast;
+    CYBRYD_REQUIRE(take != nullptr && check != nullptr);
+    CYBRYD_CHECK(take->result == StaticKind::I32);
+    CYBRYD_CHECK(check->result == StaticKind::Void);
+
+    Counter c{};
+    c.value = 5;
+    StaticValue arg = StaticValue::ofI64(2);
+    StaticValue result{};
+    CYBRYD_CHECK(take->fn(&c, &arg, &result).ok());
+    CYBRYD_CHECK(result.to<i32>() == 3 && c.value == 3);
+    arg = StaticValue::ofI64(10);
+    const Status refused = take->fn(&c, &arg, &result);
+    CYBRYD_CHECK(refused.code() == ErrorCode::OutOfRange);
+    CYBRYD_CHECK(std::string_view(refused.message()) == Counter::kTakeRefusal);
+    CYBRYD_CHECK(c.value == 3);
+    arg = StaticValue::ofI64(1);
+    CYBRYD_CHECK(check->fn(&c, &arg, nullptr).ok());
+    arg = StaticValue::ofI64(100);
+    const Status below = check->fn(&c, &arg, nullptr);
+    CYBRYD_CHECK(below.code() == ErrorCode::InvalidArgument);
+    CYBRYD_CHECK(std::string_view(below.message()) == Counter::kCheckRefusal);
+}
+
 CYBRYD_TEST(Static_Conformance) {
     Host h(true);
     CYBRYD_REQUIRE(h.ok);
@@ -330,10 +365,14 @@ CYBRYD_TEST(Static_PathTaken) {
                    params, defaults, 2, 2,
                    [](void*, const StaticValue* a, StaticValue* r) noexcept {
                        r->store(a[0].to<i32>() + a[1].to<i32>() + 1000);
+                       return Status::success();
                    }};
     bindings[1] = {"cybryd.conformance.Counter", "value", StaticMember::Get, staticSignature(*valueSig), StaticKind::I32,
                    nullptr, nullptr, 0, 0,
-                   [](void*, const StaticValue*, StaticValue* r) noexcept { r->store(777); }};
+                   [](void*, const StaticValue*, StaticValue* r) noexcept {
+                       r->store(777);
+                       return Status::success();
+                   }};
     CYBRYD_REQUIRE(h.host.staticBindings().add(bindings).ok());
     for (const Runtime& rt : runtimes()) {
         const std::string source = rt.name == "luau" ? "function f(c) return Math.add(1, 2) + c.value end"

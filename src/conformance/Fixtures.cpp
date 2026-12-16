@@ -28,6 +28,8 @@ void reflectCounterMembers(T& type) {
     type.template method<&Counter::apply>("apply", {"fn"}).flags(MethodFlags::ScriptCallable);
     type.template method<&Counter::store>("store", {"fn"}).flags(MethodFlags::ScriptCallable);
     type.template method<&Counter::fire>("fire").flags(MethodFlags::ScriptCallable);
+    type.template method<&Counter::take>("take", {"amount"}).flags(MethodFlags::ScriptCallable);
+    type.template method<&Counter::check>("check", {"minimum"}).flags(MethodFlags::ScriptCallable);
     type.template signal<&Counter::changed>("changed", {"value"}).flags(SignalFlags::ScriptBindable);
 }
 

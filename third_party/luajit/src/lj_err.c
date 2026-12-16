@@ -592,7 +592,13 @@ static const uint8_t err_frame_jit_template[] = {
 #define ERR_FRAME_JIT_OFS_HANDLER	0x12
 #define ERR_FRAME_JIT_OFS_FDE		(LJ_64 ? 0x20 : 0x18)
 #define ERR_FRAME_JIT_OFS_CODE_SIZE	(LJ_64 ? 0x2c : 0x24)
-#if LJ_TARGET_OSX
+/* CyBryd: the NDK's unwinder is LLVM's libunwind, whose __register_frame
+** takes one FDE, as on macOS (libgcc's takes the whole frame): given the
+** CIE, it registered nothing, and an error raised from a trace (a memory
+** quota met in JIT-compiled code) ended the process. Found by Cyngine on
+** Android arm64 (Meta Quest 3).
+*/
+#if LJ_TARGET_OSX || defined(__ANDROID__)
 #define ERR_FRAME_JIT_OFS_REGISTER	ERR_FRAME_JIT_OFS_FDE
 #else
 #define ERR_FRAME_JIT_OFS_REGISTER	0

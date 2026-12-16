@@ -495,7 +495,17 @@ private:
         if (started_) {
             return Status::success();
         }
-        CY_TRY(detail::ensureInterpreter(options_));
+        if (const Status interpreter = detail::ensureInterpreter(options_); interpreter.failed()) {
+            // Why CPython did not start goes to the diagnostics (the host's log), not to stderr.
+            if (const char* why = detail::startDetail(); *why != '\0') {
+                cysigyr::ScriptDiagnostic d{};
+                d.severity = cysigyr::ScriptDiagnosticSeverity::Error;
+                d.code = "python:start";
+                d.message = why;
+                report(std::move(d));
+            }
+            return interpreter;
+        }
         Gil gil;
         PyObject* path = PySys_GetObject("path"); // borrowed
         if (path != nullptr && PyList_Check(path)) {
@@ -1729,23 +1739,35 @@ std::mutex gInterpreterMutex;
 bool gInterpreterTried = false;
 Status gInterpreterStatus;
 
-bool environmentSet(const char* name) {
+/// Why CPython did not start, as CPython said it: in a buffer of the process rather than a string of the heap.
+char gStartDetail[512] = "";
+
+std::string environmentValue(const char* name) {
 #if defined(_WIN32)
     size_t size = 0; // getenv is deprecated by the MSVC CRT
-    return getenv_s(&size, nullptr, 0, name) == 0 && size > 1;
+    if (getenv_s(&size, nullptr, 0, name) != 0 || size <= 1) {
+        return {};
+    }
+    std::string value(size, '\0');
+    if (getenv_s(&size, value.data(), value.size(), name) != 0) {
+        return {};
+    }
+    value.resize(size - 1); // without the terminator
+    return value;
 #else
     const char* value = std::getenv(name);
-    return value != nullptr && *value != '\0';
+    return value != nullptr ? std::string(value) : std::string();
 #endif
 }
 
-/// Default PYTHONHOME: the option, else the environment (CPython reads it), else the prefix CyBryd was built with.
+/// Default PYTHONHOME: the option, else the environment variable, else the prefix CyBryd was built with. CPython is
+/// started isolated and does not read the environment itself: CyBryd reads PYTHONHOME, and nothing else.
 std::string homeFor(const PythonRuntimeOptions& options) {
     if (!options.home.empty()) {
         return options.home;
     }
-    if (environmentSet("PYTHONHOME")) {
-        return {};
+    if (std::string home = environmentValue("PYTHONHOME"); !home.empty()) {
+        return home;
     }
 #if defined(CYBRYD_PYTHON_HOME)
     return CYBRYD_PYTHON_HOME;
@@ -1756,7 +1778,9 @@ std::string homeFor(const PythonRuntimeOptions& options) {
 
 Status startCPython(const PythonRuntimeOptions& options) {
     PyConfig config;
-    PyConfig_InitPythonConfig(&config);
+    // Isolated: nothing of the machine configures the embedded interpreter (no PYTHON* environment variable, no
+    // site-packages of the user, no command line); the home and the runtime's paths do.
+    PyConfig_InitIsolatedConfig(&config);
     config.install_signal_handlers = 0; // the host owns signals (Ctrl+C, crash handlers)
     config.parse_argv = 0;
     config.buffered_stdio = 0; // print() reaches the editor's console at once
@@ -1770,8 +1794,10 @@ Status startCPython(const PythonRuntimeOptions& options) {
     }
     PyConfig_Clear(&config);
     if (PyStatus_Exception(status)) {
-        std::fprintf(stderr, "cybryd: CPython did not start: %s%s%s\n", status.func != nullptr ? status.func : "",
-                     status.func != nullptr ? ": " : "", status.err_msg != nullptr ? status.err_msg : "unknown error");
+        // Kept for the diagnostics of the runtime ("python:start") rather than printed on stderr.
+        std::snprintf(gStartDetail, sizeof(gStartDetail), "CPython did not start with the home '%s': %s%s%s",
+                      home.empty() ? "(CPython's own search)" : home.c_str(), status.func != nullptr ? status.func : "",
+                      status.func != nullptr ? ": " : "", status.err_msg != nullptr ? status.err_msg : "unknown error");
         return Status(ErrorCode::Unavailable, "CPython did not start (check PYTHONHOME or PythonRuntimeOptions::home)");
     }
     (void)PyEval_SaveThread(); // the GIL is taken by each call from CyBryd
@@ -1810,6 +1836,8 @@ Status installCyngine() {
 } // namespace
 
 namespace detail {
+
+const char* startDetail() noexcept { return gStartDetail; }
 
 Status ensureInterpreter(const PythonRuntimeOptions& options) {
     std::scoped_lock lock(gInterpreterMutex);

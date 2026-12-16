@@ -3,7 +3,7 @@
   "version": "1.2.0",
   "name": "Base",
   "description": "A mod other mods depend on",
-  "cybryd": "^0.1",
+  "cybryd": "^0.2",
   "runtimes": ["luau"],
   "libraries": { "cy.test": "^1.0" },
   "entryPoints": [ { "file": "scripts/main.luau", "export": "onLoad" } ],

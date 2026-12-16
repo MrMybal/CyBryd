@@ -2,7 +2,10 @@
   <!-- CyBryd.dll: the C# scripts' API (namespace CyBryd) and the bridge the native runtime hosts (CyBryd.Hosting).
        Loaded into the default context of CoreCLR (desktop) or Mono (Android); scripts reference it. -->
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <!-- The .NET version of the SDK that builds it (net8.0 or later), like CyBryd.Compiler: its reference assemblies
+         come with that SDK. A fixed net8.0 made a later SDK fetch the reference assemblies of .NET 8 from the network
+         (.NET 8 ended its support on 2026-11-10). -->
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
     <RootNamespace>CyBryd</RootNamespace>
     <AssemblyName>CyBryd</AssemblyName>
     <Nullable>enable</Nullable>

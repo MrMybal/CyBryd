@@ -47,6 +47,9 @@ BEGIN_AS_NAMESPACE
 
 void RegisterStdString(asIScriptEngine *engine);
 void RegisterStdStringUtils(asIScriptEngine *engine);
+// CyBryd: frees the string factory when no string constant is left in it (scriptstdstring.cpp). Only when no script
+// engine that registered the string type is alive.
+void ReleaseStdStringFactory();
 
 END_AS_NAMESPACE
 

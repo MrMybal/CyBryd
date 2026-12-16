@@ -1,13 +1,13 @@
 # CyBryd - C# runtime (CYBRYD_WITH_CSHARP): the managed assemblies, built with the .NET SDK.
 #
-#   CyBryd.dll            the C# scripts' API and the bridge the native runtime hosts (net8.0, any .NET from 8 on,
-#                         CoreCLR or Mono)
+#   CyBryd.dll            the C# scripts' API and the bridge the native runtime hosts (the .NET version of the SDK
+#                         that builds it, 8 or later; CoreCLR or Mono)
 #   CyBryd.Compiler.dll   C# sources to assemblies with the SDK's Roslyn (desktop and editor only)
 #
 # Both go to <build>/csharp (CYBRYD_CSHARP_OUTPUT_DIR), with CyBryd.runtimeconfig.json; the runtime finds them there
 # (beside the executables of the build tree) or in <bindir>/csharp once installed. Building them needs the .NET 8
-# SDK or later (`dotnet`); running C# scripts needs a .NET 8 runtime or later (desktop) or the Mono runtime pack
-# (Android).
+# SDK or later (`dotnet`); running C# scripts needs a .NET runtime of that SDK's version or later (desktop) or the
+# Mono runtime pack of that version (Android).
 
 set(CYBRYD_DOTNET "" CACHE FILEPATH "The dotnet command of a .NET 8 (or later) SDK, to build the C# assemblies")
 if(NOT CYBRYD_DOTNET)
@@ -39,7 +39,19 @@ endforeach()
 if(NOT _cybryd_dotnet_rc EQUAL 0 OR NOT _cybryd_dotnet_sdk_ok)
     message(FATAL_ERROR "CYBRYD_WITH_CSHARP: ${CYBRYD_DOTNET} has no .NET 8 SDK or later (dotnet --list-sdks)")
 endif()
-message(STATUS "CyBryd C#: ${CYBRYD_DOTNET}")
+# The SDK that builds the assemblies (a global.json may choose it): they target its .NET version.
+execute_process(COMMAND "${CYBRYD_DOTNET}" --version
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/csharp/managed"
+                OUTPUT_VARIABLE _cybryd_dotnet_sdk RESULT_VARIABLE _cybryd_dotnet_rc ERROR_QUIET
+                OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT _cybryd_dotnet_rc EQUAL 0 OR NOT _cybryd_dotnet_sdk MATCHES "^([0-9]+)\\.")
+    message(FATAL_ERROR "CYBRYD_WITH_CSHARP: cannot tell the version of the .NET SDK (${CYBRYD_DOTNET} --version)")
+endif()
+set(CYBRYD_CSHARP_DOTNET_MAJOR ${CMAKE_MATCH_1})
+if(CYBRYD_CSHARP_DOTNET_MAJOR LESS 8)
+    message(FATAL_ERROR "CYBRYD_WITH_CSHARP: the .NET SDK chosen here is ${_cybryd_dotnet_sdk}; 8 or later is needed")
+endif()
+message(STATUS "CyBryd C#: ${CYBRYD_DOTNET} (SDK ${_cybryd_dotnet_sdk}, net${CYBRYD_CSHARP_DOTNET_MAJOR}.0)")
 
 set(CYBRYD_CSHARP_OUTPUT_DIR "${CMAKE_BINARY_DIR}/csharp")
 set(_cybryd_cs_dir "${CMAKE_CURRENT_SOURCE_DIR}/src/csharp/managed")
@@ -65,11 +77,11 @@ add_custom_command(
     VERBATIM)
 add_custom_target(cybryd_csharp_managed ALL DEPENDS ${_cybryd_cs_outputs})
 
-# Android: the Mono runtime of the .NET 8 runtime pack, staged into <build>/csharp/runtime (deployed with the
+# Android: the Mono runtime of the runtime pack of the SDK's .NET version, staged into <build>/csharp/runtime (deployed with the
 # application: the runtime looks for it in <managed dir>/runtime). Installed with the .NET SDK's Android workload.
 if(ANDROID)
     set(CYBRYD_CSHARP_MONO_PACK "" CACHE PATH
-        "Android: runtimes/android-<abi> of the .NET 8 Mono runtime pack (Microsoft.NETCore.App.Runtime.Mono.android-<abi>)")
+        "Android: runtimes/android-<abi> of the Mono runtime pack of the SDK's .NET version (Microsoft.NETCore.App.Runtime.Mono.android-<abi>)")
     set(_cybryd_rid_arm64-v8a android-arm64)
     set(_cybryd_rid_armeabi-v7a android-arm)
     set(_cybryd_rid_x86_64 android-x64)
@@ -78,7 +90,8 @@ if(ANDROID)
     if(NOT CYBRYD_CSHARP_MONO_PACK AND _cybryd_rid)
         get_filename_component(_cybryd_dotnet_dir "${CYBRYD_DOTNET}" REALPATH)
         get_filename_component(_cybryd_dotnet_dir "${_cybryd_dotnet_dir}" DIRECTORY)
-        file(GLOB _cybryd_mono_packs "${_cybryd_dotnet_dir}/packs/Microsoft.NETCore.App.Runtime.Mono.${_cybryd_rid}/8.*")
+        file(GLOB _cybryd_mono_packs
+             "${_cybryd_dotnet_dir}/packs/Microsoft.NETCore.App.Runtime.Mono.${_cybryd_rid}/${CYBRYD_CSHARP_DOTNET_MAJOR}.*")
         if(_cybryd_mono_packs)
             list(SORT _cybryd_mono_packs COMPARE NATURAL ORDER DESCENDING)
             list(GET _cybryd_mono_packs 0 _cybryd_mono_pack)
@@ -86,17 +99,18 @@ if(ANDROID)
         endif()
     endif()
     if(NOT EXISTS "${CYBRYD_CSHARP_MONO_PACK}/native/libmonosgen-2.0.so")
-        message(FATAL_ERROR "CYBRYD_WITH_CSHARP on Android: the .NET 8 Mono runtime pack for ${ANDROID_ABI} was not found "
+        message(FATAL_ERROR "CYBRYD_WITH_CSHARP on Android: the .NET ${CYBRYD_CSHARP_DOTNET_MAJOR} Mono runtime pack for ${ANDROID_ABI} was not found "
                             "(`dotnet workload install android`, or set CYBRYD_CSHARP_MONO_PACK)")
     endif()
     message(STATUS "CyBryd C#: Mono runtime pack ${CYBRYD_CSHARP_MONO_PACK}")
     file(GLOB _cybryd_mono_files
          "${CYBRYD_CSHARP_MONO_PACK}/native/*.so" "${CYBRYD_CSHARP_MONO_PACK}/native/*.dll"
-         "${CYBRYD_CSHARP_MONO_PACK}/lib/net8.0/*.dll")
+         "${CYBRYD_CSHARP_MONO_PACK}/lib/net${CYBRYD_CSHARP_DOTNET_MAJOR}.0/*.dll")
     set(_cybryd_mono_stamp "${CYBRYD_CSHARP_OUTPUT_DIR}/runtime/.staged")
     add_custom_command(
         OUTPUT "${_cybryd_mono_stamp}"
         COMMAND ${CMAKE_COMMAND} -DPACK=${CYBRYD_CSHARP_MONO_PACK} -DOUT=${CYBRYD_CSHARP_OUTPUT_DIR}/runtime
+                -DTFM=net${CYBRYD_CSHARP_DOTNET_MAJOR}.0
                 -P "${CMAKE_CURRENT_LIST_DIR}/CyBrydStageMono.cmake"
         COMMAND ${CMAKE_COMMAND} -E touch "${_cybryd_mono_stamp}"
         DEPENDS ${_cybryd_mono_files} "${CMAKE_CURRENT_LIST_DIR}/CyBrydStageMono.cmake"

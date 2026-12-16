@@ -5,7 +5,9 @@ Upstream: https://luajit.org/ (https://github.com/LuaJIT/LuaJIT), branch `v2.1`,
 the commit's time stamp). License: MIT (`COPYRIGHT`), with the Lua 5.1/5.2 license for the code derived from Lua.
 
 Kept: `src` (with `src/host` and the `vm_*.dasc` files), `dynasm`, `COPYRIGHT`, `README`, `.relver`. Local changes:
-none to the sources. Upstream's top-level `Makefile`, `doc/` and `etc/` and the `.git` metadata are not included.
+one, marked `CyBryd:` in the source. `src/lj_err.c` gives Android's unwinder (LLVM's libunwind, as on macOS) the FDE
+of the JIT-compiled code instead of the CIE: otherwise an error raised from a trace ends the process. To report
+upstream. Upstream's top-level `Makefile`, `doc/` and `etc/` and the `.git` metadata are not included.
 
 CyBryd does not use upstream's `Makefile` or `msvcbuild.bat`: `cmake/CyBrydLuaJIT.cmake` does the same steps (host
 tools minilua and buildvm through `cmake/luajit-host`, DynASM, the generated headers, `luajit.h` from

@@ -57,7 +57,9 @@ inline constexpr std::string_view kExtension = ".py";
 
 struct PythonRuntimeOptions {
     /// PYTHONHOME, when this runtime is the one that starts CPython. Empty: the PYTHONHOME environment variable,
-    /// else (Windows) the prefix of the CPython CyBryd was built with, else CPython's own search.
+    /// else (Windows) the prefix of the CPython CyBryd was built with, else CPython's own search. CPython is started
+    /// with its isolated configuration: no other PYTHON* variable and no site-packages of the user are read. When it
+    /// does not start, the runtime reports why as an error diagnostic "python:start".
     std::string home;
     /// Folders put in front of sys.path (the editor's script folders, a virtual environment's site-packages).
     std::vector<std::string> paths;

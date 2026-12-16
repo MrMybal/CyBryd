@@ -384,6 +384,24 @@ constexpr std::array kMathValues{
               }},
 };
 
+constexpr std::array kMethodRefusal{
+    ExportDef{"take", +[](NativeScript& s, Args args) -> Result<Variant> {
+                  CY_TRY_ASSIGN(const ObjectHandle c, argObject(s, args, 0));
+                  if (args.size() < 2) {
+                      return Status(ErrorCode::InvalidArgument, "take(c, n)");
+                  }
+                  return s.call(c, "take", {args[1]});
+              }},
+    ExportDef{"check", +[](NativeScript& s, Args args) -> Result<Variant> {
+                  CY_TRY_ASSIGN(const ObjectHandle c, argObject(s, args, 0));
+                  if (args.size() < 2) {
+                      return Status(ErrorCode::InvalidArgument, "check(c, n)");
+                  }
+                  CY_TRY(s.call(c, "check", {args[1]}));
+                  return Variant(i32{1});
+              }},
+};
+
 constexpr std::array kPrograms{
     ProgramDef{"load_and_invoke", kLoadAndInvoke},
     ProgramDef{"static_call", kStaticCall},
@@ -399,6 +417,7 @@ constexpr std::array kPrograms{
     ProgramDef{"hot_reload.v2", kHotReloadV2},
     ProgramDef{"signal_bind", kSignalBind},
     ProgramDef{"math_values", kMathValues},
+    ProgramDef{"method_refusal", kMethodRefusal},
 };
 
 const ProgramDef* findProgram(std::string_view id) noexcept {

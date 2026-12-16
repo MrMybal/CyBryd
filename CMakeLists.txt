@@ -53,10 +53,10 @@ include(cmake/CyBrydTrace.cmake)
 # Dependencies: CySokl and CySigyr (with script bindings). No third-party code in the core.
 # ---------------------------------------------------------------------------
 if(NOT TARGET CySokl::CySokl)
-    find_package(CySokl 0.3.1 CONFIG REQUIRED)
+    find_package(CySokl 0.4.0 CONFIG REQUIRED)
 endif()
 if(NOT TARGET CySigyr::CySigyr)
-    find_package(CySigyr 0.2.1 CONFIG REQUIRED)
+    find_package(CySigyr 0.2.2 CONFIG REQUIRED)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -128,9 +128,14 @@ function(cybryd_apply_compiler_flags target)
     )
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:inline /utf-8 /Zc:__cplusplus /EHsc
-                                                 /fp:precise /wd4324)
+                                                 /wd4324)
         if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-            target_compile_options(${target} PRIVATE -Wconversion -Wsign-conversion -Wshadow)
+            # No contraction, no fast math, as Cyngine compiles. Not /fp:precise: Clang 23 rejects it next to
+            # -ffp-contract=off (-Woverriding-option), which CySkalyr's package passes on to its consumers.
+            target_compile_options(${target} PRIVATE -Wconversion -Wsign-conversion -Wshadow
+                                                     /clang:-ffp-contract=off /clang:-fno-fast-math)
+        else()
+            target_compile_options(${target} PRIVATE /fp:precise)
         endif()
         if(CYBRYD_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE /WX)
@@ -570,6 +575,15 @@ if(CYBRYD_BUILD_TESTS)
             target_compile_definitions(cybryd_csharp_tests PRIVATE
                 CYBRYD_CSHARP_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/csharp")
             set_tests_properties(cybryd_csharp_tests PROPERTIES TIMEOUT 300)
+            # .NET named with forward slashes (CMake's own separators), in a process of its own.
+            if(CYBRYD_DOTNET)
+                get_filename_component(_cybryd_dotnet_root "${CYBRYD_DOTNET}" DIRECTORY)
+                target_compile_definitions(cybryd_csharp_tests PRIVATE CYBRYD_TEST_DOTNET_ROOT="${_cybryd_dotnet_root}")
+                add_test(NAME cybryd_csharp_tests.RootWithForwardSlashes COMMAND cybryd_csharp_tests)
+                set_tests_properties(cybryd_csharp_tests.RootWithForwardSlashes PROPERTIES TIMEOUT 120
+                    ENVIRONMENT "CYBRYD_TEST_FILTER=CSharp_RootWithForwardSlashes")
+                cybryd_test_path(cybryd_csharp_tests.RootWithForwardSlashes)
+            endif()
         endif()
         if(CYBRYD_WITH_CSHARP)
             # Assemblies compiled at build time by cybrydc (the build machine's when cross-compiling): what a device
@@ -645,6 +659,13 @@ if(CYBRYD_BUILD_TESTS)
             target_link_libraries(cybryd_conformance_python PRIVATE CyBryd::Conformance)
             target_compile_definitions(cybryd_conformance_python PRIVATE
                 CYBRYD_PYTHON_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/python")
+            # Cases that start CPython themselves, each in a process of its own.
+            foreach(_case IN ITEMS IgnoresPythonPath FailedStart)
+                add_test(NAME cybryd_conformance_python.${_case} COMMAND cybryd_conformance_python)
+                set_tests_properties(cybryd_conformance_python.${_case} PROPERTIES TIMEOUT 120
+                    ENVIRONMENT "CYBRYD_TEST_FILTER=Python_${_case}")
+                cybryd_test_path(cybryd_conformance_python.${_case})
+            endforeach()
             cybryd_add_test(cybryd_example_python examples/python/PythonEditorExample.cpp)
             target_compile_definitions(cybryd_example_python PRIVATE
                 CYBRYD_EXAMPLE_PYTHON_SCRIPT="${_cybryd_test_src}/examples/python/automation.py")
@@ -783,6 +804,44 @@ if(CYBRYD_BUILD_TESTS)
         target_compile_definitions(cybryd_graph_tests PRIVATE
             CYBRYD_NODAL_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/nodal"
             CYBRYD_TEST_GRAPHS_DIR="${_cybryd_test_src}/tests/graphs")
+    endif()
+
+    # What CyBryd leaves in the heap (tests/HeapTests.cpp): the executable replaces the global operator new and counts
+    # the live blocks, so CyBryd, CySokl and CySigyr must all be linked into it (static builds) and no sanitizer may
+    # replace the operator new itself. One ctest test per case: each case runs in a process of its own.
+    get_target_property(_cybryd_cysigyr_type CySigyr::Core TYPE)
+    if(NOT CYBRYD_BUILD_SHARED AND NOT CYBRYD_SANITIZE_ADDRESS AND _cybryd_cysigyr_type STREQUAL "STATIC_LIBRARY"
+       AND TARGET cybryd_conformance)
+        add_executable(cybryd_heap_tests tests/HeapTests.cpp)
+        cybryd_apply_compiler_flags(cybryd_heap_tests)
+        target_include_directories(cybryd_heap_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        target_link_libraries(cybryd_heap_tests PRIVATE CyBryd::CyBryd CyBryd::Conformance)
+        set(_cybryd_heap_cases Heap_SiteCacheClear)
+        if(CYBRYD_WITH_GRAPH)
+            target_compile_definitions(cybryd_heap_tests PRIVATE CYBRYD_TEST_WITH_GRAPH=1)
+            list(APPEND _cybryd_heap_cases Heap_Graph)
+        endif()
+        if(CYBRYD_WITH_ANGELSCRIPT)
+            target_compile_definitions(cybryd_heap_tests PRIVATE CYBRYD_TEST_WITH_ANGELSCRIPT=1)
+            list(APPEND _cybryd_heap_cases Heap_AngelScript)
+        endif()
+        if(CYBRYD_WITH_WASM AND CYBRYD_WASM_WAMR)
+            target_compile_definitions(cybryd_heap_tests PRIVATE CYBRYD_TEST_WITH_WASM=1)
+            list(APPEND _cybryd_heap_cases Heap_WasmWamr)
+        endif()
+        if(CYBRYD_WITH_CSHARP)
+            target_compile_definitions(cybryd_heap_tests PRIVATE CYBRYD_TEST_WITH_CSHARP=1)
+            list(APPEND _cybryd_heap_cases Heap_CSharpRefusal Heap_CSharpFailedStart)
+        endif()
+        if(CYBRYD_WITH_LUAU)
+            target_compile_definitions(cybryd_heap_tests PRIVATE CYBRYD_TEST_WITH_LUAU=1)
+            list(APPEND _cybryd_heap_cases Heap_TraceCaches)
+        endif()
+        foreach(_case IN LISTS _cybryd_heap_cases)
+            add_test(NAME cybryd_heap_tests.${_case} COMMAND cybryd_heap_tests)
+            set_tests_properties(cybryd_heap_tests.${_case} PROPERTIES TIMEOUT 120 ENVIRONMENT "CYBRYD_TEST_FILTER=${_case}")
+            cybryd_test_path(cybryd_heap_tests.${_case})
+        endforeach()
     endif()
 
     if(TARGET cybrydc)

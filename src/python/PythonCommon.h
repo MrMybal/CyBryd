@@ -36,6 +36,9 @@ namespace cybryd::python::detail {
 /// the GIL is not held when it returns. Later calls return the first result.
 [[nodiscard]] Status ensureInterpreter(const PythonRuntimeOptions& options);
 
+/// Why CPython did not start, as CPython said it (empty when it started or was not tried). Static storage.
+[[nodiscard]] const char* startDetail() noexcept;
+
 /// Holds the GIL for its scope (reentrant).
 class Gil {
 public:

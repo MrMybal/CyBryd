@@ -12,6 +12,8 @@
 #include "cybryd/python/PythonRuntime.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -308,7 +310,7 @@ CYBRYD_TEST(Python_ObjectsAndEnums) {
     CYBRYD_CHECK(f.invoke(h.value(), "same", {arg, arg}).value().asBool().value_or(false));
     CYBRYD_CHECK(asText(f.invoke(h.value(), "describe", {arg})).starts_with("<Counter #"));
     CYBRYD_CHECK(asText(f.invoke(h.value(), "members", {arg})) ==
-                 "add,adminReset,apply,changed,fire,id,reset,store,value");
+                 "add,adminReset,apply,changed,check,fire,id,reset,store,take,value");
     conformance::Body b{};
     b.mode = conformance::Mode::Walk;
     CYBRYD_CHECK(asText(f.invoke(h.value(), "mode_name", {Variant::fromPtr(&b)})) == "Walk");
@@ -470,6 +472,87 @@ CYBRYD_TEST(Python_SeveralHostsOneInterpreter) {
         f.host.tick(0.0f);
         CYBRYD_CHECK(f.host.objects().liveCount() == 0);
     }
+}
+
+// CPython is started with its isolated configuration: it reads no PYTHON* variable and no site-packages of the user.
+CYBRYD_TEST(Python_IsolatedConfig) {
+    PythonHost f;
+    CYBRYD_REQUIRE(f.ok);
+    const auto h = f.load(kEditorProfile, "tests/flags.py",
+                          "import sys\n\ndef flags():\n"
+                          "    return sys.flags.ignore_environment * 10 + sys.flags.no_user_site\n");
+    CYBRYD_REQUIRE(h.ok());
+    CYBRYD_CHECK(asInt(f.invoke(h.value(), "flags")) == 11);
+}
+
+namespace {
+
+/// Cases that start CPython themselves run in a process of their own (CPython starts once per process): their own
+/// ctest test, with CYBRYD_TEST_FILTER naming them. Elsewhere they are skipped.
+bool ownProcess(std::string_view name) {
+    if (cybryd::test::testFilter() == name) {
+        return true;
+    }
+    std::printf("  skipped: runs in a process of its own\n");
+    return false;
+}
+
+void setEnvironment(const char* name, const std::string& value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name, value.c_str());
+#else
+    (void)setenv(name, value.c_str(), 1); // NOLINT(concurrency-mt-unsafe): before CPython and any other thread
+#endif
+}
+
+} // namespace
+
+// PYTHONPATH of the machine does not reach the embedded interpreter.
+CYBRYD_TEST(Python_IgnoresPythonPath) {
+    if (!ownProcess("Python_IgnoresPythonPath")) {
+        return;
+    }
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "cybryd_pythonpath_probe";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "cybryd_probe.py") << "VALUE = 1\n";
+    setEnvironment("PYTHONPATH", dir.string());
+    PythonHost f;
+    CYBRYD_REQUIRE(f.ok);
+    const auto h = f.load(kEditorProfile, "tests/probe.py",
+                          "import importlib.util\n\ndef found():\n"
+                          "    return importlib.util.find_spec('cybryd_probe') is not None\n");
+    CYBRYD_REQUIRE(h.ok());
+    const auto found = f.invoke(h.value(), "found");
+    CYBRYD_REQUIRE(found.ok());
+    CYBRYD_CHECK(!found.value().asBool().value_or(true));
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+}
+
+// CPython that does not start says why in an error diagnostic "python:start" (not on stderr), and the load fails.
+CYBRYD_TEST(Python_FailedStart) {
+    if (!ownProcess("Python_FailedStart")) {
+        return;
+    }
+    cysigyr::TypeRegistry reg;
+    BrydHost host;
+    PrintingHook hook;
+    python::PythonRuntimeOptions options;
+    options.home = (std::filesystem::temp_directory_path() / "cybryd-no-python-here").string();
+    CYBRYD_REQUIRE(host.initialize(reg).ok() && conformance::installFixtures(host).ok() &&
+                   host.registerRuntime(python::createPythonRuntime(options)).ok() &&
+                   host.defineProfile(python::editorProfile(std::string(kEditorProfile))).ok());
+    host.scriptHost().setDebugHook(&hook);
+    const std::string source = "def main():\n    return 1\n";
+    cysigyr::ScriptLoadRequest r{};
+    r.virtualPath = "tests/never.py";
+    r.payload = cysokl::ByteSpan(reinterpret_cast<const std::byte*>(source.data()), source.size());
+    r.kind = cysigyr::ScriptSourceKind::TextSource;
+    CYBRYD_CHECK(host.loadScript(kEditorProfile, r, python::kRuntimeName).failed());
+    CYBRYD_CHECK(hook.lastCode == "python:start");
+    CYBRYD_CHECK(hook.lastMessage.find("cybryd-no-python-here") != std::string::npos);
+    host.scriptHost().setDebugHook(nullptr);
+    host.shutdown();
 }
 
 int main() { return cybryd::test::runAll("cybryd_conformance_python"); }
