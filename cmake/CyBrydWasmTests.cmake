@@ -51,10 +51,10 @@ set(_wasm_cflags --target=wasm32 -O2 -ffreestanding -nostdlib -Wall -Wextra -Wer
 set(_wasm_sdk "${PROJECT_SOURCE_DIR}/guest/c/cybryd.c" "${PROJECT_SOURCE_DIR}/guest/c/cybryd.h")
 set(_wasm_modules)
 
-# _cybryd_wasm_c_module(<name> <source> [NO_SDK] [INCLUDE dir] [DEPENDS ...]): ${_wasm_dir}/<name>.wasm.
+# _cybryd_wasm_c_module(<name> <source> [NO_SDK] [INCLUDE dir] [FLAGS ...] [DEPENDS ...]): ${_wasm_dir}/<name>.wasm.
 # NO_SDK: without guest/c/cybryd.c (no cy_dispatch, no cy_abi_version), for modules that test the loader.
 function(_cybryd_wasm_c_module name source)
-    cmake_parse_arguments(ARG "NO_SDK" "INCLUDE" "DEPENDS" ${ARGN})
+    cmake_parse_arguments(ARG "NO_SDK" "INCLUDE" "DEPENDS;FLAGS" ${ARGN})
     set(_inc)
     if(ARG_INCLUDE)
         set(_inc "-I${ARG_INCLUDE}")
@@ -65,7 +65,7 @@ function(_cybryd_wasm_c_module name source)
     endif()
     add_custom_command(
         OUTPUT "${_wasm_dir}/${name}.wasm"
-        COMMAND "${CYBRYD_WASM_CLANG}" ${_wasm_cflags} ${_inc} ${_sdk} "${source}"
+        COMMAND "${CYBRYD_WASM_CLANG}" ${_wasm_cflags} ${ARG_FLAGS} ${_inc} ${_sdk} "${source}"
                 -o "${_wasm_dir}/${name}.wasm"
         DEPENDS "${source}" ${_wasm_sdk} ${ARG_DEPENDS}
         COMMENT "wasm32: ${name}.wasm"
@@ -84,6 +84,8 @@ foreach(_src IN LISTS _case_sources)
     get_filename_component(_name "${_src}" NAME_WLE)
     _cybryd_wasm_c_module("case_${_name}" "${_src}" NO_SDK)
 endforeach()
+# As a release build ships it: without the names that tell which global is the stack pointer.
+_cybryd_wasm_c_module(case_stack_stripped "${PROJECT_SOURCE_DIR}/tests/wasm/cases/stack.c" NO_SDK FLAGS -Wl,--strip-all)
 
 # The entry point of the Wasm test mod (cybryd_mod_tests).
 _cybryd_wasm_c_module(mod_entry "${PROJECT_SOURCE_DIR}/tests/wasm/mod_entry.c")

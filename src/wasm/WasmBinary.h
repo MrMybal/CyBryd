@@ -58,11 +58,18 @@ struct WasmExport {
     u32 index = 0;
 };
 
+/// The name the global of the stack pointer is exported under (exportStackPointer).
+inline constexpr const char* kStackExport = "cybryd:stack";
+
 struct WasmModuleInfo {
     std::vector<FuncType> types;
     std::vector<WasmImport> imports;
     std::vector<u32> functionTypes; ///< Type index of every function, imported ones first.
     std::vector<WasmExport> exports;
+    /// The global a compiler keeps the stack pointer of the module in (LLVM's __stack_pointer: C, C++, Rust, Zig, ...),
+    /// known by its name or, in a stripped module, as the only mutable i32 that does not start at zero. A module
+    /// without one (written by hand) has no stack in its linear memory.
+    std::optional<u32> stackPointer;
 
     /// The type of an exported function, or nullptr.
     [[nodiscard]] const FuncType* exportedFunction(std::string_view name) const noexcept;
@@ -72,6 +79,10 @@ struct WasmModuleInfo {
 /// Parses the sections the runtime needs. InvalidData on a malformed binary, with the details (and the byte offset)
 /// in `error`.
 [[nodiscard]] Result<WasmModuleInfo> parseModule(cysokl::ByteSpan bytes, std::string& error);
+
+/// The same module, exporting its stack pointer as kStackExport when it has one: a trap leaves it where it was in
+/// the function that trapped, and only the host can put it back.
+[[nodiscard]] std::vector<u8> exportStackPointer(cysokl::ByteSpan bytes, const WasmModuleInfo& info);
 
 [[nodiscard]] std::string_view toString(ValType type) noexcept;
 

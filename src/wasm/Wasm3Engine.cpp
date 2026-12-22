@@ -117,6 +117,7 @@ public:
                 return Status(ErrorCode::InvalidData, "Wasm3 could not link a host function");
             }
         }
+        stackPointer_ = m3_FindGlobal(module, kStackExport);
         r = m3_CompileModule(module);
         if (r != m3Err_none) {
             error = errorText(r);
@@ -181,6 +182,20 @@ public:
                              : out;
         }
         return Status::success();
+    }
+
+    [[nodiscard]] std::optional<u32> stackPointer() noexcept override {
+        M3TaggedValue value{};
+        if (stackPointer_ == nullptr || m3_GetGlobal(stackPointer_, &value) != m3Err_none) {
+            return std::nullopt;
+        }
+        return value.value.i32;
+    }
+    void setStackPointer(u32 value) noexcept override {
+        M3TaggedValue tagged{};
+        tagged.type = c_m3Type_i32;
+        tagged.value.i32 = value;
+        (void)m3_SetGlobal(stackPointer_, &tagged);
     }
 
     void setLimits(u64 instructions, Clock::time_point deadline) noexcept override {
@@ -268,6 +283,7 @@ private:
     std::shared_ptr<Wasm3Module> module_;
     void* user_ = nullptr;
     IM3Runtime runtime_ = nullptr;
+    IM3Global stackPointer_ = nullptr;
     std::vector<Binding> bindings_;
     std::vector<std::string> signatures_;
     std::unordered_map<std::string, IM3Function> functions_;

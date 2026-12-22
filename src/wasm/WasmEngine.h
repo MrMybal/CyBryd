@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -68,6 +69,9 @@ public:
     /// Timeout when the budget or the deadline ran out, Internal for any other trap; `trap` gets the engine's message.
     [[nodiscard]] virtual Status call(std::string_view exportName, const FuncType& type, std::span<const u64> args,
                                       std::span<u64> results, std::string& trap) = 0;
+    /// The module's stack pointer: its global exported as kStackExport, nullopt when it has none.
+    [[nodiscard]] virtual std::optional<u32> stackPointer() noexcept = 0;
+    virtual void setStackPointer(u32 value) noexcept = 0;
     /// Limits of the calls from now on, shared by nested calls: instructions (0 = unlimited) and a deadline
     /// (time_point::max() = none; checked inside guest code only with EngineFeatures::Deadline).
     virtual void setLimits(u64 instructions, Clock::time_point deadline) noexcept = 0;

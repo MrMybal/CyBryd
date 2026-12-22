@@ -154,6 +154,9 @@ public:
             error = "could not create a WAMR execution environment";
             return Status(ErrorCode::OutOfMemory, "Could not create a WAMR execution environment");
         }
+        if (wasm_global_inst_t global{}; wasm_runtime_get_export_global_inst(instance_, kStackExport, &global)) {
+            stackPointer_ = global.global_data;
+        }
         return Status::success();
     }
 
@@ -228,6 +231,20 @@ public:
         return Status::success();
     }
 
+    [[nodiscard]] std::optional<u32> stackPointer() noexcept override {
+        if (stackPointer_ == nullptr) {
+            return std::nullopt;
+        }
+        u32 value = 0;
+        std::memcpy(&value, stackPointer_, sizeof(value));
+        return value;
+    }
+    void setStackPointer(u32 value) noexcept override {
+        if (stackPointer_ != nullptr) {
+            std::memcpy(stackPointer_, &value, sizeof(value));
+        }
+    }
+
     void setLimits(u64 instructions, Clock::time_point) noexcept override { budget_ = instructions; }
 
     /// Called by rawNative: runs a host function of this instance.
@@ -256,6 +273,7 @@ private:
     void* user_ = nullptr;
     wasm_module_inst_t instance_ = nullptr;
     wasm_exec_env_t env_ = nullptr;
+    void* stackPointer_ = nullptr; ///< the storage of the global, fixed for the life of the instance
     std::unordered_map<std::string, wasm_function_inst_t> functions_;
     u64 budget_ = 0;
     u32 depth_ = 0;

@@ -174,6 +174,13 @@ public:
             }
             wasmtime_extern_delete(&item);
         }
+        if (wasmtime_instance_export_get(context_, &instance_, kStackExport, std::strlen(kStackExport), &item)) {
+            if (item.kind == WASMTIME_EXTERN_GLOBAL) {
+                stackPointer_ = item.of.global;
+                hasStackPointer_ = true;
+            }
+            wasmtime_extern_delete(&item);
+        }
         return Status::success();
     }
 
@@ -234,6 +241,23 @@ public:
         return Status::success();
     }
 
+    [[nodiscard]] std::optional<u32> stackPointer() noexcept override {
+        if (!hasStackPointer_) {
+            return std::nullopt;
+        }
+        wasmtime_val_t value;
+        wasmtime_global_get(context_, &stackPointer_, &value);
+        return static_cast<u32>(value.of.i32);
+    }
+    void setStackPointer(u32 value) noexcept override {
+        if (hasStackPointer_) {
+            const wasmtime_val_t v = fromSlot(ValType::I32, value);
+            if (wasmtime_error_t* e = wasmtime_global_set(context_, &stackPointer_, &v)) {
+                wasmtime_error_delete(e);
+            }
+        }
+    }
+
     void setLimits(u64 instructions, Clock::time_point) noexcept override { budget_ = instructions; }
 
     /// Runs a host function of this instance with the caller's context.
@@ -286,6 +310,8 @@ private:
     wasmtime_instance_t instance_{};
     wasmtime_memory_t memory_{};
     bool hasMemory_ = false;
+    wasmtime_global_t stackPointer_{};
+    bool hasStackPointer_ = false;
     std::unordered_map<std::string, wasmtime_func_t> functions_;
     u64 budget_ = 0;
     u32 depth_ = 0;

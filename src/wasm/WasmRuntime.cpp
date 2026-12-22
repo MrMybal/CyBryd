@@ -1109,6 +1109,18 @@ Status hostFail(IWasmInstance& in, u64* s) noexcept {
     });
 }
 
+/// Every call into the guest. When it fails, the functions it ended never gave their frames back: the stack of the
+/// module goes back to where it was.
+Status callGuest(InstanceState& st, std::string_view exportName, const FuncType& type, std::span<const u64> args,
+                 std::span<u64> results, std::string& trap) {
+    const std::optional<u32> stack = st.instance->stackPointer();
+    const Status called = st.instance->call(exportName, type, args, results, trap);
+    if (called.failed() && stack) {
+        st.instance->setStackPointer(*stack);
+    }
+    return called;
+}
+
 // --- WasmRuntime members ------------------------------------------------------------------------------------------------
 
 Result<std::shared_ptr<IWasmModule>> WasmRuntime::prepare(cysokl::ByteSpan bytes, std::string_view path,
@@ -1158,7 +1170,9 @@ Result<std::shared_ptr<IWasmModule>> WasmRuntime::prepare(cysokl::ByteSpan bytes
     if (linkError) {
         return Status(ErrorCode::InvalidData, "WebAssembly module does not match the CyBryd ABI (see the diagnostics)");
     }
-    auto compiled = engine_->compile(bytes, error);
+    const std::vector<u8> adapted = exportStackPointer(bytes, info);
+    auto compiled = engine_->compile(
+        cysokl::ByteSpan(reinterpret_cast<const std::byte*>(adapted.data()), adapted.size()), error);
     if (compiled.failed()) {
         diagnose(error.empty() ? std::string("the engine refused the module") : error, "wasm:validate");
         return compiled.status().code() == ErrorCode::InvalidData
@@ -1200,7 +1214,7 @@ Result<std::unique_ptr<InstanceState>> WasmRuntime::build(WasmScript& script, co
         std::array<u64, 1> result{};
         Entry entry(*this, script, *st);
         const bool ok = *version == expected &&
-                        st->instance->call("cy_abi_version", *version, {}, result, error).ok() &&
+                        callGuest(*st, "cy_abi_version", *version, {}, result, error).ok() &&
                         static_cast<u32>(result[0]) == kAbiVersion;
         if (!ok) {
             report(cysigyr::ScriptDiagnosticSeverity::Error, script.path,
@@ -1303,8 +1317,8 @@ Result<Variant> WasmRuntime::invokeFunction(WasmScript& script, InstanceState& s
             InstanceState& s;
             ~Pop() { s.frames.pop_back(); }
         } pop{st};
-        return st.instance->call(exportName, type, std::span<const u64>(slots.data(), type.params.size()),
-                                 std::span<u64>(results.data(), type.results.size()), trap);
+        return callGuest(st, exportName, type, std::span<const u64>(slots.data(), type.params.size()),
+                         std::span<u64>(results.data(), type.results.size()), trap);
     }();
     if (called.failed() || st.lastStatus.failed()) {
         return failure(script, st, called, trap);
@@ -1368,7 +1382,7 @@ Result<Variant> WasmRuntime::callFunction(WasmScript& script, const FunctionTarg
             InstanceState& s;
             ~Pop() { s.frames.pop_back(); }
         } pop{st};
-        return st.instance->call("cy_dispatch", tables_.get().dispatch, slots, {}, trap);
+        return callGuest(st, "cy_dispatch", tables_.get().dispatch, slots, {}, trap);
     }();
     if (called.failed() || st.lastStatus.failed()) {
         return failure(script, st, called, trap);

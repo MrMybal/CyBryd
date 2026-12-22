@@ -142,7 +142,11 @@ public:
                                             cysokl::Span<const cysigyr::ScriptStackFrame>) noexcept override {
         return cysigyr::ScriptDebugAction::Continue;
     }
+    bool quiet = false; ///< for the tests that make thousands of errors
     void onDiagnostic(const cysigyr::ScriptDiagnostic& d) noexcept override {
+        if (quiet) {
+            return;
+        }
         std::printf("  [diag] %s:%u: %s (%s)\n", d.virtualPath.c_str(), d.line, d.message.c_str(), d.code.c_str());
     }
     void onLimitExceeded(std::string_view, std::string_view) noexcept override {}
@@ -522,6 +526,39 @@ CYBRYD_TEST(Hostile_CannotUndoForeignConnections) {
         CYBRYD_CHECK(c.changed.disconnect(engineId));
         s.host.objects().onObjectDestroying(&other);
         s.host.objects().onObjectDestroying(&c);
+    });
+}
+
+// Errors leave nothing behind: a script that failed ten thousand times in a row works as before.
+CYBRYD_TEST(Hostile_SurvivesErrorsInARow) {
+    forEachLanguage("hostile", [](Stage& s) {
+        const usize objects = s.host.objects().liveCount();
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        Counter c{};
+        CYBRYD_CHECK(s.invoke(h, "lend", {Variant::fromPtr(&c)}).ok());
+        bool refuse = true;
+        gAct = [&](i32) { return refuse ? Status(ErrorCode::Unavailable, "refused") : Status::success(); };
+        s.hook.quiet = true;
+        int failures = 0;
+        for (int i = 0; i < 10000; ++i) {
+            const Result<Variant> r = s.invoke(h, "leaveAndFail");
+            failures += r.failed() && r.status().code() == ErrorCode::Unavailable ? 1 : 0;
+        }
+        CYBRYD_CHECK(failures == 10000);
+        failures = 0;
+        for (int i = 0; i < 10000; ++i) { // the same through a function the script gave
+            failures += c.stored(1).failed() ? 1 : 0;
+        }
+        CYBRYD_CHECK(failures == 10000);
+        s.hook.quiet = false;
+        refuse = false;
+        CYBRYD_CHECK(asInt(s.invoke(h, "leave")) == 5);
+        CYBRYD_CHECK(c.stored(1).valueOr(-1) == 2);
+        CYBRYD_CHECK(s.host.scriptHost().unloadScript(h).ok());
+        s.host.objects().onObjectDestroying(&c);
+        s.host.tick(0.0f);
+        CYBRYD_CHECK(s.host.objects().liveCount() == objects);
     });
 }
 

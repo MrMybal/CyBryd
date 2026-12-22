@@ -62,6 +62,12 @@ Library audit of 2026-12-22.
   of the engine or of another mod. `get`, `set`, `invoke`, `connect`, `disconnect` and object arguments now take only
   the handles the instance holds. Changed (result): any other handle raises `PermissionDenied`, an object the module
   gave back with `release` included; a host that passed handles as integers must pass the object. ABI unchanged.
+- **B9 — fixed (WebAssembly): a trap gives the module its stack back.** C, C++ and Rust modules keep a stack in their
+  linear memory; a trap left the frames of the functions it ended there, and after a few hundred errors every call
+  failed for good ("out of bounds memory access"). The runtime finds the global that holds the stack pointer (by its
+  name, or, in a stripped module, as the only mutable `i32` that does not start at zero), exports it to itself as
+  `cybryd:stack` when it loads the module, and puts it back after a failed call. Nothing to change or rebuild in the
+  modules. Names starting with `cybryd:` are reserved in the exports of a module.
 
 ## 0.2.0 — 2026-12-16
 

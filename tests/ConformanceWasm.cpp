@@ -341,6 +341,23 @@ CYBRYD_TEST(Wasm_TrapsMessagesStrings) {
     }
 }
 
+// A module built from C or Rust keeps a stack in its linear memory; a trap leaves the frames of the functions it ended
+// there, and the host takes them back.
+CYBRYD_TEST(Wasm_TrapsGiveTheStackBack) {
+    for (const std::string_view engine : engines()) {
+        for (const std::string_view module : {"case_stack", "case_stack_stripped"}) {
+            WasmHost f(engine);
+            CYBRYD_REQUIRE(f.ok);
+            auto h = f.load(conformance::kFullProfile, module);
+            CYBRYD_REQUIRE(h.ok());
+            for (int i = 0; i < 100; ++i) {
+                CYBRYD_CHECK(f.invoke(h.value(), "crash").failed());
+            }
+            CYBRYD_CHECK(asInt(f.invoke(h.value(), "steady")) == 1023);
+        }
+    }
+}
+
 CYBRYD_TEST(Wasm_MemoryLimit) {
     for (const std::string_view engine : engines()) {
         std::printf("  -- %.*s\n", static_cast<int>(engine.size()), engine.data());

@@ -128,6 +128,94 @@ void limits(Reader& r) {
     }
 }
 
+struct Global {
+    ValType type = ValType::Other;
+    bool isMutable = false;
+    i64 init = 0; ///< when it is an i32 constant
+};
+
+/// A defined global. Fails the reader on what it cannot read, which is no error of the module.
+Global definedGlobal(Reader& r) {
+    Global g;
+    g.type = valType(r);
+    g.isMutable = r.byte() == 1;
+    for (bool first = true; !r.failed(); first = false) {
+        switch (r.byte()) {
+        case 0x0B: return g; // end
+        case 0x41: {         // i32.const
+            const u64 value = r.leb(32);
+            g.init = first ? static_cast<i64>(value & 0xFFFFFFFFu) : 0;
+            break;
+        }
+        case 0x42: (void)r.leb(64); break; // i64.const
+        case 0x43: r.skip(4); break;       // f32.const
+        case 0x44: r.skip(8); break;       // f64.const
+        case 0x23:                         // global.get
+        case 0xD2: (void)r.u32v(); break;  // ref.func
+        case 0xD0: (void)r.leb(33); break; // ref.null
+        default: r.fail("constant expression not understood"); break;
+        }
+    }
+    return g;
+}
+
+/// The global named __stack_pointer in the name section, if it says.
+std::optional<u32> stackPointerByName(Reader names) {
+    while (!names.done()) {
+        const u8 id = names.byte();
+        Reader s = names.sub(names.u32v());
+        if (id != 7) { // global names
+            continue;
+        }
+        const u32 count = s.u32v();
+        for (u32 i = 0; i < count && !s.failed(); ++i) {
+            const u32 index = s.u32v();
+            if (s.name().ends_with("__stack_pointer") && !s.failed()) { // AssemblyScript puts a path before it
+                return index;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<u32> findStackPointer(const std::vector<Global>& globals, const std::vector<WasmExport>& exports,
+                                    std::optional<u32> named) {
+    for (const WasmExport& e : exports) {
+        if (e.kind == ExternKind::Global && e.name == "__stack_pointer") {
+            named = e.index;
+        }
+    }
+    const auto candidate = [&](u32 i) { return globals[i].isMutable && globals[i].type == ValType::I32; };
+    if (named) {
+        return *named < globals.size() && candidate(*named) ? named : std::nullopt;
+    }
+    std::optional<u32> only;
+    for (u32 i = 0; i < globals.size(); ++i) {
+        if (candidate(i) && globals[i].init != 0) {
+            if (only) {
+                return std::nullopt;
+            }
+            only = i;
+        }
+    }
+    return only;
+}
+
+void writeLeb(std::vector<u8>& out, u32 value) {
+    while (value >= 0x80u) {
+        out.push_back(static_cast<u8>((value & 0x7Fu) | 0x80u));
+        value >>= 7;
+    }
+    out.push_back(static_cast<u8>(value));
+}
+
+void writeExport(std::vector<u8>& out, std::string_view name, ExternKind kind, u32 index) {
+    writeLeb(out, static_cast<u32>(name.size()));
+    out.insert(out.end(), name.begin(), name.end());
+    out.push_back(static_cast<u8>(kind));
+    writeLeb(out, index);
+}
+
 Status malformed(const Reader& r, std::string& error) {
     error = "malformed WebAssembly module: " + r.error();
     return Status(ErrorCode::InvalidData, "Malformed WebAssembly module");
@@ -225,6 +313,8 @@ Result<WasmModuleInfo> parseModule(cysokl::ByteSpan bytes, std::string& error) {
         return Status(ErrorCode::InvalidData, "Not a WebAssembly binary module");
     }
     WasmModuleInfo info;
+    std::vector<Global> globals;
+    std::optional<u32> stackName;
     Reader r(bytes);
     r.skip(sizeof(kHeader));
     while (!r.done()) {
@@ -280,8 +370,7 @@ Result<WasmModuleInfo> parseModule(cysokl::ByteSpan bytes, std::string& error) {
                     break;
                 case 3:
                     imp.kind = ExternKind::Global;
-                    (void)valType(s);
-                    (void)s.byte();
+                    globals.push_back({valType(s), s.byte() == 1, 0});
                     break;
                 case 4:
                     imp.kind = ExternKind::Tag;
@@ -303,6 +392,24 @@ Result<WasmModuleInfo> parseModule(cysokl::ByteSpan bytes, std::string& error) {
             }
             break;
         }
+        case 0: { // custom
+            Reader names = s;
+            if (names.name() == "name") {
+                stackName = stackPointerByName(names);
+            }
+            break;
+        }
+        case 6: { // globals: read for the stack pointer only, the engine validates them
+            Reader g = s;
+            const u32 count = g.u32v();
+            for (u32 i = 0; i < count && !g.failed(); ++i) {
+                globals.push_back(definedGlobal(g));
+            }
+            if (g.failed()) {
+                globals.clear();
+            }
+            break;
+        }
         case 7: { // exports
             const u32 count = s.u32v();
             for (u32 i = 0; i < count && !s.failed(); ++i) {
@@ -320,7 +427,7 @@ Result<WasmModuleInfo> parseModule(cysokl::ByteSpan bytes, std::string& error) {
             break;
         }
         default:
-            break; // custom sections and the code itself are the engine's business
+            break; // the code itself is the engine's business
         }
         if (s.failed()) {
             return malformed(s, error);
@@ -335,7 +442,49 @@ Result<WasmModuleInfo> parseModule(cysokl::ByteSpan bytes, std::string& error) {
             return Status(ErrorCode::InvalidData, "Malformed WebAssembly module");
         }
     }
+    info.stackPointer = findStackPointer(globals, info.exports, stackName);
     return info;
+}
+
+std::vector<u8> exportStackPointer(cysokl::ByteSpan bytes, const WasmModuleInfo& info) {
+    constexpr usize kHeaderSize = 8;
+    constexpr u8 kExportSection = 7;
+    const auto* data = reinterpret_cast<const u8*>(bytes.data());
+    if (!info.stackPointer) {
+        return std::vector<u8>(data, data + bytes.size());
+    }
+    std::vector<u8> section;
+    writeLeb(section, static_cast<u32>(info.exports.size() + 1));
+    for (const WasmExport& e : info.exports) {
+        writeExport(section, e.name, e.kind, e.index);
+    }
+    writeExport(section, kStackExport, ExternKind::Global, *info.stackPointer); // last: Wasm3 keeps one name per global
+
+    std::vector<u8> out(data, data + kHeaderSize);
+    bool written = false;
+    const auto write = [&] {
+        if (!written) {
+            out.push_back(kExportSection);
+            writeLeb(out, static_cast<u32>(section.size()));
+            out.insert(out.end(), section.begin(), section.end());
+            written = true;
+        }
+    };
+    Reader r(bytes); // parseModule read it: the section sizes are right
+    r.skip(kHeaderSize);
+    while (!r.done()) {
+        const usize begin = r.pos();
+        const u8 id = r.byte();
+        r.skip(r.u32v());
+        if (id >= kExportSection && id <= 12) { // its place: after the globals (and tags, 13), before start and the code
+            write();
+        }
+        if (id != kExportSection) {
+            out.insert(out.end(), data + begin, data + r.pos());
+        }
+    }
+    write();
+    return out;
 }
 
 } // namespace cybryd::wasm::detail
