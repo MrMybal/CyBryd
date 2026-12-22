@@ -8,6 +8,7 @@
 
 #include "cybryd/core/Config.h"
 
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -58,7 +59,7 @@ struct WasmExport {
     u32 index = 0;
 };
 
-/// The name the global of the stack pointer is exported under (exportStackPointer).
+/// The name the global of the stack pointer is exported under (adaptModule).
 inline constexpr const char* kStackExport = "cybryd:stack";
 
 struct WasmModuleInfo {
@@ -70,6 +71,9 @@ struct WasmModuleInfo {
     /// known by its name or, in a stripped module, as the only mutable i32 that does not start at zero. A module
     /// without one (written by hand) has no stack in its linear memory.
     std::optional<u32> stackPointer;
+    std::optional<u32> startFunction;
+    /// What the module runs when it is loaded, by the names adaptModule exports it under, in order.
+    std::vector<std::string> start;
 
     /// The type of an exported function, or nullptr.
     [[nodiscard]] const FuncType* exportedFunction(std::string_view name) const noexcept;
@@ -80,9 +84,18 @@ struct WasmModuleInfo {
 /// in `error`.
 [[nodiscard]] Result<WasmModuleInfo> parseModule(cysokl::ByteSpan bytes, std::string& error);
 
-/// The same module, exporting its stack pointer as kStackExport when it has one: a trap leaves it where it was in
-/// the function that trapped, and only the host can put it back.
-[[nodiscard]] std::vector<u8> exportStackPointer(cysokl::ByteSpan bytes, const WasmModuleInfo& info);
+/// The module as the engines get it, with other exports than those of `info` (which it fills with `start`):
+///   - its stack pointer is exported as kStackExport when it has one: a trap leaves it where it was in the function that
+///     trapped, and only the host can put it back;
+///   - an engine runs nothing of it by itself. An engine runs the start function without limits, and WAMR two exports
+///     as well (kInitializers); they get names of ours, and the runtime calls them as it calls any other export.
+[[nodiscard]] std::vector<u8> adaptModule(cysokl::ByteSpan bytes, WasmModuleInfo& info);
+
+/// The exports of a module that initialize it, run in this order after the start function: static constructors that
+/// the linker left to the host. They take and return nothing.
+inline constexpr std::array<std::string_view, 2> kInitializers{"__post_instantiate", "__wasm_call_ctors"};
+/// The name adaptModule gives to one of them.
+[[nodiscard]] std::string initializerName(std::string_view name);
 
 [[nodiscard]] std::string_view toString(ValType type) noexcept;
 

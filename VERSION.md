@@ -68,6 +68,12 @@ Library audit of 2026-12-22.
   name, or, in a stripped module, as the only mutable `i32` that does not start at zero), exports it to itself as
   `cybryd:stack` when it loads the module, and puts it back after a failed call. Nothing to change or rebuild in the
   modules. Names starting with `cybryd:` are reserved in the exports of a module.
+- **B14 — fixed (WebAssembly): what a module runs when it is loaded has the limits of a call.** The engines ran the start
+  function by themselves, without a budget: a module could stop the application by looping there. The runtime takes it
+  out of the module and calls it as any export, with the three engines. Changed (result): past its limits, the load
+  fails with `Timeout`; a start function may call the host with every engine (WAMR refused, Wasmtime could not read its
+  memory); `__post_instantiate` and `__wasm_call_ctors`, when exported, are run at load by every engine (WAMR only, so
+  far) and must not be called by the host as well.
 
 ## 0.2.0 — 2026-12-16
 

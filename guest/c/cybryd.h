@@ -23,12 +23,14 @@
  *   log(text, len)   fail(message, len)        a message to the host's debug hook / a trap with a message
  *
  * Exports the host looks for: "memory"; "cy_dispatch(fn, ctx)" when the module hands functions to the host;
- * "cy_abi_version() -> i32", checked when present. cybryd.c defines both functions.
+ * "cy_abi_version() -> i32", checked when present. cybryd.c defines both functions. When the module is loaded, the
+ * host runs its start function, then "__post_instantiate" and "__wasm_call_ctors" when it exports them (C++ static
+ * constructors: link with -Wl,--export=__wasm_call_ctors), under the limits of any call.
  *
  * Values cross as cy_value (32 bytes, 8-aligned): kind, flags, then the payload at offset 8. Objects are i64
- * handles (0 = null): only those the host gave to this instance, any other value traps. Strings from the guest point into linear memory; strings from the host are held by the host
- * (flags CY_STRING_HOST, `ptr` is a slot number) until string_take copies them, or until the outermost host call
- * returns.
+ * handles (0 = null): only those the host gave to this instance, any other value traps. Strings from the guest point
+ * into linear memory; strings from the host are held by the host (flags CY_STRING_HOST, `ptr` is a slot number) until
+ * string_take copies them, or until the outermost host call returns.
  *
  * Copyright (c) 2026 MrMybal CyberAlien - MIT License
  */

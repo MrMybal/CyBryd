@@ -85,9 +85,8 @@ public:
     [[nodiscard]] virtual EngineFeatures features() const noexcept = 0;
     /// Validates and compiles a module. InvalidData when it is not valid; `error` gets the engine's message.
     [[nodiscard]] virtual Result<std::shared_ptr<IWasmModule>> compile(cysokl::ByteSpan bytes, std::string& error) = 0;
-    /// Instantiates, linking the engine's host functions (the runtime checked the imports beforehand), and runs the
-    /// start function (without limits; whether it may call the host depends on the engine). `error` gets the
-    /// engine's message on failure.
+    /// Instantiates, linking the engine's host functions (the runtime checked the imports beforehand). Nothing of the
+    /// module runs yet: adaptModule took its start function out. `error` gets the engine's message on failure.
     [[nodiscard]] virtual Result<std::unique_ptr<IWasmInstance>> instantiate(const std::shared_ptr<IWasmModule>& module,
                                                                              const InstanceConfig& config,
                                                                              std::string& error) = 0;

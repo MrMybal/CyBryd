@@ -151,7 +151,7 @@ public:
                                         : static_cast<int64_t>(std::min<u64>(config.maxMemoryBytes,
                                                                              std::numeric_limits<int64_t>::max()));
         wasmtime_store_limiter(store_, memoryLimit, -1, -1, -1, -1);
-        // The start function runs without a budget.
+        // Copying the data segments takes fuel. None of the module's code runs here.
         if (wasmtime_error_t* e = wasmtime_context_set_fuel(context_, std::numeric_limits<u64>::max())) {
             error = errorText(e);
             return Status(ErrorCode::Internal, "Could not set the Wasmtime fuel");
@@ -164,7 +164,7 @@ public:
         if (trap != nullptr) {
             error = trapText(trap);
             wasm_trap_delete(trap);
-            return Status(ErrorCode::InvalidData, "The start function trapped");
+            return Status(ErrorCode::InvalidData, "Wasmtime could not instantiate the module");
         }
         wasmtime_extern_t item;
         if (wasmtime_instance_export_get(context_, &instance_, "memory", 6, &item)) {

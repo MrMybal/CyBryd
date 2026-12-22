@@ -284,7 +284,7 @@ void rawNative(wasm_exec_env_t env, uint64_t* args) {
     wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
     auto* self = static_cast<WamrInstance*>(wasm_runtime_get_custom_data(inst));
     if (self == nullptr || f == nullptr) {
-        wasm_runtime_set_exception(inst, "the CyBryd host functions cannot be called from a start function");
+        wasm_runtime_set_exception(inst, "a CyBryd host function was called outside an instance");
         return;
     }
     self->hostCall(env, *f, args);

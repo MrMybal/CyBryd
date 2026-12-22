@@ -212,6 +212,21 @@ void checkCyMath(std::string_view engine, std::string_view module) {
     CYBRYD_CHECK(f.host.objects().liveCount() == baseline);
 }
 
+/// A module written by hand: no compiler makes a start section out of plain C. Function 0 is the import cybryd.log,
+/// function 1 has the body `code` and takes `params` i32; memory page 0 starts with "hi".
+std::string moduleWithStart(const std::string& code, const std::string& exports, bool start, char params = 0) {
+    const auto section = [](char id, const std::string& body) {
+        return std::string(1, id) + static_cast<char>(body.size()) + body; // every size here is under 128
+    };
+    using namespace std::string_literals;
+    std::string type = "\x60"s + params + std::string(static_cast<usize>(params), '\x7F') + "\0"s;
+    const std::string body = "\0"s + code + "\x0B"s;
+    return "\0asm\1\0\0\0"s + section(1, "\2\x60\2\x7F\x7F\0"s + type) + section(2, "\1\6cybryd\3log\0\0"s) +
+           section(3, "\1\1"s) + section(5, "\1\0\1"s) + (exports.empty() ? ""s : section(7, exports)) +
+           (start ? section(8, "\1"s) : ""s) + section(10, "\1"s + static_cast<char>(body.size()) + body) +
+           section(11, "\1\0\x41\0\x0B\2hi"s);
+}
+
 } // namespace
 
 CYBRYD_TEST(Wasm_Engines) {
@@ -313,6 +328,46 @@ CYBRYD_TEST(Wasm_Loader) {
         auto truncated = f.loadBytes(conformance::kFullProfile, "tests/truncated.wasm", *bytes);
         CYBRYD_CHECK(truncated.failed() && truncated.status().code() == ErrorCode::InvalidData);
         CYBRYD_CHECK(!f.hook.codes.empty());
+    }
+}
+
+// The code a module runs by itself when it is loaded has the limits of any call, and the host's functions.
+CYBRYD_TEST(Wasm_StartFunction) {
+    using namespace std::string_literals;
+    const std::string endless = "\3\x40\x0C\0\x0B"s;             // loop br 0 end
+    const std::string sayHi = "\x41\0\x41\2\x10\0"s;             // cybryd.log("hi", 2)
+    const std::string memory = "\6memory\2\0"s;
+    const std::string constructors = "\x11__wasm_call_ctors\0\1"s; // an export WAMR runs by itself too
+    for (const std::string_view engine : engines()) {
+        WasmHost f(engine);
+        CYBRYD_REQUIRE(f.ok);
+        const auto load = [&](std::string_view what, const std::string& bytes) {
+            std::printf("  - %.*s\n", static_cast<int>(what.size()), what.data());
+            std::fflush(stdout);
+            f.hook.clear();
+            return f.loadBytes(conformance::kSandboxProfile, "tests/start.wasm", bytes);
+        };
+        auto h = load("endless start", moduleWithStart(endless, "\1"s + memory, true));
+        CYBRYD_CHECK(h.failed() && h.status().code() == ErrorCode::Timeout);
+        CYBRYD_CHECK(f.hook.limits == 1 && f.hook.has("wasm:limit"));
+        h = load("endless start, no export", moduleWithStart(endless, "", true));
+        CYBRYD_CHECK(h.failed() && h.status().code() == ErrorCode::Timeout);
+        h = load("endless constructors", moduleWithStart(endless, "\2"s + memory + constructors, false));
+        CYBRYD_CHECK(h.failed() && h.status().code() == ErrorCode::Timeout);
+        h = load("start that calls the host", moduleWithStart(sayHi, "\1"s + memory, true));
+        CYBRYD_CHECK(h.ok());
+        CYBRYD_CHECK(f.hook.has("wasm:log") && f.hook.mentions("hi"));
+        h = load("start that traps", moduleWithStart("\0"s, "\1"s + memory, true));
+        CYBRYD_CHECK(h.failed() && h.status().code() == ErrorCode::InvalidData);
+        CYBRYD_CHECK(f.hook.has("wasm:instantiate"));
+        h = load("start that takes a parameter", moduleWithStart(""s, "\1"s + memory, true, 1));
+        CYBRYD_CHECK(h.failed() && h.status().code() == ErrorCode::InvalidData);
+
+        f.hook.clear();
+        auto built = f.load(conformance::kFullProfile, "case_constructor");
+        CYBRYD_REQUIRE(built.ok());
+        CYBRYD_CHECK(f.hook.mentions("constructed"));
+        CYBRYD_CHECK(asInt(f.invoke(built.value(), "runs")) == 1);
     }
 }
 

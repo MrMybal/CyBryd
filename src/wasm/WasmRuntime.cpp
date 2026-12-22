@@ -1170,7 +1170,7 @@ Result<std::shared_ptr<IWasmModule>> WasmRuntime::prepare(cysokl::ByteSpan bytes
     if (linkError) {
         return Status(ErrorCode::InvalidData, "WebAssembly module does not match the CyBryd ABI (see the diagnostics)");
     }
-    const std::vector<u8> adapted = exportStackPointer(bytes, info);
+    const std::vector<u8> adapted = adaptModule(bytes, info);
     auto compiled = engine_->compile(
         cysokl::ByteSpan(reinterpret_cast<const std::byte*>(adapted.data()), adapted.size()), error);
     if (compiled.failed()) {
@@ -1197,7 +1197,7 @@ Result<std::unique_ptr<InstanceState>> WasmRuntime::build(WasmScript& script, co
     config.stackBytes = options_.stackBytes;
     std::string error;
     {
-        Entry entry(*this, script, *st); // the start function may call the host
+        Entry entry(*this, script, *st);
         auto instance = engine_->instantiate(st->module, config, error);
         if (instance.failed()) {
             const Status recorded = st->lastStatus;
@@ -1208,6 +1208,24 @@ Result<std::unique_ptr<InstanceState>> WasmRuntime::build(WasmScript& script, co
                                      : Status(ErrorCode::InvalidData, "WebAssembly module failed to instantiate (see the diagnostics)");
         }
         st->instance = std::move(instance).value();
+        st->instance->setLimits(script.cx->limits.maxInstructions, st->deadline);
+        for (const std::string& name : st->info.start) {
+            const Status called = callGuest(*st, name, FuncType{}, {}, {}, error);
+            if (called.ok()) {
+                continue;
+            }
+            const Status recorded = st->lastStatus;
+            Status result;
+            if (called.code() == ErrorCode::Timeout || recorded.failed()) {
+                result = failure(script, *st, called, error);
+            } else {
+                report(cysigyr::ScriptDiagnosticSeverity::Error, script.path,
+                       "the module failed while it started: " + error, "wasm:instantiate");
+                result = Status(ErrorCode::InvalidData, "WebAssembly module failed to start (see the diagnostics)");
+            }
+            teardown(*st);
+            return result;
+        }
     }
     if (const FuncType* version = st->info.exportedFunction("cy_abi_version"); version != nullptr) {
         const FuncType expected = sig({}, {ValType::I32});
@@ -1364,6 +1382,12 @@ Result<Variant> WasmRuntime::invokeExport(ScriptModuleHandle handle, std::string
         return Status(ErrorCode::NotFound, "Unknown export");
     }
     Entry entry(*this, *script, st);
+    if (!st.info.start.empty()) { // its initializers are exported under another name (adaptModule)
+        if (const std::string name = initializerName(exportName);
+            std::find(st.info.start.begin(), st.info.start.end(), name) != st.info.start.end()) {
+            return invokeFunction(*script, st, name, *type, args);
+        }
+    }
     return invokeFunction(*script, st, exportName, *type, args);
 }
 

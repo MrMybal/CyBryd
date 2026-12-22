@@ -410,6 +410,9 @@ Result<WasmModuleInfo> parseModule(cysokl::ByteSpan bytes, std::string& error) {
             }
             break;
         }
+        case 8: // start
+            info.startFunction = s.u32v();
+            break;
         case 7: { // exports
             const u32 count = s.u32v();
             for (u32 i = 0; i < count && !s.failed(); ++i) {
@@ -442,23 +445,57 @@ Result<WasmModuleInfo> parseModule(cysokl::ByteSpan bytes, std::string& error) {
             return Status(ErrorCode::InvalidData, "Malformed WebAssembly module");
         }
     }
+    if (info.startFunction && (*info.startFunction >= info.functionTypes.size() ||
+                               info.types[info.functionTypes[*info.startFunction]] != FuncType{})) {
+        error = "malformed WebAssembly module: its start function is unknown, takes a parameter or returns a value";
+        return Status(ErrorCode::InvalidData, "Malformed WebAssembly module");
+    }
     info.stackPointer = findStackPointer(globals, info.exports, stackName);
     return info;
 }
 
-std::vector<u8> exportStackPointer(cysokl::ByteSpan bytes, const WasmModuleInfo& info) {
+std::string initializerName(std::string_view name) { return "cybryd:" + std::string(name); }
+
+std::vector<u8> adaptModule(cysokl::ByteSpan bytes, WasmModuleInfo& info) {
     constexpr usize kHeaderSize = 8;
     constexpr u8 kExportSection = 7;
+    constexpr u8 kStartSection = 8;
     const auto* data = reinterpret_cast<const u8*>(bytes.data());
-    if (!info.stackPointer) {
+    const auto runs = [&](const WasmExport& e, std::string_view name) {
+        return e.kind == ExternKind::Function && e.name == name && e.index < info.functionTypes.size() &&
+               info.types[info.functionTypes[e.index]] == FuncType{};
+    };
+    std::vector<u8> entries;
+    u32 count = 0;
+    const auto add = [&](std::string_view name, ExternKind kind, u32 index) {
+        writeExport(entries, name, kind, index);
+        ++count;
+    };
+    info.start.clear();
+    if (info.startFunction) {
+        info.start.push_back(initializerName("start"));
+        add(info.start.back(), ExternKind::Function, *info.startFunction);
+    }
+    for (const std::string_view name : kInitializers) {
+        for (const WasmExport& e : info.exports) {
+            if (runs(e, name)) {
+                info.start.push_back(initializerName(name));
+            }
+        }
+    }
+    if (info.start.empty() && !info.stackPointer) {
         return std::vector<u8>(data, data + bytes.size());
     }
-    std::vector<u8> section;
-    writeLeb(section, static_cast<u32>(info.exports.size() + 1));
     for (const WasmExport& e : info.exports) {
-        writeExport(section, e.name, e.kind, e.index);
+        const bool initializer = runs(e, kInitializers[0]) || runs(e, kInitializers[1]);
+        add(initializer ? initializerName(e.name) : e.name, e.kind, e.index);
     }
-    writeExport(section, kStackExport, ExternKind::Global, *info.stackPointer); // last: Wasm3 keeps one name per global
+    if (info.stackPointer) {
+        add(kStackExport, ExternKind::Global, *info.stackPointer); // last: Wasm3 keeps one name per global
+    }
+    std::vector<u8> section;
+    writeLeb(section, count);
+    section.insert(section.end(), entries.begin(), entries.end());
 
     std::vector<u8> out(data, data + kHeaderSize);
     bool written = false;
@@ -479,7 +516,7 @@ std::vector<u8> exportStackPointer(cysokl::ByteSpan bytes, const WasmModuleInfo&
         if (id >= kExportSection && id <= 12) { // its place: after the globals (and tags, 13), before start and the code
             write();
         }
-        if (id != kExportSection) {
+        if (id != kExportSection && id != kStartSection) {
             out.insert(out.end(), data + begin, data + r.pos());
         }
     }

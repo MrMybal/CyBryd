@@ -80,9 +80,10 @@ foreach(_src IN LISTS _conformance_sources)
 endforeach()
 
 file(GLOB _case_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/wasm/cases/*.c")
+set(_case_flags_constructor -Wl,--export=__wasm_call_ctors) # the host is to run the constructors
 foreach(_src IN LISTS _case_sources)
     get_filename_component(_name "${_src}" NAME_WLE)
-    _cybryd_wasm_c_module("case_${_name}" "${_src}" NO_SDK)
+    _cybryd_wasm_c_module("case_${_name}" "${_src}" NO_SDK FLAGS ${_case_flags_${_name}})
 endforeach()
 # As a release build ships it: without the names that tell which global is the stack pointer.
 _cybryd_wasm_c_module(case_stack_stripped "${PROJECT_SOURCE_DIR}/tests/wasm/cases/stack.c" NO_SDK FLAGS -Wl,--strip-all)

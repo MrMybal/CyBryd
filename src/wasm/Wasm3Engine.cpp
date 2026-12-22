@@ -123,12 +123,6 @@ public:
             error = errorText(r);
             return Status(ErrorCode::InvalidData, "Wasm3 could not compile the module");
         }
-        Active active(this);
-        r = m3_RunStart(module);
-        if (r != m3Err_none) {
-            error = errorText(r);
-            return Status(ErrorCode::InvalidData, "The start function of the module failed");
-        }
         return Status::success();
     }
 
