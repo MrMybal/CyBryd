@@ -3,9 +3,13 @@
 // assemblies (`cybrydc compile`), it never compiles. Roslyn comes from the .NET SDK (sdk/<version>/Roslyn/bincore),
 // loaded by the bridge into its own context.
 //
+// A script is compiled twice: as it is written, for its errors, then with the checkpoints of the limits (Instrumenter)
+// for the assembly.
+//
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -36,14 +40,55 @@ internal sealed class RoslynCompiler : ICompilerBackend
             allowUnsafe: false,
             deterministic: true);
         CSharpCompilation compilation = CSharpCompilation.Create(name, new[] { tree }, Metadata(references), options);
-
-        using var image = new MemoryStream();
-        var emit = new EmitOptions(debugInformationFormat: DebugInformationFormat.Embedded);
-        EmitResult result = compilation.Emit(image, options: emit, embeddedTexts: debugInfo
-            ? new[] { EmbeddedText.FromSource(path, text) }
-            : null);
-        foreach (Diagnostic d in result.Diagnostics)
+        bool good = Tell(compilation.GetDiagnostics(), messages);
+        if (!good)
         {
+            return null;
+        }
+
+        var places = new List<int>();
+        string instrumented = Instrumenter.Instrument(tree, compilation.GetSemanticModel(tree), places);
+        SyntaxTree run = CSharpSyntaxTree.ParseText(SourceText.From(instrumented, Encoding.UTF8), parse, path);
+        byte[] mark = Instrumented.Write(places);
+        // The debug information names the script's own text, whose lines are the same.
+        EmbeddedText[]? texts = debugInfo ? new[] { EmbeddedText.FromSource(path, text) } : null;
+        byte[]? image = Emit(compilation.ReplaceSyntaxTree(tree, run), texts, out ImmutableArray<Diagnostic> problems,
+                             new ResourceDescription(Instrumented.Resource, () => new MemoryStream(mark), true));
+        if (image != null)
+        {
+            return image;
+        }
+        // Not expected: the script is good, so what was added to it is not.
+        image = Emit(compilation, texts, out ImmutableArray<Diagnostic> own);
+        if (image == null)
+        {
+            Tell(own, messages);
+            return null;
+        }
+        messages.Add(new CompileMessage((int)Severity.Warning,
+            "the checkpoints of the limits do not fit in this script, which will run without: " +
+            problems.First(d => d.Severity == DiagnosticSeverity.Error).GetMessage(CultureInfo.InvariantCulture),
+            0, 0, 0, 0, "csharp:checkpoints"));
+        return image;
+    }
+
+    private static byte[]? Emit(CSharpCompilation compilation, EmbeddedText[]? texts, out ImmutableArray<Diagnostic> diagnostics,
+                                params ResourceDescription[] resources)
+    {
+        using var image = new MemoryStream();
+        var options = new EmitOptions(debugInformationFormat: DebugInformationFormat.Embedded);
+        EmitResult result = compilation.Emit(image, options: options, embeddedTexts: texts, manifestResources: resources);
+        diagnostics = result.Diagnostics;
+        return result.Success ? image.ToArray() : null;
+    }
+
+    /// <summary>Gives the messages of the compiler; false when one is an error.</summary>
+    private static bool Tell(ImmutableArray<Diagnostic> diagnostics, List<CompileMessage> messages)
+    {
+        bool good = true;
+        foreach (Diagnostic d in diagnostics)
+        {
+            good &= d.Severity != DiagnosticSeverity.Error;
             if (d.Severity == DiagnosticSeverity.Hidden || (d.Severity == DiagnosticSeverity.Warning && d.WarningLevel > 4))
             {
                 continue;
@@ -64,7 +109,7 @@ internal sealed class RoslynCompiler : ICompilerBackend
                 located ? span.EndLinePosition.Character : 0,
                 "csharp:" + d.Id));
         }
-        return result.Success ? image.ToArray() : null;
+        return good;
     }
 
     private IEnumerable<MetadataReference> Metadata(IReadOnlyList<string> paths)

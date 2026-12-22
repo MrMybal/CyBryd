@@ -13,7 +13,7 @@ sourceRevision: 1
 La version 0.1.0 est la premiÃ¨re livraison, couvrant les phases P0 Ã  P11. Elle ne promet pas toutes les capacitÃ©s de chaque runtime sur chaque plateforme. Le fichier source `VERSION.md` contient l'historique complet.
 
 - Luau : ni gÃ©nÃ©ration de code natif ni vÃ©rification de types Analysis.
-- C# : ni quotas d'instructions/mÃ©moire ni NativeAOT ; Android utilise Mono.
+- C# : les limites s'appliquent aux points de contrÃ´le ajoutÃ©s par son compilateur, pas Ã  l'intÃ©rieur d'un seul appel .NET qui ne revient jamais, ni sur les fils que le script dÃ©marre ; la mÃ©moire est comptÃ©e dans la mesure oÃ¹ elle peut Ãªtre prouvÃ©e ; une rÃ©cursion s'arrÃªte Ã  la fin de la pile, pas Ã  `maxCallDepth`. Pas de NativeAOT ; Android utilise Mono.
 - Python : code d'Ã©diteur de confiance, sans sandbox ni quotas ; refusÃ© pour les mods et appareils.
 - Wasm : ni WAMR AOT ni SDK invitÃ© dÃ©diÃ© Ã  Zig/AssemblyScript.
 - Graphes : ni familles d'arbres de comportement/dialogues/machines Ã  Ã©tats ni nÅ“uds latents.

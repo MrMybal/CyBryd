@@ -22,7 +22,7 @@ Les droits sont explicites : `EditorApi` expose les mÃ©thodes appelables par l
 
 ## Limites et isolation {#limits}
 
-`ScriptLimits` comprend les budgets de mÃ©moire, de temps d'exÃ©cution, d'instructions et de profondeur d'appel, ainsi que les permissions de fichiers, rÃ©seau et FFI native. Leur application dÃ©pend du [runtime](doc:runtimes#languages). C# et Python sont des environnements de confiance sans quotas d'instructions ou de mÃ©moire.
+`ScriptLimits` comprend les budgets de mÃ©moire, de temps d'exÃ©cution, d'instructions et de profondeur d'appel, ainsi que les permissions de fichiers, rÃ©seau et FFI native. Leur application dÃ©pend du [runtime](doc:runtimes#languages). C# et Python sont des environnements de confiance : C# s'arrÃªte Ã  ses limites mais atteint tout .NET, Python n'a pas de quotas d'instructions ou de mÃ©moire.
 
 `createContext(profileName)` crÃ©e un contexte supplÃ©mentaire dotÃ© de l'API et des droits du profil. Rendez-le avec `releaseContext(context)` lorsqu'il n'est plus nÃ©cessaire. Le chargeur de mods utilise des contextes sÃ©parÃ©s pour donner Ã  chaque mod ses propres VM ou instances.
 

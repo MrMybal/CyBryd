@@ -146,6 +146,18 @@ Library audit of 2026-12-22.
   call with WAMR, where each function of the module that the host called back had the whole budget again, and may be
   over 2^31. Speed: unchanged for WAMR and Wasm3; a tight loop is slower with Wasmtime (70 ms instead of 50 for 500
   million instructions), the rest is not.
+- **C# scripts are held to their limits** (A3): nothing stopped a C# script that looped, a recursion without end closed
+  the process, and its memory was not counted. The compiler now puts a checkpoint in each loop, at the start of each
+  function and before each `goto`, and the script stops there: `Timeout` for the time and the instructions (counted in
+  checkpoints), `OutOfMemory` for the memory, `Overflow` for a recursion, which is stopped before the stack is full. The
+  time does not count what .NET takes to compile the code that runs for the first time, nor the compilation of a script
+  the running one asks to reload. `ScriptLimits::maxInstructions` and `maxMemoryBytes` now hold for C#, and its runtime
+  reports `InstructionQuotas`: **check the limits of your C# profiles**.
+  **Compile your C# assemblies again** with `cybrydc`: one without checkpoints is only checked where it calls C++, as
+  before, and a warning (`csharp:checkpoints`) says so when it loads. Limits to know: a single call into .NET that never
+  comes back is not stopped; the memory of a script is what can be proved against it, since one heap serves them all.
+  About 0.3 ns per turn of a loop and 1 ns per function in an optimized assembly, 2 ns when loaded from source.
+  `kBridgeVersion` is 2: `CyBryd.dll`, `CyBryd.Compiler.dll` and the runtime go together.
 
 ## 0.2.0 — 2026-12-16
 

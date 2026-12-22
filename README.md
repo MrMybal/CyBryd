@@ -83,7 +83,8 @@ API and the bridge) and `CyBryd.Compiler.dll` (Roslyn) into `<build>/csharp`, in
 Running C# scripts needs a .NET 8 runtime or later on the desktop. On Android the runtime is Mono, from the .NET 8
 runtime pack of the SDK's Android workload (`dotnet workload install android`), staged into `csharp/runtime` and
 deployed with the application; devices load assemblies compiled beforehand (`cybrydc compile --runtime csharp`).
-C# scripts are trusted code (no instruction or memory quotas) and are debugged by attaching a .NET debugger.
+C# scripts are trusted code, held to their time, instruction and memory limits by checkpoints the compiler adds; attach a
+.NET debugger to debug them.
 
 LuaJIT is built from `third_party/luajit` by CMake: its build tools (minilua, buildvm) are compiled for the build
 machine, also when cross-compiling (`CYBRYD_LUAJIT_HOST_C_COMPILER` names their compiler; by default the target's

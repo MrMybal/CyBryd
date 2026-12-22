@@ -21,9 +21,18 @@
 //   - Debugging: attach a .NET debugger to the process (Visual Studio, VS Code C# extension, Rider); the runtime
 //     has no IScriptDebugHook breakpoints. Scripts compiled with debug information carry an embedded PDB.
 //
-// Limits: C# scripts are trusted code. ScriptLimits::maxExecutionTimeUs is checked at each call into C++; there
-// are no instruction or memory quotas (run third-party code in the Wasm runtime). Contexts and profiles apply as
-// for every runtime (ExecutionContexts).
+// Limits: the compiler puts a checkpoint in each loop, at the start of each function and before each jump, and a script
+// stops there once it is over a limit; the calls into C++ have one too. An assembly compiled by another compiler has
+// only those (a warning at load, "csharp:checkpoints").
+//   - ScriptLimits::maxInstructions counts checkpoints; maxExecutionTimeUs is the time of the call, without what .NET
+//     takes to compile the code that runs for the first time. Timeout.
+//   - maxMemoryBytes: what a script holds in the heap of .NET, which serves every script. Counted as far as it can be
+//     proved: garbage never counts, nor does what other scripts allocate; a slow leak among scripts that allocate much
+//     may go unseen. OutOfMemory.
+//   - A recursion is stopped before the stack of the thread is full (Overflow), not at maxCallDepth.
+// A single call into .NET that never comes back is not stopped, nor are the threads a script starts itself. C# scripts
+// stay trusted code, with all of .NET: run third-party code in the Wasm runtime. Contexts and profiles apply as for
+// every runtime (ExecutionContexts).
 //
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #pragma once
@@ -41,7 +50,7 @@ inline constexpr std::string_view kRuntimeName = "csharp";
 inline constexpr std::string_view kExtension = ".cs";
 
 /// Version of the boundary between the runtime and its managed bridge (CyBryd.dll).
-inline constexpr u32 kBridgeVersion = 1;
+inline constexpr u32 kBridgeVersion = 2;
 
 struct CSharpRuntimeOptions {
     /// Directory of CyBryd.dll (with CyBryd.runtimeconfig.json and, for sources, CyBryd.Compiler.dll). Empty: the

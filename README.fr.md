@@ -83,8 +83,9 @@ Le C# demande le SDK .NET 8 ou plus récent pour compiler (`dotnet`, ou `CYBRYD_
 `<bindir>/csharp`. Exécuter des scripts C# demande un runtime .NET 8 ou plus récent sur desktop. Sur Android, le
 runtime est Mono, tiré du runtime pack .NET 8 du workload Android du SDK (`dotnet workload install android`), copié
 dans `csharp/runtime` et déployé avec l'application ; les appareils chargent des assemblies compilées à l'avance
-(`cybrydc compile --runtime csharp`). Les scripts C# sont du code de confiance (pas de quotas d'instructions ni de
-mémoire) et se déboguent en attachant un débogueur .NET.
+(`cybrydc compile --runtime csharp`). Les scripts C# sont du code de confiance, tenu à ses limites de temps,
+d'instructions et de mémoire par des points de contrôle que le compilateur ajoute ; ils se déboguent en attachant un
+débogueur .NET.
 
 LuaJIT est compilé depuis `third_party/luajit` par CMake : ses outils de build (minilua, buildvm) sont compilés pour
 la machine de build, y compris en compilation croisée (`CYBRYD_LUAJIT_HOST_C_COMPILER` désigne leur compilateur ;

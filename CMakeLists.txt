@@ -575,7 +575,8 @@ if(CYBRYD_BUILD_TESTS)
             cybryd_add_test(cybryd_csharp_tests tests/ConformanceCSharp.cpp)
             target_link_libraries(cybryd_csharp_tests PRIVATE CyBryd::Conformance)
             target_compile_definitions(cybryd_csharp_tests PRIVATE
-                CYBRYD_CSHARP_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/csharp")
+                CYBRYD_CSHARP_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/csharp"
+                CYBRYD_TEST_CSHARP_DIR="${CYBRYD_CSHARP_OUTPUT_DIR}")
             set_tests_properties(cybryd_csharp_tests PROPERTIES TIMEOUT 300)
             # .NET named with forward slashes (CMake's own separators), in a process of its own.
             if(CYBRYD_DOTNET)

@@ -83,7 +83,7 @@ struct Language {
             return name == "hostile" || name == "misuse" ? CYBRYD_TEST_HOSTILE_WASM : "";
         }
 #endif
-        if ((name == "escape" && extension != ".luau" && extension != ".lua" && extension != ".as") ||
+        if ((name == "escape" && extension != ".luau" && extension != ".lua" && extension != ".as" && extension != ".cs") ||
             (name == "misuse" && extension == ".cygraph")) {
             return {};
         }
@@ -678,6 +678,121 @@ CYBRYD_TEST(Hostile_ModulesRunUnderTheLimits) {
     });
 }
 
+#if defined(CYBRYD_WITH_CSHARP) && CYBRYD_WITH_CSHARP && !defined(__ANDROID__)
+// .NET stops no thread, counts the memory of no script, and ends the process when the stack is full: a script stops at
+// the checkpoints its compiler put in it.
+CYBRYD_TEST(Hostile_CSharpRunsUnderTheLimits) {
+    forEachLanguage("escape", [](Stage& s) {
+        if (s.language.extension != ".cs") {
+            return;
+        }
+        s.hook.quiet = true;
+        cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        const ScriptContextId context = s.host.contextOf(conformance::kFullProfile).value();
+        const auto attack = [&](std::string_view name, ErrorCode expected, cysigyr::ScriptLimits limits) {
+            s.host.scriptHost().setContextLimits(context, limits);
+            const Watchdog watchdog("csharp " + std::string(name));
+            const auto start = std::chrono::steady_clock::now();
+            const Result<Variant> r = s.invoke(h, "attack", {Variant::fromOwnedString(name)});
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - start).count();
+            std::printf("  %.*s: %lld ms\n", static_cast<int>(name.size()), name.data(), static_cast<long long>(ms));
+            CYBRYD_CHECK(r.failed() && r.status().code() == expected);
+            CYBRYD_CHECK(ms < 5000);
+            CYBRYD_CHECK(asInt(s.invoke(h, "fine")) == 7);
+        };
+        cysigyr::ScriptLimits none = cysigyr::ScriptLimits::trustedGameplay();
+        none.maxExecutionTimeUs = 0;
+        none.maxInstructions = 0;
+        none.maxMemoryBytes = 0;
+        for (const std::string_view name :
+             {"wrapped", "emptyWhile", "emptyFor", "emptyDo", "nested", "gotoBack", "gotoFromCatch", "gotoCase",
+              "property", "iterator", "foreach", "predicate", "query", "local", "delegate", "async", "asyncForgotten",
+              "dispose", "hostCalls", "hostCallsCaught", "library", "initializer"}) {
+            cysigyr::ScriptLimits limits = none;
+            limits.maxExecutionTimeUs = 50'000;
+            attack(name, ErrorCode::Timeout, limits);
+            limits = none;
+            limits.maxInstructions = name == "library" || name == "predicate" ? 20 : 2'000'000; // each turn takes long
+            attack(name, ErrorCode::Timeout, limits);
+        }
+        for (const std::string_view name :
+             {"deep", "deepCaught", "deepProperty", "deepIndexer", "deepLambda", "deepLocal", "deepOperator",
+              "deepConversion", "deepText", "deepEquals", "deepNew", "deepNewByBase", "deepIterator", "deepAsync",
+              "deepMutual"}) {
+            attack(name, ErrorCode::Overflow, none);
+        }
+        cysigyr::ScriptLimits small = none;
+        small.maxMemoryBytes = 64u << 20u;
+        for (const std::string_view name :
+             {"bytes", "objects", "text", "bytesCaught", "oneArray", "kept", "keptObjects", "kept"}) {
+            attack(name, ErrorCode::OutOfMemory, small);
+            CYBRYD_CHECK(!name.starts_with("kept") || s.invoke(h, "drop").ok());
+        }
+        // What nothing holds is not the script's any more, and what it lets go of comes back to it.
+        for (int i = 0; i < 2; ++i) {
+            CYBRYD_CHECK(asInt(s.invoke(h, "garbage")) >= 2048);
+        }
+        for (int round = 0; round < 2; ++round) {
+            int calls = 0;
+            ErrorCode code = ErrorCode::Ok;
+            while (code == ErrorCode::Ok && calls < 1000) {
+                ++calls;
+                const Result<Variant> r = s.invoke(h, "keep", {Variant(static_cast<i64>(1u << 20u))});
+                code = r.failed() ? r.status().code() : ErrorCode::Ok;
+            }
+            std::printf("  kept across calls: refused after %d MiB\n", calls);
+            CYBRYD_CHECK(code == ErrorCode::OutOfMemory && calls > 56 && calls < 80); // of 64
+            CYBRYD_CHECK(s.invoke(h, "drop").ok());
+        }
+        s.hook.quiet = false;
+    });
+}
+
+// Several hosts on several threads: the one that is stopped is the one that went over its limit.
+CYBRYD_TEST(Hostile_CSharpLimitsHoldForTheirScript) {
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&wrong, t] {
+            for (const Language& lang : languages()) {
+                if (lang.extension != ".cs") {
+                    continue;
+                }
+                Stage s(lang, "escape");
+                s.hook.quiet = true;
+                const cysigyr::HostScriptHandle h = s.load();
+                cysigyr::ScriptLimits limits = cysigyr::ScriptLimits::trustedGameplay();
+                limits.maxInstructions = 0;
+                limits.maxExecutionTimeUs = t % 2 == 0 ? 10'000 : 5'000'000;
+                limits.maxMemoryBytes = 64u << 20u;
+                s.host.scriptHost().setContextLimits(s.host.contextOf(conformance::kFullProfile).value(), limits);
+                const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(700);
+                for (int i = 0; std::chrono::steady_clock::now() < end; ++i) {
+                    const Result<Variant> r =
+                        t % 2 == 0 ? s.invoke(h, "attack", {Variant::fromOwnedString(i % 2 == 0 ? "loop" : "kept")})
+                                   : s.invoke(h, i % 2 == 0 ? "work" : "garbage");
+                    const bool right = t % 2 != 0 ? r.ok()
+                                                  : r.failed() && (r.status().code() == ErrorCode::Timeout ||
+                                                                   (i % 2 != 0 && r.status().code() == ErrorCode::OutOfMemory));
+                    if (!right && wrong++ < 5) {
+                        std::printf("  thread %d, call %d: %s\n", t, i, r.ok() ? "went through" : r.status().message());
+                    }
+                    if (t % 2 == 0 && i % 2 != 0) {
+                        wrong += s.invoke(h, "drop").ok() ? 0 : 1;
+                    }
+                }
+            }
+        });
+    }
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    CYBRYD_CHECK(wrong == 0);
+}
+#endif
+
 // The standard library of a language, and what CyBryd adds to it, given arguments they cannot use: dates that do not
 // exist, formats that mean nothing, sizes and addresses out of range. Each call works or fails; the C library of
 // Windows ends the process for some of them.
@@ -711,7 +826,9 @@ CYBRYD_TEST(Hostile_LoadsUnderTheLimits) {
         CYBRYD_REQUIRE(h.isValid());
         const std::string good = s.source;
         s.source += s.language.runtime == "angelscript" ? "\nint stuck() { forever(); return 1; }\nint value = stuck();\n"
-                                                        : "\nforever()\n";
+                    : s.language.runtime == "csharp"
+                        ? "\nstatic class Start { [ModuleInitializer] internal static void Run() => Script.forever(); }\n"
+                        : "\nforever()\n";
         for (const bool timed : {true, false}) {
             cysigyr::ScriptLimits limits = cysigyr::ScriptLimits::trustedGameplay();
             limits.maxExecutionTimeUs = timed ? 50'000 : 0;
@@ -846,6 +963,9 @@ int fine() { return 7; }
 // The searches made linear or counted for the test above find what std::string finds.
 CYBRYD_TEST(Hostile_SearchesFindTheSame) {
     forEachLanguage("escape", [](Stage& s) {
+        if (s.language.runtime == "csharp") {
+            return; // .NET's own searches
+        }
         const cysigyr::HostScriptHandle h = s.load();
         CYBRYD_REQUIRE(h.isValid());
         u32 seed = 1;
@@ -1113,7 +1233,9 @@ CYBRYD_TEST(Hostile_ReloadedWhileItRuns) {
         Counter c{};
         const cysigyr::HostScriptHandle h = s.load();
         CYBRYD_REQUIRE(h.isValid());
-        s.withoutTimeLimit(); // the call waits for the new version, which C# compiles
+        if (s.language.runtime != "csharp") { // compiling the new version is not the time of the C# script that waits
+            s.withoutTimeLimit();
+        }
         int after = 0;
         int late = 0;
         gAct = [&](i32 what) {

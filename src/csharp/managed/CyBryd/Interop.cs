@@ -54,10 +54,13 @@ internal static class Codes
     public const int Ok = 0;
     public const int InvalidArgument = 2;
     public const int OutOfRange = 3;
+    public const int OutOfMemory = 4;
     public const int NotFound = 5;
     public const int NotSupported = 7;
+    public const int Timeout = 10;
     public const int Cancelled = 12;
     public const int InvalidData = 13;
+    public const int Overflow = 15;
     public const int InvalidState = 16;
     public const int Unavailable = 18;
     public const int Internal = 19;
@@ -69,7 +72,7 @@ internal static class Codes
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct HostApi
 {
-    public const uint CurrentVersion = 1;
+    public const uint CurrentVersion = 2;
 
     public uint Size;
     public uint Version;
@@ -87,20 +90,21 @@ internal unsafe struct HostApi
     public delegate* unmanaged<byte*, int, int> LastError;
     public delegate* unmanaged<void*, int, byte*, int, int, int, int, int, byte*, int, void> Diagnostic;
     public delegate* unmanaged<void*, byte*, long, void> Emit;
+    public delegate* unmanaged<int, void> Limit;
 }
 
 /// <summary>Bridge entry points C++ calls (CSharpAbi.h, CyCsManagedApi), filled by Bridge.Initialize.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct ManagedApi
 {
-    public const uint CurrentVersion = 1;
+    public const uint CurrentVersion = 2;
 
     public uint Size;
     public uint Version;
-    public delegate* unmanaged<void*, byte*, int, byte*, int, int, int*, int> Load;
+    public delegate* unmanaged<void*, byte*, int, byte*, int, int, CallLimits*, int*, int> Load;
     public delegate* unmanaged<int, int> Unload;
-    public delegate* unmanaged<int, byte*, int, NativeValue*, int, int> Invoke;
-    public delegate* unmanaged<int, long, NativeValue*, int, int> Dispatch;
+    public delegate* unmanaged<int, byte*, int, NativeValue*, int, CallLimits*, int> Invoke;
+    public delegate* unmanaged<int, long, NativeValue*, int, CallLimits*, int> Dispatch;
     public delegate* unmanaged<int, long, void> ReleaseFunction;
     public delegate* unmanaged<void*, byte*, int, byte*, int, int, int> Compile;
     public delegate* unmanaged<int, byte*, int, int> HasExport;

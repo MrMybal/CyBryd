@@ -60,8 +60,23 @@ enum class RefKind : i32 {
     Signal = 3,
 };
 
-inline constexpr u32 kHostApiVersion = 1;
-inline constexpr u32 kManagedApiVersion = 1;
+inline constexpr u32 kHostApiVersion = 2;
+inline constexpr u32 kManagedApiVersion = 2;
+
+/// The limits of a call into a script (CyBryd.Hosting.CallLimits); 0: none. Those of the outermost call hold for the
+/// calls nested in it.
+struct CallLimits {
+    u64 timeUs;
+    u64 instructions;
+    u64 memory;
+};
+
+/// What a script went over (CyBryd.Hosting.LimitKind).
+enum class LimitKind : i32 {
+    Budget = 0,
+    Memory = 1,
+    Depth = 2,
+};
 
 /// Host functions (CyBryd.Hosting.HostApi). Each returns a cysokl::ErrorCode (0 = success) and acts on the script
 /// whose call from C++ runs on the calling thread; last_error gives the message of the thread's last failure.
@@ -83,16 +98,18 @@ struct HostApi {
     void (*diagnostic)(void* sink, i32 severity, const u8* message, i32 length, i32 line, i32 column, i32 endLine,
                        i32 endColumn, const u8* code, i32 codeLength);
     void (*emit)(void* sink, const u8* bytes, i64 length);
+    void (*limit)(i32 kind);
 };
 
 /// Bridge entry points (CyBryd.Hosting.ManagedApi), filled by Bridge.Initialize. Return cysokl::ErrorCode values.
 struct ManagedApi {
     u32 size;
     u32 version;
-    i32 (*load)(void* sink, const u8* path, i32 pathLength, const u8* bytes, i32 length, i32 isSource, i32* outId);
+    i32 (*load)(void* sink, const u8* path, i32 pathLength, const u8* bytes, i32 length, i32 isSource,
+                const CallLimits* limits, i32* outId);
     i32 (*unload)(i32 scriptId);
-    i32 (*invoke)(i32 scriptId, const u8* name, i32 nameLength, const Value* args, i32 argc);
-    i32 (*dispatch)(i32 scriptId, i64 fn, const Value* args, i32 argc);
+    i32 (*invoke)(i32 scriptId, const u8* name, i32 nameLength, const Value* args, i32 argc, const CallLimits* limits);
+    i32 (*dispatch)(i32 scriptId, i64 fn, const Value* args, i32 argc, const CallLimits* limits);
     void (*releaseFunction)(i32 scriptId, i64 fn);
     i32 (*compile)(void* sink, const u8* path, i32 pathLength, const u8* source, i32 sourceLength, i32 debugInfo);
     i32 (*hasExport)(i32 scriptId, const u8* name, i32 nameLength);

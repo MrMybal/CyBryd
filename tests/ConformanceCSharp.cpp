@@ -11,6 +11,7 @@
 #include "cybryd/conformance/Fixtures.h"
 #include "cybryd/csharp/CSharpRuntime.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -156,7 +157,7 @@ CYBRYD_TEST(CSharp_Conformance) {
     const conformance::ConformanceReport report = conformance::runConformance(f.host, language);
     std::printf("%s", report.toString().c_str());
     CYBRYD_CHECK(report.allPassed());
-    CYBRYD_CHECK(report.count(conformance::CaseOutcome::Skipped) <= 1); // context_limits: no instruction quotas
+    CYBRYD_CHECK(report.count(conformance::CaseOutcome::Skipped) == 0);
     f.host.tick(0.0f);
     CYBRYD_CHECK(f.host.objects().liveCount() == 0);
     CYBRYD_CHECK(f.host.objects().pendingDestroyCount() == 0);
@@ -264,6 +265,40 @@ public static class Script
                         "public static class A { public static int f() => 1; }\n"
                         "public static class B { public static int f() => 2; }\n");
     CYBRYD_CHECK(twice.failed() && f.hook.find("csharp:export") != nullptr);
+}
+
+// The checkpoints of the limits change nothing a script can see: what the forms of C# do, the place of its errors.
+CYBRYD_TEST(CSharp_Checkpoints) {
+    CYBRYD_REQUIRE(available());
+    CSharpHost f;
+    CYBRYD_REQUIRE(f.ok);
+    const std::string source = *readSource("forms");
+    auto s = f.load(conformance::kFullProfile, "tests/forms.cs", source);
+    CYBRYD_REQUIRE(s.ok());
+    CYBRYD_CHECK(f.hook.find("csharp:checkpoints") == nullptr); // "the checkpoints do not fit in this script"
+    CYBRYD_CHECK(asInt(f.invoke(s.value(), "check")) == 0);
+
+    const auto place = [&](std::string_view what) { // line and column, from 1
+        const usize at = source.find(what);
+        const usize start = source.rfind('\n', at) + 1;
+        return std::pair(static_cast<u32>(std::ranges::count(std::string_view(source).substr(0, at), '\n') + 1),
+                         static_cast<u32>(at - start + 1));
+    };
+    f.hook.clear();
+    CYBRYD_CHECK(f.invoke(s.value(), "fail", {Variant(i64{3})}).failed());
+    const cysigyr::ScriptDiagnostic* d = f.hook.find("csharp:exception");
+    CYBRYD_CHECK(d != nullptr && std::pair(d->line, d->column) == place("throw new InvalidOperationException(\"here\")"));
+
+    // An assembly of another compiler (CyBryd's own) has no checkpoint: it says so.
+    std::ifstream file(std::string(CYBRYD_TEST_CSHARP_DIR) + "/CyBryd.Compiler.dll", std::ios::binary);
+    std::ostringstream image;
+    image << file.rdbuf();
+    if (file) {
+        f.hook.clear();
+        CYBRYD_CHECK(f.load(conformance::kFullProfile, "tests/foreign.dll", image.str(),
+                            cysigyr::ScriptSourceKind::PrecompiledBytecode).ok());
+        CYBRYD_CHECK(f.hook.find("csharp:checkpoints") != nullptr);
+    }
 }
 
 CYBRYD_TEST(CSharp_HotReloadAndUnload) {

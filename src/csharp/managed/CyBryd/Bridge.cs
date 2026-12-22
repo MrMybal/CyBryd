@@ -7,8 +7,9 @@
 // released what the script held (objects, connections, callables) by then.
 //
 // The bridge runs on the thread of the host's call: a script is "current" while C++ runs one of its exports or
-// functions, and the host functions (Cy.*) act on that script. Scripts are trusted code (no instruction or memory
-// limits): run sandboxed third-party code in the Wasm runtime instead.
+// functions, and the host functions (Cy.*) act on that script. Its limits hold through the checkpoints its compiler
+// put in it (Budget.cs). Scripts are trusted code all the same (all of .NET is theirs): run third-party code in the
+// Wasm runtime instead.
 //
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 using System;
@@ -36,6 +37,12 @@ internal sealed class ScriptInstance
     public readonly List<Delegate?> Functions = new();
     public readonly List<int> FunctionRefs = new();
     public readonly Dictionary<Delegate, long> FunctionIds = new(ReferenceEqualityComparer.Instance);
+    public readonly Meter Meter;
+    /// <summary>Where the compiler put its checkpoints (Instrumented.Columns), read for the first error.</summary>
+    public Instrumented? Checkpoints;
+
+    public ScriptInstance() => Meter = new Meter(this);
+
     /// <summary>Parameters of the methods called so far (reflection allocates them on every query).</summary>
     public readonly Dictionary<MethodInfo, ParameterInfo[]> Signatures = new();
     /// <summary>The Invoke method of each delegate type called so far.</summary>
@@ -90,6 +97,49 @@ internal interface ICompilerBackend
 {
     byte[]? Compile(string path, string source, IReadOnlyList<string> references, bool debugInfo,
                     List<CompileMessage> messages);
+}
+
+/// <summary>The mark of an assembly with checkpoints, a resource of it: where its text was added to, for the columns of
+/// the errors (the compiler adds no line). Four numbers per place: line, column in the compiled text, characters
+/// added, characters removed.</summary>
+internal sealed class Instrumented
+{
+    public const string Resource = "cybryd.checkpoints";
+
+    private readonly int[] _places;
+
+    private Instrumented(int[] places) => _places = places;
+
+    public static bool Marks(Assembly assembly) => assembly.GetManifestResourceInfo(Resource) != null;
+
+    public static byte[] Write(List<int> places) => MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(places)).ToArray();
+
+    public static Instrumented Read(Assembly assembly)
+    {
+        using Stream? stream = assembly.GetManifestResourceStream(Resource);
+        byte[] bytes = new byte[stream?.Length ?? 0];
+        stream?.ReadExactly(bytes);
+        return new Instrumented(MemoryMarshal.Cast<byte, int>(bytes).ToArray());
+    }
+
+    /// <summary>The column in the script's own text.</summary>
+    public int Column(int line, int column)
+    {
+        int shift = 0;
+        for (int i = 0; i + 3 < _places.Length; i += 4)
+        {
+            if (_places[i] != line || column < _places[i + 1])
+            {
+                continue;
+            }
+            if (column < _places[i + 1] + _places[i + 2])
+            {
+                return _places[i + 1] - shift;
+            }
+            shift += _places[i + 2] - _places[i + 3];
+        }
+        return column - shift;
+    }
 }
 
 internal static unsafe class Bridge
@@ -159,7 +209,8 @@ internal static unsafe class Bridge
     // --- Entry points ---------------------------------------------------------------------------------------------
 
     [UnmanagedCallersOnly]
-    private static int Load(void* sink, byte* path, int pathLength, byte* bytes, int length, int isSource, int* outId)
+    private static int Load(void* sink, byte* path, int pathLength, byte* bytes, int length, int isSource,
+                            CallLimits* limits, int* outId)
     {
         string where = Utf8(path, pathLength);
         try
@@ -169,7 +220,17 @@ internal static unsafe class Bridge
             {
                 string source = Utf8(bytes, length);
                 var messages = new List<CompileMessage>();
-                byte[]? compiled = CompileSource(where, source, true, messages, out int status);
+                long suspended = Meter.Suspend(); // a script may have asked for this load
+                byte[]? compiled;
+                int status;
+                try
+                {
+                    compiled = CompileSource(where, source, true, messages, out status);
+                }
+                finally
+                {
+                    Meter.Continue(suspended);
+                }
                 foreach (CompileMessage m in messages)
                 {
                     Diagnostic(sink, m);
@@ -188,7 +249,7 @@ internal static unsafe class Bridge
             {
                 image = new ReadOnlySpan<byte>(bytes, length).ToArray();
             }
-            return LoadImage(sink, where, image, outId);
+            return LoadImage(sink, where, image, *limits, outId);
         }
         catch (Exception e)
         {
@@ -197,7 +258,7 @@ internal static unsafe class Bridge
         }
     }
 
-    private static int LoadImage(void* sink, string path, byte[] image, int* outId)
+    private static int LoadImage(void* sink, string path, byte[] image, in CallLimits limits, int* outId)
     {
         var script = new ScriptInstance { Path = path };
         lock (Gate)
@@ -236,21 +297,20 @@ internal static unsafe class Bridge
             Drop(script);
             return Codes.InvalidData;
         }
+        if (!Instrumented.Marks(script.Assembly))
+        {
+            Diagnostic(sink, new CompileMessage((int)Severity.Warning,
+                "this assembly was not compiled by CyBryd: its limits hold only where it calls C++ (compile it with " +
+                "cybrydc)", 0, 0, 0, 0, "csharp:checkpoints"));
+        }
         lock (Gate)
         {
             Scripts.Add(script.Id, script);
         }
         // Module initializers run now, as the script (they may call the host).
-        ScriptInstance? previous = t_current;
-        t_current = script;
-        try
+        int code = Run(script, null, null, null, 0, limits);
+        if (code != Codes.Ok)
         {
-            RuntimeHelpers.RunModuleConstructor(script.Assembly.ManifestModule.ModuleHandle);
-        }
-        catch (Exception e)
-        {
-            t_current = previous;
-            int code = Fail(script, e);
             lock (Gate)
             {
                 Scripts.Remove(script.Id);
@@ -258,10 +318,10 @@ internal static unsafe class Bridge
             Drop(script);
             return code;
         }
-        t_current = previous;
         *outId = script.Id;
         return Codes.Ok;
     }
+
 
     /// <summary>Exports: the public static methods of the script's public types (CyExport renames one, CyHidden
     /// leaves out a method or a whole type). Two methods with one export name refuse the script.</summary>
@@ -355,7 +415,7 @@ internal static unsafe class Bridge
     }
 
     [UnmanagedCallersOnly]
-    private static int Invoke(int scriptId, byte* name, int nameLength, NativeValue* args, int argc)
+    private static int Invoke(int scriptId, byte* name, int nameLength, NativeValue* args, int argc, CallLimits* limits)
     {
         ScriptInstance? script = Find(scriptId);
         if (script == null)
@@ -367,11 +427,11 @@ internal static unsafe class Bridge
         {
             return Codes.NotFound;
         }
-        return Run(script, method, null, args, argc);
+        return Run(script, method, null, args, argc, *limits);
     }
 
     [UnmanagedCallersOnly]
-    private static int Dispatch(int scriptId, long fn, NativeValue* args, int argc)
+    private static int Dispatch(int scriptId, long fn, NativeValue* args, int argc, CallLimits* limits)
     {
         ScriptInstance? script = Find(scriptId);
         if (script == null)
@@ -387,7 +447,7 @@ internal static unsafe class Bridge
         {
             return Codes.InvalidState;
         }
-        return Run(script, script.InvokeOf(target), target, args, argc);
+        return Run(script, script.InvokeOf(target), target, args, argc, *limits);
     }
 
     [UnmanagedCallersOnly]
@@ -416,6 +476,7 @@ internal static unsafe class Bridge
     [UnmanagedCallersOnly]
     private static int Compile(void* sink, byte* path, int pathLength, byte* source, int sourceLength, int debugInfo)
     {
+        long suspended = Meter.Suspend();
         try
         {
             var messages = new List<CompileMessage>();
@@ -443,72 +504,107 @@ internal static unsafe class Bridge
             Diagnostic(sink, new CompileMessage((int)Severity.Error, e.Message, 0, 0, 0, 0, "csharp:compiler"));
             return Codes.Internal;
         }
+        finally
+        {
+            Meter.Continue(suspended);
+        }
     }
 
     // --- Calls into scripts ---------------------------------------------------------------------------------------
 
-    /// <summary>Runs an export (target null) or a script function with the host's arguments; the result goes back
-    /// through HostApi.SetResult.</summary>
-    private static int Run(ScriptInstance script, MethodInfo method, Delegate? target, NativeValue* args, int argc)
+    /// <summary>Runs an export (target null), a script function or the module initializers (method null) of a script on
+    /// this thread, under its limits; gives the error code of what stopped it.</summary>
+    private static int Run(ScriptInstance script, MethodInfo? method, Delegate? target, NativeValue* args, int argc,
+                           in CallLimits limits)
     {
         ScriptInstance? previous = t_current;
         t_current = script;
-        try
+        int code = Codes.Ok;
+        if (script.Meter.Enter(limits, out Meter? outer))
         {
-            ParameterInfo[] parameters = script.ParametersOf(method);
-            // A listener may ignore trailing arguments (a signal's payload); an export may not.
-            int count = target != null ? Math.Min(argc, parameters.Length) : argc;
-            if (count > parameters.Length)
+            try
+            {
+                if (method != null)
+                {
+                    Call(script, method, target, args, argc);
+                }
+                else
+                {
+                    RuntimeHelpers.RunModuleConstructor(script.Assembly!.ManifestModule.ModuleHandle);
+                }
+            }
+            catch (Exception e)
+            {
+                code = Fail(script, e);
+            }
+        }
+        code = script.Meter.Leave(outer, code); // the limit it went over, whatever it did of the exception
+        t_current = previous;
+        return code;
+    }
+
+    /// <summary>With the host's arguments; the result goes back through HostApi.SetResult.</summary>
+
+    private static void Call(ScriptInstance script, MethodInfo method, Delegate? target, NativeValue* args, int argc)
+    {
+        ParameterInfo[] parameters = script.ParametersOf(method);
+        // A listener may ignore trailing arguments (a signal's payload); an export may not.
+        int count = target != null ? Math.Min(argc, parameters.Length) : argc;
+        if (count > parameters.Length)
+        {
+            throw new CyException(Codes.InvalidArgument,
+                $"{method.Name} takes {parameters.Length} argument(s), {argc} given");
+        }
+        object?[] values = new object?[parameters.Length];
+        for (int i = 0; i < parameters.Length; ++i)
+        {
+            if (i < count)
+            {
+                values[i] = ValueMarshaller.ToParameter(ValueMarshaller.FromNative(args[i]), parameters[i].ParameterType);
+            }
+            else if (parameters[i].HasDefaultValue)
+            {
+                values[i] = parameters[i].DefaultValue;
+            }
+            else
             {
                 throw new CyException(Codes.InvalidArgument,
                     $"{method.Name} takes {parameters.Length} argument(s), {argc} given");
             }
-            object?[] values = new object?[parameters.Length];
-            for (int i = 0; i < parameters.Length; ++i)
-            {
-                if (i < count)
-                {
-                    values[i] = ValueMarshaller.ToParameter(ValueMarshaller.FromNative(args[i]), parameters[i].ParameterType);
-                }
-                else if (parameters[i].HasDefaultValue)
-                {
-                    values[i] = parameters[i].DefaultValue;
-                }
-                else
-                {
-                    throw new CyException(Codes.InvalidArgument,
-                        $"{method.Name} takes {parameters.Length} argument(s), {argc} given");
-                }
-            }
-            object? result = method.Invoke(target, BindingFlags.DoNotWrapExceptions, null, values, null);
-            if (method.ReturnType != typeof(void))
-            {
-                using var marshal = new ValueMarshaller(1);
-                NativeValue native = marshal.ToNative(ValueMarshaller.FromResult(result));
-                Cy.Check(Host.SetResult(&native));
-            }
-            return Codes.Ok;
         }
-        catch (Exception e)
+        object? result = method.Invoke(target, BindingFlags.DoNotWrapExceptions, null, values, null);
+        if (method.ReturnType != typeof(void) && !script.Meter.Stopped)
         {
-            return Fail(script, e);
-        }
-        finally
-        {
-            t_current = previous;
+            using var marshal = new ValueMarshaller(1);
+            NativeValue native = marshal.ToNative(ValueMarshaller.FromResult(result));
+            Cy.Check(Host.SetResult(&native));
         }
     }
 
     /// <summary>Reports an exception that left a script and gives the error code of the failed call.</summary>
     private static int Fail(ScriptInstance script, Exception e)
     {
+        if (script.Meter.Stopped)
+        {
+            return Codes.Internal; // whatever it became on its way out: the limit is what the host gets (Meter.Leave)
+        }
         // What failed, not the wrapper .NET puts around it (an exception in an initializer is one of the script's too).
-        while (e is TargetInvocationException or TypeInitializationException && e.InnerException is Exception inner)
+        while (e is TargetInvocationException or TypeInitializationException or AggregateException { InnerExceptions.Count: 1 } &&
+               e.InnerException is Exception inner)
         {
             e = inner;
         }
+        if (e is InsufficientExecutionStackException)
+        {
+            e = new CyLimit(LimitKind.Depth); // .NET found it before the script
+        }
         switch (e)
         {
+            case CyLimit limit:
+                // A recursion, that no script caught, or the initializer of a class that went over a limit in another call.
+                Report(Severity.Error, limit.Message, "csharp:limit", e, script);
+                Host.Limit((int)limit.Kind);
+                return limit.Code;
             case CyFailure:
                 return Codes.Cancelled; // Cy.Fail already reported its message
             case CyException cy:
@@ -516,7 +612,7 @@ internal static unsafe class Bridge
                 return cy.Code;
             default:
                 Report(Severity.Error, $"{e.GetType().FullName}: {e.Message}", "csharp:exception", e, script);
-                return Codes.Internal;
+                return e is OutOfMemoryException ? Codes.OutOfMemory : Codes.Internal;
         }
     }
 
@@ -553,19 +649,23 @@ internal static unsafe class Bridge
         }
     }
 
-    internal static void Report(Severity severity, string message, string code, Exception? e = null,
+    internal static void Report(Severity severity, string message, string code, Exception e, ScriptInstance script) =>
+        Report(severity, message, code, new StackTrace(e, true), script);
+
+    internal static void Report(Severity severity, string message, string code, StackTrace? trace = null,
                                 ScriptInstance? script = null)
     {
         int line = 0;
         int column = 0;
-        if (e != null && script?.Assembly is Assembly assembly)
+        if (trace != null && script?.Assembly is Assembly assembly)
         {
-            foreach (StackFrame frame in new StackTrace(e, true).GetFrames())
+            foreach (StackFrame frame in trace.GetFrames())
             {
                 if (frame.GetMethod()?.Module.Assembly == assembly && frame.GetFileLineNumber() > 0)
                 {
+                    script.Checkpoints ??= Instrumented.Read(assembly);
                     line = frame.GetFileLineNumber();
-                    column = frame.GetFileColumnNumber();
+                    column = script.Checkpoints.Column(line, frame.GetFileColumnNumber());
                     break;
                 }
             }

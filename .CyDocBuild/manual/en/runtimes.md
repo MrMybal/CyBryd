@@ -40,7 +40,7 @@ The C/C++ ABI is in `guest/c/cybryd.h`; the Rust SDK is in `guest/rust/cybryd`. 
 
 Building needs the .NET 8 SDK or later (`dotnet` or `CYBRYD_DOTNET`). Desktop execution locates `hostfxr` and CoreCLR in the installed runtime. Roslyn compiles source in the editor; devices load precompiled assemblies. Each script uses a collectible `AssemblyLoadContext` for hot reload.
 
-Android uses the .NET Android workload's Mono runtime pack deployed with the application. C# has no instruction or memory quotas. Use a .NET debugger. `examples/csharp` shows a script controlling a C++ object and its signal.
+Android uses the .NET Android workload's Mono runtime pack deployed with the application. The compiler adds a checkpoint to each loop, function and `goto`: a script that exceeds its time, instruction (counted in checkpoints) or memory limit stops there, and a recursion stops before the stack is full. Compile assemblies with `cybrydc`: one built by another compiler is only checked where it calls C++, and a warning says so when it loads. Use a .NET debugger. `examples/csharp` shows a script controlling a C++ object and its signal.
 
 ## Python {#python}
 

@@ -65,7 +65,18 @@ CYBRYD_TEST(CSharp_AssemblyConformance) {
     const conformance::ConformanceReport report = conformance::runConformance(host, language);
     std::printf("%s", report.toString().c_str());
     CYBRYD_CHECK(report.allPassed());
-    CYBRYD_CHECK(report.count(conformance::CaseOutcome::Skipped) <= 1); // context_limits: no instruction quotas
+    CYBRYD_CHECK(report.count(conformance::CaseOutcome::Skipped) == 0);
+    // The forms of C# with their checkpoints, optimized this time (ConformanceCSharp.cpp loads the source, for debugging).
+    const std::string forms = readFile(std::string(CYBRYD_CSHARP_ASSEMBLY_DIR) + "/forms.dll").value_or("");
+    cysigyr::ScriptLoadRequest request{};
+    request.virtualPath = "tests/forms.dll";
+    request.payload = cysokl::ByteSpan(reinterpret_cast<const std::byte*>(forms.data()), forms.size());
+    request.kind = cysigyr::ScriptSourceKind::PrecompiledBytecode;
+    const auto h = host.loadScript(conformance::kFullProfile, request, csharp::kRuntimeName);
+    CYBRYD_REQUIRE(h.ok());
+    const Result<Variant> wrong = host.scriptHost().invokeExport(h.value(), "check", {});
+    CYBRYD_CHECK(wrong.ok() && wrong.value().extract<i64>().valueOr(-1) == 0);
+    CYBRYD_CHECK(host.scriptHost().unloadScript(h.value()).ok());
     host.tick(0.0f);
     CYBRYD_CHECK(host.objects().liveCount() == 0);
     host.shutdown();

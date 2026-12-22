@@ -22,7 +22,7 @@ Rights are explicit: `EditorApi` exposes editor-callable methods, `LiveEditing` 
 
 ## Limits and isolation {#limits}
 
-`ScriptLimits` includes memory, execution-time, instruction and call-depth budgets, plus file, network and native-FFI permissions. Enforcement depends on the [runtime](doc:runtimes#languages). C# and Python are trusted execution environments without instruction or memory quotas.
+`ScriptLimits` includes memory, execution-time, instruction and call-depth budgets, plus file, network and native-FFI permissions. Enforcement depends on the [runtime](doc:runtimes#languages). C# and Python are trusted execution environments: C# stops at its limits but reaches all of .NET, Python has no instruction or memory quotas.
 
 `createContext(profileName)` creates an additional context with that profile's API and rights. Return it with `releaseContext(context)` when no longer needed. The mod loader uses separate contexts so mods receive their own VMs or instances.
 

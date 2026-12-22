@@ -40,7 +40,7 @@ L'ABI C/C++ est dans `guest/c/cybryd.h` ; le SDK Rust est dans `guest/rust/cybry
 
 La compilation demande le SDK .NET 8 ou plus rÃ©cent (`dotnet` ou `CYBRYD_DOTNET`). Sur desktop, l'exÃ©cution trouve `hostfxr` et CoreCLR dans le runtime installÃ©. Roslyn compile les sources dans l'Ã©diteur ; les appareils chargent des assemblies prÃ©compilÃ©es. Chaque script utilise un `AssemblyLoadContext` collectible pour le rechargement Ã  chaud.
 
-Android utilise le runtime pack Mono du workload Android de .NET, dÃ©ployÃ© avec l'application. C# n'a pas de quotas d'instructions ou de mÃ©moire. Utilisez un dÃ©bogueur .NET. `examples/csharp` montre un script pilotant un objet C++ et son signal.
+Android utilise le runtime pack Mono du workload Android de .NET, dÃ©ployÃ© avec l'application. Le compilateur ajoute un point de contrÃ´le Ã  chaque boucle, fonction et `goto` : un script qui dÃ©passe sa limite de temps, d'instructions (comptÃ©es en points de contrÃ´le) ou de mÃ©moire s'arrÃªte lÃ , et une rÃ©cursion s'arrÃªte avant que la pile soit pleine. Compilez les assemblys avec `cybrydc` : un assembly produit par un autre compilateur n'est contrÃ´lÃ© que lÃ  oÃ¹ il appelle C++, et un avertissement le dit Ã  son chargement. Utilisez un dÃ©bogueur .NET. `examples/csharp` montre un script pilotant un objet C++ et son signal.
 
 ## Python {#python}
 

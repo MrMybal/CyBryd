@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -40,7 +39,6 @@ namespace cybryd::csharp {
 namespace {
 
 using namespace detail;
-using Clock = std::chrono::steady_clock;
 using cysigyr::ScriptCallable;
 using cysigyr::ScriptModuleHandle;
 using abi::Kind;
@@ -93,8 +91,7 @@ struct InstanceState {
 
     // State of the current call from C++ (nested calls share it).
     u32 depth = 0;
-    Clock::time_point deadline = Clock::time_point::max();
-    bool deadlineAtFirstCall = false; ///< loading: the time limit starts when the module initializers call the host
+    std::optional<abi::LimitKind> exceeded; ///< the limit it went over, as the bridge told
 };
 
 /// One version of a script: a hot reload makes a new one.
@@ -168,11 +165,12 @@ i32 hostLastError(u8* buffer, i32 capacity) noexcept;
 void hostDiagnostic(void* sink, i32 severity, const u8* message, i32 length, i32 line, i32 column, i32 endLine,
                     i32 endColumn, const u8* code, i32 codeLength) noexcept;
 void hostEmit(void* sink, const u8* bytes, i64 length) noexcept;
+void hostLimit(i32 kind) noexcept;
 
 const abi::HostApi kHostApi{
     sizeof(abi::HostApi), abi::kHostApiVersion, &hostRef,     &hostEnumValue, &hostInvoke,    &hostGet,
     &hostSet,             &hostConstruct,       &hostRelease, &hostConnect,   &hostDisconnect, &hostSetResult,
-    &hostLog,             &hostLastError,       &hostDiagnostic, &hostEmit,
+    &hostLog,             &hostLastError,       &hostDiagnostic, &hostEmit,     &hostLimit,
 };
 
 std::optional<i64> integerOf(const Variant& v) {
@@ -200,7 +198,14 @@ std::string_view text(const u8* bytes, i32 length) {
 }
 
 /// The Status of a failed managed call: the bridge's error code, its message in the diagnostics.
-Status managedFailure(i32 code) {
+Status managedFailure(const InstanceState& st, i32 code) {
+    const Status limit = !st.exceeded                                ? Status()
+                         : *st.exceeded == abi::LimitKind::Memory ? Status(ErrorCode::OutOfMemory, "C# script exceeded its memory limit")
+                         : *st.exceeded == abi::LimitKind::Depth  ? Status(ErrorCode::Overflow, "C# script exceeded its call depth limit")
+                                                                  : Status(ErrorCode::Timeout, "C# script exceeded its execution limits");
+    if (limit.failed() && static_cast<i32>(limit.code()) == code) { // else it caught that (a recursion) and failed otherwise
+        return limit;
+    }
     if (code <= 0 || code > static_cast<i32>(ErrorCode::Internal)) {
         return Status(ErrorCode::Internal, "The C# script failed (see the diagnostics)");
     }
@@ -228,7 +233,7 @@ public:
     [[nodiscard]] std::string_view fileExtension() const noexcept override { return kExtension; }
     [[nodiscard]] cysigyr::ScriptRuntimeCapabilities capabilities() const noexcept override {
         using C = cysigyr::ScriptRuntimeCapabilities;
-        return C::HotReload | C::Bytecode | C::ExecutionContexts;
+        return C::HotReload | C::Bytecode | C::ExecutionContexts | C::InstructionQuotas;
     }
 
     [[nodiscard]] Status initialize(cysigyr::TypeRegistry& registry) override {
@@ -406,17 +411,14 @@ public:
 
     Result<Variant> callFunction(CsScript& script, const FunctionTarget& target, cysokl::Span<const Variant> args);
 
-    /// One call from C++ into a script: makes its state the thread's current one. The outermost refreshes the API
-    /// and starts the time limit.
+    /// One call from C++ into a script: makes its state the thread's current one. The outermost refreshes the API.
     class Entry {
     public:
         Entry(CSharpRuntime& runtime, CsScript& script, InstanceState& st)
             : runtime_(runtime), script_(script), st_(st), previous_(tCurrent) {
             if (st.depth++ == 0) {
                 (void)script.cx->binder->refresh();
-                const cysigyr::ScriptLimits& l = script.cx->limits;
-                st.deadline = l.maxExecutionTimeUs != 0 ? Clock::now() + std::chrono::microseconds(l.maxExecutionTimeUs)
-                                                        : Clock::time_point::max();
+                st.exceeded.reset();
                 runtime.invocations_.fetch_add(1, std::memory_order_relaxed);
             }
             tCurrent = &st;
@@ -439,6 +441,12 @@ public:
         InstanceState& st_;
         InstanceState* previous_;
     };
+
+    /// The limits of a call, for the bridge: the script stops itself (managed/CyBryd/Budget.cs).
+    static abi::CallLimits limitsOf(const CsScript& script) noexcept {
+        const cysigyr::ScriptLimits& l = script.cx->limits;
+        return {l.maxExecutionTimeUs, l.maxInstructions, l.maxMemoryBytes};
+    }
 
     /// Arguments for the bridge (host strings kept in the state until the next host call).
     Result<std::vector<abi::Value>> toManaged(InstanceState& st, cysokl::Span<const Variant> args);
@@ -738,7 +746,8 @@ i32 failWith(const Status& status) noexcept {
     return static_cast<i32>(status.code());
 }
 
-/// Runs a host function body on the current script: time limit, exceptions, the failure kept for last_error.
+/// Runs a host function body on the current script: exceptions, the failure kept for last_error. The limits were looked
+/// at by the bridge (Cy.cs).
 template <typename Fn>
 i32 guarded(Fn&& body) noexcept {
     InstanceState* st = tCurrent;
@@ -747,18 +756,8 @@ i32 guarded(Fn&& body) noexcept {
     }
     Status result;
     try {
-        if (st->deadlineAtFirstCall) {
-            st->deadlineAtFirstCall = false;
-            const u64 limit = st->script->cx->limits.maxExecutionTimeUs;
-            st->deadline = limit != 0 ? Clock::now() + std::chrono::microseconds(limit) : Clock::time_point::max();
-        }
-        if (st->deadline != Clock::time_point::max() && Clock::now() > st->deadline) {
-            st->script->runtime->limitExceeded("execution time");
-            result = Status(ErrorCode::Timeout, "C# script exceeded its execution time limit");
-        } else {
-            st->strings.clear(); // the bridge copied every host string of the previous call
-            result = body(*st);
-        }
+        st->strings.clear(); // the bridge copied every host string of the previous call
+        result = body(*st);
     } catch (const std::bad_alloc&) {
         result = Status(ErrorCode::OutOfMemory, "Out of memory in a CyBryd host call");
     } catch (...) {
@@ -1032,6 +1031,20 @@ void hostEmit(void* sinkPtr, const u8* bytes, i64 length) noexcept {
     }
 }
 
+/// The bridge, on the thread of a script that went over a limit (once per call from the host).
+void hostLimit(i32 kind) noexcept {
+    InstanceState* st = tCurrent;
+    if (st == nullptr) {
+        return;
+    }
+    st->exceeded = static_cast<abi::LimitKind>(kind);
+    switch (*st->exceeded) {
+    case abi::LimitKind::Budget: st->script->runtime->limitExceeded("instruction or time budget"); break;
+    case abi::LimitKind::Memory: st->script->runtime->limitExceeded("memory"); break;
+    case abi::LimitKind::Depth: st->script->runtime->limitExceeded("call depth"); break;
+    }
+}
+
 // --- CSharpRuntime members ----------------------------------------------------------------------------------------
 
 Result<std::unique_ptr<InstanceState>> CSharpRuntime::build(CsScript& script, const cysigyr::ScriptLoadRequest& request) {
@@ -1059,11 +1072,10 @@ Result<std::unique_ptr<InstanceState>> CSharpRuntime::build(CsScript& script, co
     i32 code = 0;
     {
         Entry entry(*this, script, *st); // module initializers may call the host
-        st->deadline = Clock::time_point::max(); // compiling the source is not the script's time
-        st->deadlineAtFirstCall = true;
+        const abi::CallLimits limits = limitsOf(script); // of those: compiling the source is not the script's time
         code = api->load(&sink, reinterpret_cast<const u8*>(script.path.data()), static_cast<i32>(script.path.size()),
                          reinterpret_cast<const u8*>(request.payload.data()), static_cast<i32>(request.payload.size()),
-                         source ? 1 : 0, &id);
+                         source ? 1 : 0, &limits, &id);
     }
     if (code != 0) {
         teardown(*st);
@@ -1073,9 +1085,8 @@ Result<std::unique_ptr<InstanceState>> CSharpRuntime::build(CsScript& script, co
         if (code == static_cast<i32>(ErrorCode::Unavailable)) {
             return Status(ErrorCode::Unavailable, "No C# compiler: load a compiled assembly (see the diagnostics)");
         }
-        return managedFailure(code);
+        return managedFailure(*st, code);
     }
-    st->deadlineAtFirstCall = false;
     st->managedId->store(id, std::memory_order_release);
     return st;
 }
@@ -1115,15 +1126,16 @@ Result<Variant> CSharpRuntime::invokeExport(ScriptModuleHandle handle, std::stri
     CY_TRY_ASSIGN(const std::vector<abi::Value> values, toManaged(st, args));
     Frame frame;
     st.frames.push_back(&frame);
+    const abi::CallLimits limits = limitsOf(*script);
     const i32 code = [&] {
         struct Pop {
             InstanceState& s;
             ~Pop() { s.frames.pop_back(); }
         } pop{st};
-        return api->invoke(id, name, nameLength, values.data(), static_cast<i32>(values.size()));
+        return api->invoke(id, name, nameLength, values.data(), static_cast<i32>(values.size()), &limits);
     }();
     if (code != 0) {
-        return managedFailure(code);
+        return managedFailure(st, code);
     }
     return frame.result ? std::move(*frame.result) : Variant();
 }
@@ -1139,15 +1151,16 @@ Result<Variant> CSharpRuntime::callFunction(CsScript& script, const FunctionTarg
     CY_TRY_ASSIGN(const std::vector<abi::Value> values, toManaged(st, args));
     Frame frame;
     st.frames.push_back(&frame);
+    const abi::CallLimits limits = limitsOf(script);
     const i32 code = [&] {
         struct Pop {
             InstanceState& s;
             ~Pop() { s.frames.pop_back(); }
         } pop{st};
-        return api->dispatch(id, target.fn, values.data(), static_cast<i32>(values.size()));
+        return api->dispatch(id, target.fn, values.data(), static_cast<i32>(values.size()), &limits);
     }();
     if (code != 0) {
-        return managedFailure(code);
+        return managedFailure(st, code);
     }
     return frame.result ? std::move(*frame.result) : Variant();
 }

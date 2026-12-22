@@ -1,4 +1,4 @@
-// Conformance: context_limits. Spins forever (skipped: the C# runtime has no instruction quotas).
+// Conformance: context_limits. Spins forever.
 public static class Script
 {
     public static void spin()
