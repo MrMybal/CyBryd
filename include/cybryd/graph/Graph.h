@@ -8,7 +8,8 @@
 // pins runs when the exec flow reaches it; a pure node (no exec pins) is evaluated when a node that runs needs its
 // value, at most once per running node. Values are those of Luau: nil, boolean, number (one f64 type), string,
 // Vec2 / Vec3 / Vec4 / Quat / DVec3, object, function. The interpreter and the transpiled Luau code follow the same
-// rules (evaluation order, truthiness, errors), so a graph behaves the same in both.
+// rules (evaluation order, truthiness, errors), so a graph behaves the same in both. An integer of C++ more than 2^53
+// from zero is no number but an Int64: it can be kept, compared with another and given back (see LuauRuntime.h).
 //
 // Format (version 1, file extension .cygraph, ScriptSourceKind::TextSource or ::GraphJson):
 //

@@ -8,7 +8,7 @@
 //   - Exports are the public static methods of the script's public types ([CyExport("name")] renames one,
 //     [CyHidden] leaves it out). Arguments convert to the parameter types (integers, floating point, bool, string,
 //     CyObject, Vec2/3/4, Quat, DVec3, enums, delegates, Value); missing trailing arguments take the parameters'
-//     default values; the result converts back.
+//     default values; the result converts back. A number its parameter cannot hold fails the call (OutOfRange).
 //   - Scripts reach C++ through CyBryd.dll (namespace CyBryd): Cy.Type / Method / Field / Signal resolve the
 //     profile's API by name at run time, Cy.Call / Get / Set / Construct / Connect use it, with Value, the managed
 //     counterpart of the Wasm ABI's cy_value. A member outside the profile, a read-only field or a dead object

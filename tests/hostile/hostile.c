@@ -175,3 +175,19 @@ CY_EXPORT("attackWith") int64_t attackWith(int64_t how, cy_object c) {
 }
 
 CY_EXPORT("fine") int32_t fine(void) { return 7; }
+
+/* Whole numbers of 64 bits come and go as they are, and none is cut to fit. */
+static uint64_t serial(void) { return cy_as_uint(cy_call(cy_method(cy_type("Gate"), "serial"), 0, 0, 0)); }
+
+CY_EXPORT("echo") int64_t echo(int64_t x) { return x; }
+
+CY_EXPORT("fetch") void fetch(void) { cy_return_value(cy_uint(serial())); }
+
+CY_EXPORT("known") int32_t known(uint64_t id) {
+    const cy_value args[1] = {cy_uint(id)};
+    return id == serial() && cy_as_int(cy_call(cy_method(cy_type("Gate"), "same"), 0, args, 1)) ? 1 : 0;
+}
+
+CY_EXPORT("whole") int32_t whole(int32_t x) { return x; }
+
+CY_EXPORT("real") float real(float x) { return x; }

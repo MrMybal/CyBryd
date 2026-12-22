@@ -240,7 +240,7 @@ private:
         switch (m.kind) {
         case Kind::Bool: return "cy_bool(" + v + ")";
         case Kind::Int:
-        case Kind::Enum: return "cy_int((int64_t)" + v + ")";
+        case Kind::Enum: return (m.ctype == "uint64_t" ? "cy_uint(" : "cy_int((int64_t)") + v + ")";
         case Kind::Float: return "cy_float((double)" + v + ")";
         case Kind::Str: return "cy_str(" + v + ")";
         case Kind::Vec2: return "cy_v2(" + v + ".x, " + v + ".y)";
@@ -278,7 +278,7 @@ private:
         switch (m.kind) {
         case Kind::Bool: return "cybryd::Value::bool(" + v + ")";
         case Kind::Int:
-        case Kind::Enum: return "cybryd::Value::int(" + v + " as i64)";
+        case Kind::Enum: return m.rtype == "u64" ? "cybryd::Value::uint(" + v + ")" : "cybryd::Value::int(" + v + " as i64)";
         case Kind::Float: return "cybryd::Value::float(" + v + " as f64)";
         case Kind::Str: return "cybryd::Value::str(" + v + ")";
         case Kind::Vec2: return "cybryd::Value::vec2(" + v + ")";

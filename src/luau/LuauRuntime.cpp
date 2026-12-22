@@ -11,6 +11,7 @@
 #include "cybryd/luau/LuauDefinitions.h"
 
 #include "LuauCompile.h"
+#include "LuauInt64.h"
 #include "LuauMath.h"
 
 #include "cybryd/core/BrydHost.h"
@@ -978,7 +979,7 @@ void pushStatic(lua_State* L, StaticKind k, const StaticValue& v) {
     case StaticKind::Quat: detail::pushMathValue(L, v.as<cysigyr::Quatf>()); return;
     case StaticKind::DVec3: detail::pushMathValue(L, v.as<cysigyr::DVec3>()); return;
     default:
-        lua_pushnumber(L, isSignedKind(k) ? static_cast<double>(v.as<i64>()) : static_cast<double>(v.as<u64>()));
+        detail::pushInteger(L, isSignedKind(k) ? Integer64(v.as<i64>()) : Integer64(v.as<u64>()));
         return;
     }
 }
@@ -1277,7 +1278,7 @@ void pushEnum(lua_State* L, ContextVm& vm, const ExposedEnum& exposed) {
     for (const cysigyr::EnumEntry& entry : meta.entries) {
         const std::string_view entryName = entry.name;
         lua_pushlstring(L, entryName.data(), entryName.size());
-        lua_pushnumber(L, static_cast<double>(entry.value));
+        detail::pushInteger(L, Integer64(entry.value));
         lua_rawset(L, -3);
     }
     lua_newtable(L);
@@ -1354,14 +1355,17 @@ void pushVariant(lua_State* L, const Variant& value) {
     case K::Bool:
         lua_pushboolean(L, value.asBool().value_or(false) ? 1 : 0);
         return;
+    case K::I64:
+    case K::U64:
+    case K::Enum:
+        detail::pushInteger(L, Integer64::of(value).value_or(Integer64(i64{0})));
+        return;
     case K::I8:
     case K::I16:
     case K::I32:
-    case K::I64:
     case K::U8:
     case K::U16:
     case K::U32:
-    case K::U64:
     case K::F32:
     case K::F64:
         lua_pushnumber(L, value.asF64().value_or(0.0));
@@ -1388,9 +1392,6 @@ void pushVariant(lua_State* L, const Variant& value) {
         lua_pushlstring(L, text.data(), text.size());
         return;
     }
-    case K::Enum:
-        lua_pushnumber(L, static_cast<double>(value.tryGet<cysigyr::EnumValue>().value_or(cysigyr::EnumValue{}).value));
-        return;
     case K::TypedPtr:
     case K::ConstTypedPtr: {
         ContextVm& vm = vmOf(L);
@@ -1459,6 +1460,11 @@ Result<Variant> toVariant(lua_State* L, int idx) {
         const float* v = lua_tovector(L, idx);
         return Variant(cysigyr::Vec3f{v[0], v[1], v[2]});
     }
+    case LUA_TLIGHTUSERDATA:
+        if (const std::optional<Integer64> large = detail::toInt64(L, idx)) {
+            return large->variant();
+        }
+        break;
     case LUA_TUSERDATA:
         if (const auto* box = static_cast<const ObjectBox*>(lua_touserdatatagged(L, idx, kTagObject))) {
             return vm.binder->objectArg(ObjectHandle::fromBits(box->bits));
@@ -1511,6 +1517,7 @@ int setupTrampoline(lua_State* L) {
     ContextVm& vm = *static_cast<VmSetup*>(lua_tolightuserdata(L, 1))->vm;
     luaL_openlibs(L);
     detail::openMath(L);
+    detail::openInt64(L);
 
     lua_newtable(L);
     setField(L, "__index", &objectIndex);
@@ -1858,6 +1865,12 @@ void LuauRuntime::describeTop(ContextVm& vm, cysigyr::ScriptThreadId thread, cys
         v.value = "vector(" + formatNumber(x[0]) + ", " + formatNumber(x[1]) + ", " + formatNumber(x[2]) + ")";
         break;
     }
+    case LUA_TLIGHTUSERDATA:
+        if (const std::optional<Integer64> large = detail::toInt64(L, -1)) {
+            v.typeName = "Int64";
+            v.value = large->text();
+        }
+        break;
     case LUA_TTABLE: {
         v.value = "table";
         const int ref = lua_ref(L, -1);

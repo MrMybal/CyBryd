@@ -14,6 +14,8 @@
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "Transpiler.h"
 
+#include "cybryd/sdk/Numbers.h"
+
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -29,9 +31,9 @@ constexpr std::array<std::string_view, 22> kKeywords{
     "local", "nil", "not", "or",   "repeat", "return", "then",  "true", "until",    "while", "continue"};
 
 /// Globals of the Luau sandbox and of the CyBryd Luau runtime a type or enum name must not take.
-constexpr std::array<std::string_view, 24> kReservedGlobals{
+constexpr std::array<std::string_view, 25> kReservedGlobals{
     "Vec2",   "Vec4",     "Quat",    "DVec3",  "math",   "string", "table",    "vector",
-    "coroutine", "bit32", "utf8",    "buffer", "os",     "debug",  "typeof",   "type",
+    "coroutine", "bit32", "utf8",    "buffer", "os",     "debug",  "typeof",   "type",   "Int64",
     "error",  "pcall",    "xpcall",  "select", "tostring", "tonumber", "print", "require"};
 
 bool isIdentifier(std::string_view name) noexcept {
@@ -231,6 +233,9 @@ private:
         }
         default:
             break;
+        }
+        if (const std::optional<Integer64> large = Integer64::of(v); large && !large->isExact()) {
+            return "Int64.parse(\"" + large->text() + "\")";
         }
         if (const std::optional<f64> d = v.asF64()) {
             return number(*d);

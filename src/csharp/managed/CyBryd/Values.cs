@@ -178,15 +178,33 @@ public readonly struct Value
         _ => false,
     };
 
+    /// <summary>The number as an integer (0 when it is none; the whole part of a floating-point number). A number the
+    /// type cannot hold is a CyException (out of range), never another number: the same for the methods below.</summary>
     public long AsLong() => Kind switch
     {
-        ValueKind.Bool or ValueKind.Int or ValueKind.UInt => _bits,
-        ValueKind.Float => double.IsFinite(AsDouble()) ? (long)BitConverter.Int64BitsToDouble(_bits) : 0,
+        ValueKind.Bool or ValueKind.Int => _bits,
+        ValueKind.UInt => _bits >= 0 ? _bits : throw OutOfRange("long"),
+        ValueKind.Float => AsDouble() is >= -9223372036854775808.0 and < 9223372036854775808.0
+            ? (long)AsDouble()
+            : throw OutOfRange("long"),
         _ => 0,
     };
 
-    public int AsInt() => unchecked((int)AsLong());
-    public ulong AsULong() => unchecked((ulong)AsLong());
+    public int AsInt()
+    {
+        long v = AsLong();
+        return v is >= int.MinValue and <= int.MaxValue ? (int)v : throw OutOfRange("int");
+    }
+
+    public ulong AsULong() => Kind switch
+    {
+        ValueKind.UInt => unchecked((ulong)_bits),
+        ValueKind.Bool or ValueKind.Int => _bits >= 0 ? (ulong)_bits : throw OutOfRange("ulong"),
+        ValueKind.Float => AsDouble() is > -1.0 and < 18446744073709551616.0 ? (ulong)AsDouble() : throw OutOfRange("ulong"),
+        _ => 0,
+    };
+
+    private CyException OutOfRange(string type) => new(Hosting.Codes.OutOfRange, $"{ToObject()} is out of the range of {type}");
 
     public double AsDouble() => Kind switch
     {
@@ -196,7 +214,12 @@ public readonly struct Value
         _ => 0,
     };
 
-    public float AsFloat() => (float)AsDouble();
+    public float AsFloat()
+    {
+        double v = AsDouble();
+        float f = (float)v;
+        return float.IsInfinity(f) && double.IsFinite(v) ? throw OutOfRange("float") : f;
+    }
     public string? AsString() => Kind == ValueKind.String ? (string?)_ref : null;
     public CyObject AsObject() => Kind == ValueKind.Object ? new CyObject(unchecked((ulong)_bits)) : default;
     public Delegate? AsDelegate() => Kind == ValueKind.Function ? (Delegate?)_ref : null;

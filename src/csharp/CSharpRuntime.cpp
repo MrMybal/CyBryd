@@ -18,6 +18,7 @@
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
+#include "cybryd/sdk/Numbers.h"
 #include "cybryd/sdk/ScriptLink.h"
 
 #include <algorithm>
@@ -172,25 +173,6 @@ const abi::HostApi kHostApi{
     &hostSet,             &hostConstruct,       &hostRelease, &hostConnect,   &hostDisconnect, &hostSetResult,
     &hostLog,             &hostLastError,       &hostDiagnostic, &hostEmit,     &hostLimit,
 };
-
-std::optional<i64> integerOf(const Variant& v) {
-    if (auto i = v.asI64()) {
-        return i;
-    }
-    if (auto e = v.tryGet<cysigyr::EnumValue>()) {
-        return e->value;
-    }
-    if (auto b = v.asBool()) {
-        return *b ? 1 : 0;
-    }
-    if (auto d = v.asF64(); d && std::isfinite(*d)) {
-        return static_cast<i64>(*d);
-    }
-    if (auto u = v.tryGet<u64>()) {
-        return static_cast<i64>(*u);
-    }
-    return std::nullopt;
-}
 
 std::string_view text(const u8* bytes, i32 length) {
     return length > 0 && bytes != nullptr ? std::string_view(reinterpret_cast<const char*>(bytes), static_cast<usize>(length))
@@ -665,7 +647,7 @@ Result<abi::Value> fromVariant(InstanceState& st, const Variant& v) {
     case VK::U32:
     case VK::Enum:
         out = of(Kind::Int);
-        out.i = integerOf(v).value_or(0);
+        out.i = numberFor<i64>(v).valueOr(0);
         return out;
     case VK::U64:
         out = of(Kind::UInt);

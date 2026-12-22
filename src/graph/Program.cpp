@@ -4,6 +4,8 @@
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "Program.h"
 
+#include "cybryd/sdk/Numbers.h"
+
 #include <algorithm>
 #include <initializer_list>
 #include <iterator>
@@ -82,6 +84,9 @@ constexpr OpName kOps[] = {
 
 VType literalType(const Variant& v) noexcept {
     using K = cysigyr::VariantKind;
+    if (const auto large = Integer64::of(v); large && !large->isExact()) {
+        return VType::Any; // no number (see normalizeLiteral)
+    }
     switch (v.kind()) {
     case K::Void:
         return VType::Nil;
@@ -834,6 +839,9 @@ u32 Program::findVariable(std::string_view name) const noexcept {
 Variant normalizeLiteral(const Variant& value) {
     using K = cysigyr::VariantKind;
     switch (value.kind()) {
+    case K::F32:
+    case K::F64:
+        return Variant(value.asF64().value_or(0.0));
     case K::I8:
     case K::I16:
     case K::I32:
@@ -842,11 +850,10 @@ Variant normalizeLiteral(const Variant& value) {
     case K::U16:
     case K::U32:
     case K::U64:
-    case K::F32:
-    case K::F64:
-        return Variant(value.asF64().value_or(0.0));
-    case K::Enum:
-        return Variant(static_cast<f64>(value.tryGet<cysigyr::EnumValue>().value_or(cysigyr::EnumValue{}).value));
+    case K::Enum: {
+        const Integer64 v = Integer64::of(value).value_or(Integer64(i64{0}));
+        return v.isExact() ? Variant(v.number()) : v.variant();
+    }
     case K::Name:
         return Variant::fromOwnedString(value.tryGet<cysokl::Name>().value_or(cysokl::Name{}).view());
     case K::StringView:

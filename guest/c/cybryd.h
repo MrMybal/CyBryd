@@ -66,7 +66,7 @@ enum cy_kind {
     CY_VEC4 = 9,
     CY_QUAT = 10,
     CY_DVEC3 = 11,
-    CY_UINT = 12 /* as.u: an unsigned 64-bit value from the host */
+    CY_UINT = 12 /* as.u: an unsigned 64-bit value */
 };
 
 #define CY_STRING_HOST 1u /* flags of a CY_STRING held by the host: as.str.ptr is a slot for string_take */
@@ -141,6 +141,7 @@ static inline void cy_fail(const char* message) { cy_fail_n(message, cy_strlen(m
 static inline cy_value cy_void(void) { cy_value v = {0}; return v; }
 static inline cy_value cy_bool(bool b) { cy_value v = {0}; v.kind = CY_BOOL; v.as.i = b ? 1 : 0; return v; }
 static inline cy_value cy_int(int64_t i) { cy_value v = {0}; v.kind = CY_INT; v.as.i = i; return v; }
+static inline cy_value cy_uint(uint64_t u) { cy_value v = {0}; v.kind = CY_UINT; v.as.u = u; return v; }
 static inline cy_value cy_float(double f) { cy_value v = {0}; v.kind = CY_FLOAT; v.as.f = f; return v; }
 static inline cy_value cy_obj(cy_object o) { cy_value v = {0}; v.kind = CY_OBJECT; v.as.object = o; return v; }
 static inline cy_value cy_str_n(const char* s, uint32_t len) {
@@ -197,6 +198,9 @@ static inline int64_t cy_as_int(cy_value v) {
     case CY_UINT: return v.as.i;
     default: return 0;
     }
+}
+static inline uint64_t cy_as_uint(cy_value v) {
+    return v.kind == CY_FLOAT ? (uint64_t)v.as.f : (uint64_t)cy_as_int(v);
 }
 static inline double cy_as_float(cy_value v) {
     switch (v.kind) {

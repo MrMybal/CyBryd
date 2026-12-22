@@ -31,7 +31,10 @@
 //     Quat.new(x, y, z, w)  Quat.identity  Quat.fromAxisAngle(axis, radians)
 //   Vectors: + - * / (by a number or component-wise), unary -, ==, :length() :dot(o) :normalized();
 //   DVec3 keeps f64 and adds :toVector() (a Vec3). Quat: q * q, q * Vec3 (rotation), :conjugate() :normalized()
-//   :length() :rotate(v). The global names Vec2, Vec3, Vec4, Quat and DVec3 are reserved.
+//   :length() :rotate(v). The global names Vec2, Vec3, Vec4, Quat, DVec3 and Int64 are reserved.
+//   An integer of C++ (or of another script) more than 2^53 from zero, which a number does not hold for sure, is an
+//   Int64: it keeps its exact value to be given back, compared (==, <, <=), used as a table key, shown (tostring) or
+//   rounded (:toNumber()); arithmetic on it is an error. Int64.parse("9007199254740993") makes one from its text.
 //
 // JIT and limits (ScriptLimits of the context)
 //   A context with an instruction, time or call depth budget runs in LuaJIT's interpreter, with a count hook every

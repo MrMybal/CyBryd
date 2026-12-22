@@ -18,7 +18,7 @@
 //     through the returned references, with values in a fixed-size `cy_value` (32 bytes) in linear memory.
 //     A member outside the profile, a read-only field, a dead object: the call traps and the host gets the error.
 //   - Exports are plain functions. Arguments map to their WebAssembly types (an object to its i64 handle, numbers
-//     and booleans to i32/i64/f32/f64); arguments past the export's own parameters are allowed and, like every
+//     and booleans to i32/i64/f32/f64, OutOfRange when they do not fit); arguments past the export's own parameters are allowed and, like every
 //     argument, read as `cy_value`s with `cybryd.arg` (strings, math values). `cybryd.return_value` returns any
 //     value instead of the core result.
 //   - C++ objects are i64 ObjectHandles. The instance holds one reference on each object it has seen, released at

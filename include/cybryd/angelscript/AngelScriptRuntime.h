@@ -17,6 +17,7 @@
 //     compares identity. Fields are `property` accessors; read-only fields have no setter.
 //     Typed callables (ScriptFunction<R(Args...)>) are funcdefs named fn_<ret>_<params> (fn_int_int); an
 //     anonymous function or a global function converts to them.
+//   - A number that the parameter of a script function cannot hold fails the call (OutOfRange).
 //
 // Limits (ScriptLimits of the context)
 //   maxInstructions     approximate: counted in line callbacks (once per statement and loop iteration).

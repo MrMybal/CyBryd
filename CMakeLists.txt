@@ -253,6 +253,7 @@ if(CYBRYD_WITH_LUAU)
             src/luau/LuauRuntime.cpp
             src/luau/LuauCompiler.cpp
             src/luau/LuauMath.cpp
+            src/luau/LuauInt64.cpp
             src/luau/LuauDefinitions.cpp
         DEPS cybryd_sdk)
     target_link_libraries(cybryd_luau PRIVATE cybryd_luau_engine)
@@ -267,6 +268,7 @@ if(CYBRYD_WITH_LUAJIT)
             src/luajit/LuaJitRuntime.cpp
             src/luajit/LuaJitCompiler.cpp
             src/luajit/LuaJitMath.cpp
+            src/luajit/LuaJitInt64.cpp
         DEPS cybryd_sdk)
     target_link_libraries(cybryd_luajit PRIVATE cybryd_luajit_engine)
     target_compile_definitions(cybryd_luajit PUBLIC CYBRYD_WITH_LUAJIT=1)

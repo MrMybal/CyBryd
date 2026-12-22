@@ -28,8 +28,10 @@ internal unsafe sealed class ValueMarshaller : IDisposable
                 n.I64 = v.AsBool() ? 1 : 0;
                 break;
             case ValueKind.Int:
-            case ValueKind.UInt:
                 n.I64 = v.AsLong();
+                break;
+            case ValueKind.UInt:
+                n.U64 = v.AsULong();
                 break;
             case ValueKind.Float:
                 n.F64 = v.AsDouble();
@@ -131,20 +133,24 @@ internal unsafe sealed class ValueMarshaller : IDisposable
         }
         if (type.IsEnum)
         {
-            RequireNumber(v, type);
-            return Enum.ToObject(type, v.AsLong());
+            Type underlying = Enum.GetUnderlyingType(type);
+            if (underlying == typeof(ulong) && v.Kind == ValueKind.Int)
+            {
+                return Enum.ToObject(type, unchecked((ulong)v.AsLong())); // an enum value of C++ keeps its bits
+            }
+            return Enum.ToObject(type, ToParameter(v, underlying)!);
         }
         switch (Type.GetTypeCode(type))
         {
             case TypeCode.Boolean: RequireNumber(v, type); return v.AsBool();
-            case TypeCode.SByte: RequireNumber(v, type); return unchecked((sbyte)v.AsLong());
-            case TypeCode.Byte: RequireNumber(v, type); return unchecked((byte)v.AsLong());
-            case TypeCode.Int16: RequireNumber(v, type); return unchecked((short)v.AsLong());
-            case TypeCode.UInt16: RequireNumber(v, type); return unchecked((ushort)v.AsLong());
-            case TypeCode.Int32: RequireNumber(v, type); return unchecked((int)v.AsLong());
-            case TypeCode.UInt32: RequireNumber(v, type); return unchecked((uint)v.AsLong());
+            case TypeCode.SByte: return (sbyte)Integer(v, type, sbyte.MinValue, sbyte.MaxValue);
+            case TypeCode.Byte: return (byte)Integer(v, type, byte.MinValue, byte.MaxValue);
+            case TypeCode.Int16: return (short)Integer(v, type, short.MinValue, short.MaxValue);
+            case TypeCode.UInt16: return (ushort)Integer(v, type, ushort.MinValue, ushort.MaxValue);
+            case TypeCode.Int32: return (int)Integer(v, type, int.MinValue, int.MaxValue);
+            case TypeCode.UInt32: return (uint)Integer(v, type, uint.MinValue, uint.MaxValue);
             case TypeCode.Int64: RequireNumber(v, type); return v.AsLong();
-            case TypeCode.UInt64: RequireNumber(v, type); return v.AsULong();
+            case TypeCode.UInt64: RequireNumber(v, type); RequireWhole(v, type); return v.AsULong();
             case TypeCode.Single: RequireNumber(v, type); return v.AsFloat();
             case TypeCode.Double: RequireNumber(v, type); return v.AsDouble();
             case TypeCode.String:
@@ -197,10 +203,33 @@ internal unsafe sealed class ValueMarshaller : IDisposable
         Vec4 x => Value.Of(x),
         Quat x => Value.Of(x),
         DVec3 x => Value.Of(x),
-        Enum e => Value.Of(Convert.ToInt64(e)),
+        Enum e => e.GetTypeCode() == TypeCode.UInt64 ? Value.Of(Convert.ToUInt64(e)) : Value.Of(Convert.ToInt64(e)),
         Delegate d => Value.Function(d),
         _ => throw new CyException(Codes.NotSupported, $"A {result.GetType().Name} cannot cross to C++"),
     };
+
+    /// <summary>An integer for a parameter whose type goes from <paramref name="least"/> to <paramref name="most"/>:
+    /// refused when it does not fit, never cut, as for a parameter of C++.</summary>
+    private static long Integer(Value v, Type type, long least, long most)
+    {
+        RequireNumber(v, type);
+        if (least == 0)
+        {
+            RequireWhole(v, type);
+        }
+        long x = v.AsLong();
+        return x >= least && x <= most
+            ? x
+            : throw new CyException(Codes.OutOfRange, $"{x} is out of the range of {type.Name}");
+    }
+
+    private static void RequireWhole(Value v, Type type)
+    {
+        if (v.Kind == ValueKind.Float && Math.Truncate(v.AsDouble()) != v.AsDouble())
+        {
+            throw Mismatch(v, type);
+        }
+    }
 
     private static void RequireNumber(Value v, Type type)
     {

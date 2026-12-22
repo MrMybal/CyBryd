@@ -165,6 +165,18 @@ Library audit of 2026-12-22.
 - **The patterns of a mod manifest cost nothing** (B17): each `**` doubled the time of a match, so a hostile manifest
   held the host before any limit applied (ten: 0.3 s, twelve: 11 s). The time is now that of the pattern times the path;
   what a pattern matches does not change.
+- **No number changes value on its way into a script** (B18). A number that the parameter of an AngelScript, C# or
+  WebAssembly function cannot hold fails the call (`OutOfRange`) instead of losing its high bits (300 gave 44 to an
+  `int8`), as a parameter of C++ always did. In Luau, LuaJIT and graphs, whose numbers are doubles, an integer of C++ more
+  than 2^53 from zero (an identifier, a hash) is now an **`Int64`** value: exact, equal to itself, usable as a table key,
+  compared with `<`, given back as it was, shown with `tostring`, rounded with `:toNumber()`, made with
+  `Int64.parse(text)`; arithmetic on it is an error. It was rounded: 9007199254740993 came back as ...992, and an
+  identifier above 2^63 could not come back at all.
+  - C#: `Value.AsInt`, `AsLong`, `AsULong` and `AsFloat` throw a `CyException` when the type does not hold the number.
+  - WebAssembly guests: `cy_uint` / `cy_as_uint` (C) and `Value::uint` / `as_uint` (Rust), used by the generated bindings:
+    a `u64` from 2^63 up was refused by C++. Bindings to generate again for it.
+  - The Luau runtime does not build any more for a 32-bit target, where it already took one object for another.
+  - `Int64` is a reserved global name in Luau and LuaJIT. New header `cybryd/sdk/Numbers.h` for the runtimes.
 
 ## 0.2.0 — 2026-12-16
 

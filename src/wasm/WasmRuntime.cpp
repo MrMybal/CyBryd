@@ -16,6 +16,7 @@
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
+#include "cybryd/sdk/Numbers.h"
 #include "cybryd/sdk/ScriptLink.h"
 
 #include <algorithm>
@@ -27,6 +28,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <limits>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -272,23 +274,22 @@ const HostFunction* findHostFunction(const ImportTables& tables, std::string_vie
     return nullptr;
 }
 
-std::optional<i64> integerOf(const Variant& v) {
-    if (auto i = v.asI64()) {
-        return i;
+/// `v` as the integer parameter of an export: WebAssembly gives its integers no sign, so both readings are accepted.
+Result<u64> integerSlot(const Variant& v, bool is32) {
+    if (v.kind() == cysigyr::VariantKind::Void) {
+        return u64{0};
     }
-    if (auto e = v.tryGet<cysigyr::EnumValue>()) {
-        return e->value;
+    if (const auto x = numberFor<i64>(v); x.ok()) {
+        if (!is32) {
+            return static_cast<u64>(x.value());
+        }
+        if (x.value() < std::numeric_limits<i32>::min() || x.value() > i64{std::numeric_limits<u32>::max()}) {
+            return Status(ErrorCode::OutOfRange, "This number does not fit an i32 parameter");
+        }
+        return static_cast<u64>(static_cast<u32>(x.value()));
     }
-    if (auto b = v.asBool()) {
-        return *b ? 1 : 0;
-    }
-    if (auto d = v.asF64(); d && std::isfinite(*d)) {
-        return static_cast<i64>(*d);
-    }
-    if (auto u = v.tryGet<u64>()) {
-        return static_cast<i64>(*u);
-    }
-    return std::nullopt;
+    CY_TRY_ASSIGN(const u64 x, numberFor<u64>(v));
+    return is32 ? Result<u64>(Status(ErrorCode::OutOfRange, "This number does not fit an i32 parameter")) : Result<u64>(x);
 }
 
 // --- The runtime --------------------------------------------------------------------------------------------------
@@ -778,7 +779,7 @@ Result<CyValue> fromVariant(InstanceState& st, const Variant& v) {
     case VK::U32:
     case VK::Enum:
         out = CyValue::of(Kind::Int);
-        out.put<i64>(integerOf(v).value_or(0));
+        out.put<i64>(numberFor<i64>(v).valueOr(0));
         return out;
     case VK::U64:
         out = CyValue::of(Kind::UInt);
@@ -1293,33 +1294,19 @@ Result<Variant> WasmRuntime::invokeFunction(WasmScript& script, InstanceState& s
                 slots[i] = wrapped.handle.bits();
                 break;
             }
-            const std::optional<i64> v = integerOf(a);
-            if (!v && a.kind() != cysigyr::VariantKind::Void) {
-                return Status(ErrorCode::InvalidArgument, "Expected an integer");
-            }
-            const u64 bits = static_cast<u64>(v.value_or(0));
-            slots[i] = type.params[i] == ValType::I32 ? static_cast<u64>(static_cast<u32>(bits)) : bits;
+            CY_TRY_ASSIGN(slots[i], integerSlot(a, type.params[i] == ValType::I32));
             break;
         }
-        case ValType::F32:
+        case ValType::F32: {
+            CY_TRY_ASSIGN(const f32 f, numberFor<f32>(a));
+            u32 bits = 0;
+            std::memcpy(&bits, &f, sizeof(bits));
+            slots[i] = bits;
+            break;
+        }
         case ValType::F64: {
-            std::optional<f64> d = a.asF64();
-            if (!d) {
-                if (const std::optional<i64> n = integerOf(a)) {
-                    d = static_cast<f64>(*n);
-                }
-            }
-            if (!d) {
-                return Status(ErrorCode::InvalidArgument, "Expected a number");
-            }
-            if (type.params[i] == ValType::F32) {
-                const f32 f = static_cast<f32>(*d);
-                u32 bits = 0;
-                std::memcpy(&bits, &f, sizeof(bits));
-                slots[i] = bits;
-            } else {
-                std::memcpy(&slots[i], &*d, sizeof(f64));
-            }
+            CY_TRY_ASSIGN(const f64 d, numberFor<f64>(a));
+            std::memcpy(&slots[i], &d, sizeof(d));
             break;
         }
         default:

@@ -1,0 +1,82 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "echo", "params": [{"name": "x"}],
+      "nodes": [
+        {"id": "echo_start", "kind": "entry"},
+        {"id": "echo_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "echo_start.then", "to": "echo_ret.exec"},
+        {"from": "echo_start.x", "to": "echo_ret.value"}
+      ]
+    },
+    {
+      "name": "fetch",
+      "nodes": [
+        {"id": "fetch_start", "kind": "entry"},
+        {"id": "fetch_serial", "kind": "call", "type": "Gate", "method": "serial"},
+        {"id": "fetch_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "fetch_start.then", "to": "fetch_serial.exec"},
+        {"from": "fetch_serial.then", "to": "fetch_ret.exec"},
+        {"from": "fetch_serial.result", "to": "fetch_ret.value"}
+      ]
+    },
+    {
+      "name": "known", "params": [{"name": "id"}],
+      "nodes": [
+        {"id": "known_start", "kind": "entry"},
+        {"id": "known_serial", "kind": "call", "type": "Gate", "method": "serial"},
+        {"id": "known_same", "kind": "call", "type": "Gate", "method": "same"},
+        {"id": "known_eq", "kind": "op", "op": "eq"},
+        {"id": "known_both", "kind": "op", "op": "and"},
+        {"id": "known_branch", "kind": "branch"},
+        {"id": "known_yes", "kind": "return", "inputs": {"value": 1}},
+        {"id": "known_no", "kind": "return", "inputs": {"value": 0}}
+      ],
+      "links": [
+        {"from": "known_start.then", "to": "known_serial.exec"},
+        {"from": "known_serial.then", "to": "known_same.exec"},
+        {"from": "known_start.id", "to": "known_same.id"},
+        {"from": "known_start.id", "to": "known_eq.a"},
+        {"from": "known_serial.result", "to": "known_eq.b"},
+        {"from": "known_eq.value", "to": "known_both.a"},
+        {"from": "known_same.result", "to": "known_both.b"},
+        {"from": "known_same.then", "to": "known_branch.exec"},
+        {"from": "known_both.value", "to": "known_branch.cond"},
+        {"from": "known_branch.true", "to": "known_yes.exec"},
+        {"from": "known_branch.false", "to": "known_no.exec"}
+      ]
+    },
+    {
+      "name": "below", "params": [{"name": "a"}, {"name": "b"}],
+      "nodes": [
+        {"id": "below_start", "kind": "entry"},
+        {"id": "below_op", "kind": "op", "op": "lt"},
+        {"id": "below_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "below_start.then", "to": "below_ret.exec"},
+        {"from": "below_start.a", "to": "below_op.a"},
+        {"from": "below_start.b", "to": "below_op.b"},
+        {"from": "below_op.value", "to": "below_ret.value"}
+      ]
+    },
+    {
+      "name": "plus", "params": [{"name": "a"}],
+      "nodes": [
+        {"id": "plus_start", "kind": "entry"},
+        {"id": "plus_op", "kind": "op", "op": "add", "inputs": {"b": 1}},
+        {"id": "plus_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "plus_start.then", "to": "plus_ret.exec"},
+        {"from": "plus_start.a", "to": "plus_op.a"},
+        {"from": "plus_op.value", "to": "plus_ret.value"}
+      ]
+    }
+  ]
+}

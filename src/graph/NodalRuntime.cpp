@@ -4,9 +4,9 @@
 //
 // Interpreter
 //   Values are those of Luau: every number is an f64; a number crosses to C++ as i64 when it is an integer within
-//   2^53, as f64 otherwise (as the Luau runtime does). Objects are ObjectHandles: a script holds one reference per
-//   object it has seen (GraphScript::held); when no call of the script is running, the references that no variable
-//   keeps are released.
+//   2^53, as f64 otherwise (as the Luau runtime does); an integer of C++ beyond 2^53 stays one (sdk/Numbers.h).
+//   Objects are ObjectHandles: a script holds one reference per object it has seen (GraphScript::held); when no call
+//   of the script is running, the references that no variable keeps are released.
 //   A function call is an Activation: frame slots for the outputs of exec nodes, a cache of pure values that is
 //   cleared for every node that runs, and a stack of the while / for loops in progress.
 //
@@ -17,6 +17,7 @@
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
+#include "cybryd/sdk/Numbers.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/DebugAdapter.h"
 #include "cybryd/sdk/Trace.h"
@@ -159,6 +160,9 @@ std::string typeName(const Value& v) {
     if (v.text != nullptr) {
         return "string";
     }
+    if (Integer64::of(v.v)) {
+        return "Int64";
+    }
     switch (v.v.kind()) {
     case K::Void:
         return "nil";
@@ -195,6 +199,9 @@ std::string display(const Value& v) {
     if (const auto text = asString(v)) {
         return "\"" + std::string(*text) + "\"";
     }
+    if (const auto large = Integer64::of(v.v)) {
+        return large->text();
+    }
     const auto num = [](f64 d) {
         char text[32];
         const auto r = std::to_chars(text, text + sizeof text, d);
@@ -230,6 +237,9 @@ bool equal(const Value& a, const Value& b) {
     }
     if (a.text != nullptr || b.text != nullptr) {
         return a.text == b.text || asString(a) == asString(b);
+    }
+    if (const auto x = Integer64::of(a.v), y = Integer64::of(b.v); x || y) {
+        return x == y;
     }
     if (a.v.kind() != b.v.kind()) {
         return false;
@@ -1830,6 +1840,9 @@ private:
             }
             if (const auto x = asString(l), y = asString(r); x && y) {
                 return Value{Variant(orEqual ? *x <= *y : *x < *y), 0, nullptr};
+            }
+            if (const auto x = Integer64::of(l.v), y = Integer64::of(r.v); x && y) {
+                return Value{Variant(orEqual ? !(*y < *x) : *x < *y), 0, nullptr};
             }
             return scriptError("attempt to compare " + typeName(l) + (orEqual ? " <= " : " < ") + typeName(r));
         }

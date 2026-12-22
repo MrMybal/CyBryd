@@ -70,6 +70,15 @@ declare extern type Quat with
     __mul: ((Quat, Quat) -> Quat) & ((Quat, vector) -> vector)
 end
 
+-- A whole number that a number does not hold for sure, more than 2^53 from zero: what C++ gives as a 64-bit integer
+-- (an identifier, a hash) is one there. It can be kept, compared with another, used as a key and given back.
+declare extern type Int64 with
+    function toNumber(self): number
+    function __lt(self, other: Int64): boolean
+    function __le(self, other: Int64): boolean
+end
+
+declare Int64: { parse: (text: string) -> number | Int64 }
 declare Vec2: { new: (x: number?, y: number?) -> Vec2 }
 declare Vec4: { new: (x: number?, y: number?, z: number?, w: number?) -> Vec4 }
 declare DVec3: { new: (x: number?, y: number?, z: number?) -> DVec3, fromVector: (v: vector) -> DVec3 }
@@ -80,7 +89,7 @@ declare Quat: {
 }
 )";
 
-constexpr std::array<std::string_view, 4> kReservedGlobals{"Vec2", "Vec4", "Quat", "DVec3"};
+constexpr std::array<std::string_view, 5> kReservedGlobals{"Vec2", "Vec4", "Quat", "DVec3", "Int64"};
 
 bool isReserved(std::string_view name) {
     for (const std::string_view r : kReservedGlobals) {

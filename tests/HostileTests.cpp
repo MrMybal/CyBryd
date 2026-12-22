@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -43,6 +44,7 @@ namespace {
 /// What Gate.act(n) does. act(9) is always refused.
 std::function<Status(i32)> gAct;
 cysigyr::ScriptFunction<i32(i32)> gKept; ///< by Gate.keep
+u64 gSerial = 0;                         ///< what Gate.serial() returns
 
 struct Gate {
     static Result<i32> act(i32 what) {
@@ -56,6 +58,8 @@ struct Gate {
     }
     static void keep(cysigyr::ScriptFunction<i32(i32)> fn) { gKept = std::move(fn); }
     static i32 weigh(Counter* c) { return c != nullptr ? c->value : -1; }
+    static u64 serial() { return gSerial; }
+    static bool same(u64 id) { return id == gSerial; }
 };
 
 } // namespace
@@ -80,7 +84,7 @@ struct Language {
     [[nodiscard]] std::string file(std::string_view name) const {
 #if defined(CYBRYD_TEST_HOSTILE_WASM)
         if (extension == ".wasm") {
-            return name == "hostile" || name == "misuse" ? CYBRYD_TEST_HOSTILE_WASM : "";
+            return name == "hostile" || name == "misuse" || name == "numbers" ? CYBRYD_TEST_HOSTILE_WASM : "";
         }
 #endif
         if ((name == "escape" && extension != ".luau" && extension != ".lua" && extension != ".as" && extension != ".cs") ||
@@ -199,6 +203,9 @@ struct Stage {
                                type.template method<&Gate::keep>("keep", {"fn"})
                                    .flags(cysigyr::MethodFlags::ScriptCallable);
                                type.template method<&Gate::weigh>("weigh", {"counter"})
+                                   .flags(cysigyr::MethodFlags::ScriptCallable);
+                               type.template method<&Gate::serial>("serial").flags(cysigyr::MethodFlags::ScriptCallable);
+                               type.template method<&Gate::same>("same", {"id"})
                                    .flags(cysigyr::MethodFlags::ScriptCallable);
                            })
             .ok();
@@ -593,6 +600,117 @@ CYBRYD_TEST(Hostile_SurvivesErrorsInARow) {
         s.host.objects().onObjectDestroying(&c);
         s.host.tick(0.0f);
         CYBRYD_CHECK(s.host.objects().liveCount() == objects);
+    });
+}
+
+// A whole number of 64 bits, an identifier say, goes through a script as it is: a double holds those up to 2^53 only.
+CYBRYD_TEST(Hostile_NumbersKeepTheirValue) {
+    forEachLanguage("numbers", [](Stage& s) {
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        for (const u64 id : {u64{5}, u64{1} << 53, (u64{1} << 53) + 1, u64{1} << 60, (u64{1} << 63) - 1, u64{1} << 63, ~u64{0}}) {
+            gSerial = id;
+            const Result<Variant> fetched = s.invoke(h, "fetch");
+            const bool same = fetched.ok() && fetched.value().asU64() == id;
+            const i64 known = asInt(s.invoke(h, "known", {Variant(id)}));
+            CYBRYD_CHECK(same && known == 1);
+            if (!same || known != 1) {
+                std::printf("  %llu: %llu, %d\n", static_cast<unsigned long long>(id),
+                            static_cast<unsigned long long>(fetched.ok() ? fetched.value().asU64().value_or(0) : 0),
+                            static_cast<int>(known));
+            }
+        }
+        for (const i64 n : {i64{0}, i64{-5}, -(i64{1} << 53), -(i64{1} << 53) - 1, (i64{1} << 53) + 1, std::numeric_limits<i64>::max(),
+                            std::numeric_limits<i64>::min()}) {
+            const Result<Variant> back = s.invoke(h, "echo", {Variant(n)});
+            CYBRYD_CHECK(back.ok() && back.value().asI64() == n);
+        }
+    });
+}
+
+// What a script does with such a number, and what it cannot do.
+CYBRYD_TEST(Hostile_LargeNumbersAreValues) {
+    forEachLanguage("numbers", [](Stage& s) {
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        const Variant big(static_cast<u64>((u64{1} << 53) + 1));
+        const Variant bigger(~u64{0});
+        if (s.language.runtime == "luau" || s.language.runtime == "luajit" || s.language.runtime == "csharp") {
+            CYBRYD_CHECK(asInt(s.invoke(h, "large")) == 0);
+        } else if (s.language.extension == ".cygraph") {
+            CYBRYD_CHECK(s.invoke(h, "below", {big, bigger}).valueOr(Variant()).asBool() == true);
+            CYBRYD_CHECK(s.invoke(h, "below", {bigger, big}).valueOr(Variant()).asBool() == false);
+            CYBRYD_CHECK(s.invoke(h, "below", {Variant(i64{1}), Variant(i64{2})}).valueOr(Variant()).asBool() == true);
+            CYBRYD_CHECK(s.invoke(h, "below", {Variant(i64{1}), big}).failed()); // no answer, rather than a wrong one
+            CYBRYD_CHECK(s.invoke(h, "plus", {big}).failed());
+            CYBRYD_CHECK(asInt(s.invoke(h, "plus", {Variant(i64{4})})) == 5);
+        }
+    });
+}
+
+// A number that does not fit the type a script declares fails the call: it is not cut to fit.
+CYBRYD_TEST(Hostile_NumbersAreNotCut) {
+    forEachLanguage("numbers", [](Stage& s) {
+        const bool typed = s.language.runtime == "angelscript" || s.language.runtime == "csharp";
+        if (!typed && s.language.runtime != "wasm") {
+            return; // its parameters have no type
+        }
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        struct Case {
+            const char* name;
+            Variant value;
+            std::optional<i64> expected; ///< nullopt: refused
+        };
+        const auto check = [&](std::initializer_list<Case> cases) {
+            for (const Case& c : cases) {
+                const Result<Variant> r = s.invoke(h, c.name, {c.value});
+                const bool right = c.expected ? r.ok() && asInt(r) == *c.expected
+                                              : r.failed() && (r.status().code() == ErrorCode::OutOfRange ||
+                                                               r.status().code() == ErrorCode::InvalidArgument);
+                CYBRYD_CHECK(right);
+                if (!right) {
+                    std::printf("  %s(%g) gave %lld: %s\n", c.name, c.value.asF64().value_or(-1.0),
+                                static_cast<long long>(r.ok() ? asInt(r) : -1), r.failed() ? r.status().message() : "ok");
+                }
+            }
+        };
+        const bool wasm = !typed;
+        check({{"whole", Variant(i64{2147483647}), 2147483647},
+               {"whole", Variant(i64{-2147483648}), -2147483648},
+               {"whole", Variant((i64{1} << 32) + 5), std::nullopt},
+               {"whole", Variant(-(i64{1} << 31) - 1), std::nullopt},
+               {"whole", Variant(~u64{0}), std::nullopt},
+               {"whole", Variant(4e9), wasm ? std::optional<i64>(-294967296) : std::nullopt}, // i32 is unsigned as well there
+               {"whole", Variant(1e19), std::nullopt},
+               {"whole", Variant(-7.0), -7},
+               {"whole", Variant(std::numeric_limits<f64>::quiet_NaN()), std::nullopt},
+               {"whole", Variant(true), 1},
+               {"echo", Variant(1e300), std::nullopt},
+               {"echo", Variant(-1e300), std::nullopt},
+               {"real", Variant(1e300), std::nullopt},
+               {"real", Variant(2.0), 2},
+               {"real", Variant(i64{3}), 3}});
+        if (typed) {
+            check({{"tiny", Variant(i64{127}), 127},
+                   {"tiny", Variant(i64{-128}), -128},
+                   {"tiny", Variant(i64{300}), std::nullopt},
+                   {"tiny", Variant(i64{-129}), std::nullopt},
+                   {"small", Variant(i64{65535}), 65535},
+                   {"small", Variant(i64{65536}), std::nullopt},
+                   {"small", Variant(i64{-1}), std::nullopt},
+                   {"small", Variant(1.5), std::nullopt},
+                   {"echo", Variant(~u64{0}), std::nullopt},
+                   {"natural", Variant(i64{-1}), std::nullopt},
+                   {"natural", Variant(1.5), std::nullopt},
+                   {"natural", Variant(1e20), std::nullopt},
+                   {"natural", Variant(i64{9}), 9}});
+        }
+        if (s.language.runtime == "csharp") {
+            check({{"choice", Variant(i64{255}), 255}, {"choice", Variant(i64{256}), std::nullopt}});
+            const Result<Variant> largest = s.invoke(h, "largest");
+            CYBRYD_CHECK(largest.ok() && largest.value().asU64() == ~u64{0});
+        }
     });
 }
 

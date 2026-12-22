@@ -11,6 +11,7 @@
 #pragma once
 
 #include "cybryd/core/Config.h"
+#include "cybryd/sdk/Numbers.h"
 
 extern "C" {
 #include "lauxlib.h"
@@ -44,6 +45,7 @@ enum class Kind : int {
     Vec4,
     Quat,
     DVec3,
+    Int64,
     Count
 };
 
@@ -170,6 +172,17 @@ template <class T>
 bool readMathValue(lua_State* L, int idx, T& out);
 template <class T>
 void pushMathValue(lua_State* L, const T& value);
+
+// --- Integers a number cannot hold (LuaJitInt64.cpp) ---------------------------------------------------------------
+
+/// Registers their metatable and adds the table Int64 (Int64.parse) to the table at the top of the stack.
+void openInt64(lua_State* L);
+
+/// Pushes a number when it holds `value` for sure, else an Int64.
+void pushInteger(lua_State* L, const Integer64& value);
+
+/// The Int64 at `idx`, nullopt when the value there is not one.
+[[nodiscard]] std::optional<Integer64> toInt64(lua_State* L, int idx);
 
 // --- Compiler helpers (LuaJitCompiler.cpp) -------------------------------------------------------------------------
 

@@ -121,6 +121,9 @@ impl Value {
     pub fn int(i: i64) -> Value {
         Value::with(kind::INT, i)
     }
+    pub fn uint(u: u64) -> Value {
+        Value::with(kind::UINT, u)
+    }
     pub fn float(f: f64) -> Value {
         Value::with(kind::FLOAT, f)
     }
@@ -156,6 +159,12 @@ impl Value {
             kind::FLOAT => self.read::<f64>() as i64,
             kind::BOOL | kind::INT | kind::UINT => self.read::<i64>(),
             _ => 0,
+        }
+    }
+    pub fn as_uint(&self) -> u64 {
+        match self.kind {
+            kind::FLOAT => self.read::<f64>() as u64,
+            _ => self.as_int() as u64,
         }
     }
     pub fn as_float(&self) -> f64 {

@@ -17,6 +17,7 @@
 #include "cybryd/sdk/BudgetClock.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
+#include "cybryd/sdk/Numbers.h"
 #include "cybryd/sdk/ScriptError.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/DebugAdapter.h"
@@ -1062,25 +1063,6 @@ Result<Variant> fromAs(ContextEngine& ce, int typeId, void* addr) {
     return Status(ErrorCode::InvalidArgument, "This AngelScript value cannot be passed to C++");
 }
 
-std::optional<i64> integerOf(const Variant& v) {
-    if (auto i = v.asI64()) {
-        return i;
-    }
-    if (auto e = v.tryGet<cysigyr::EnumValue>()) {
-        return e->value;
-    }
-    if (auto b = v.asBool()) {
-        return *b ? 1 : 0;
-    }
-    if (auto d = v.asF64(); d && std::isfinite(*d)) {
-        return static_cast<i64>(*d);
-    }
-    if (auto u = v.tryGet<u64>()) {
-        return static_cast<i64>(*u);
-    }
-    return std::nullopt;
-}
-
 /// Where a converted value goes: a generic function's return, or an argument of a prepared context.
 struct ReturnSink {
     asIScriptGeneric* gen;
@@ -1141,6 +1123,28 @@ Status putMath(const Variant& v, const auto& sink) {
     return Status::success();
 }
 
+/// Hands `v` to `put` as a T, a number it fits in.
+template <class T>
+Status putNumber(const Variant& v, const auto& put) {
+    CY_TRY_ASSIGN(const T x, numberFor<T>(v));
+    put(x);
+    return Status::success();
+}
+
+template <class Sink>
+Status putInteger(const Variant& v, int size, bool isUnsigned, const Sink& sink) {
+    const auto put1 = [&](auto x) { sink.u8v(static_cast<u8>(x)); };
+    const auto put2 = [&](auto x) { sink.u16v(static_cast<u16>(x)); };
+    const auto put4 = [&](auto x) { sink.u32v(static_cast<u32>(x)); };
+    const auto put8 = [&](auto x) { sink.u64v(static_cast<u64>(x)); };
+    switch (size) {
+    case 1: return isUnsigned ? putNumber<u8>(v, put1) : putNumber<i8>(v, put1);
+    case 2: return isUnsigned ? putNumber<u16>(v, put2) : putNumber<i16>(v, put2);
+    case 4: return isUnsigned ? putNumber<u32>(v, put4) : putNumber<i32>(v, put4);
+    default: return isUnsigned ? putNumber<u64>(v, put8) : putNumber<i64>(v, put8);
+    }
+}
+
 /// Converts `v` to the AngelScript type `typeId` and hands it to `sink`.
 template <class Sink>
 Status toAs(ContextEngine& ce, int typeId, const Variant& v, const Sink& sink) {
@@ -1148,52 +1152,23 @@ Status toAs(ContextEngine& ce, int typeId, const Variant& v, const Sink& sink) {
     switch (k.kind) {
     case VK::Void:
         return Status::success();
-    case VK::Bool:
-    case VK::I8:
-    case VK::U8:
-    case VK::I16:
-    case VK::U16:
-    case VK::I32:
-    case VK::U32:
-    case VK::I64:
-    case VK::U64:
-    case VK::Enum: {
-        const std::optional<i64> i = integerOf(v);
-        if (!i) {
-            return Status(ErrorCode::InvalidArgument, "Expected an integer");
+    case VK::Bool: return putNumber<i64>(v, [&](i64 x) { sink.u8v(static_cast<u8>(x != 0)); });
+    case VK::I8: return putInteger(v, 1, false, sink);
+    case VK::U8: return putInteger(v, 1, true, sink);
+    case VK::I16: return putInteger(v, 2, false, sink);
+    case VK::U16: return putInteger(v, 2, true, sink);
+    case VK::I32: return putInteger(v, 4, false, sink);
+    case VK::U32: return putInteger(v, 4, true, sink);
+    case VK::I64: return putInteger(v, 8, false, sink);
+    case VK::U64: return putInteger(v, 8, true, sink);
+    case VK::Enum:
+        if (const auto e = v.tryGet<cysigyr::EnumValue>(); e && k.enumSize == 8) {
+            sink.u64v(static_cast<u64>(e->value)); // unsigned or not, an enum value keeps its bits
+            return Status::success();
         }
-        const int size = k.kind == VK::Enum ? k.enumSize
-                         : (k.kind == VK::Bool || k.kind == VK::I8 || k.kind == VK::U8) ? 1
-                         : (k.kind == VK::I16 || k.kind == VK::U16)                     ? 2
-                         : (k.kind == VK::I32 || k.kind == VK::U32)                     ? 4
-                                                                                         : 8;
-        const u64 bits = static_cast<u64>(*i);
-        switch (size) {
-        case 1: sink.u8v(k.kind == VK::Bool ? static_cast<u8>(*i != 0) : static_cast<u8>(bits)); break;
-        case 2: sink.u16v(static_cast<u16>(bits)); break;
-        case 4: sink.u32v(static_cast<u32>(bits)); break;
-        default: sink.u64v(bits); break;
-        }
-        return Status::success();
-    }
-    case VK::F32:
-    case VK::F64: {
-        std::optional<f64> d = v.asF64();
-        if (!d) {
-            if (const std::optional<i64> i = integerOf(v)) {
-                d = static_cast<f64>(*i);
-            }
-        }
-        if (!d) {
-            return Status(ErrorCode::InvalidArgument, "Expected a number");
-        }
-        if (k.kind == VK::F32) {
-            sink.f32v(static_cast<f32>(*d));
-        } else {
-            sink.f64v(*d);
-        }
-        return Status::success();
-    }
+        return putInteger(v, k.enumSize, k.enumUnsigned, sink);
+    case VK::F32: return putNumber<f32>(v, [&](f32 x) { sink.f32v(x); });
+    case VK::F64: return putNumber<f64>(v, [&](f64 x) { sink.f64v(x); });
     case VK::String: {
         std::string text;
         if (const auto name = v.tryGet<cysokl::Name>()) {

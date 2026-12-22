@@ -881,7 +881,7 @@ void pushStatic(lua_State* L, StaticKind k, const StaticValue& v) {
     case StaticKind::Quat: detail::pushMathValue(L, v.as<cysigyr::Quatf>()); return;
     case StaticKind::DVec3: detail::pushMathValue(L, v.as<cysigyr::DVec3>()); return;
     default:
-        lua_pushnumber(L, isSignedKind(k) ? static_cast<double>(v.as<i64>()) : static_cast<double>(v.as<u64>()));
+        detail::pushInteger(L, isSignedKind(k) ? Integer64(v.as<i64>()) : Integer64(v.as<u64>()));
         return;
     }
 }
@@ -1223,7 +1223,7 @@ void pushEnum(lua_State* L, ContextVm& vm, const ExposedEnum& exposed) {
     for (const cysigyr::EnumEntry& entry : meta.entries) {
         const std::string_view entryName = entry.name;
         lua_pushlstring(L, entryName.data(), entryName.size());
-        lua_pushnumber(L, static_cast<double>(entry.value));
+        detail::pushInteger(L, Integer64(entry.value));
         lua_rawset(L, -3);
     }
     lua_pushcclosure(L, &guarded<enumIndex>, 1);
@@ -1301,14 +1301,17 @@ void pushVariant(lua_State* L, const Variant& value) {
     case K::Bool:
         lua_pushboolean(L, value.asBool().value_or(false) ? 1 : 0);
         return;
+    case K::I64:
+    case K::U64:
+    case K::Enum:
+        detail::pushInteger(L, Integer64::of(value).value_or(Integer64(i64{0})));
+        return;
     case K::I8:
     case K::I16:
     case K::I32:
-    case K::I64:
     case K::U8:
     case K::U16:
     case K::U32:
-    case K::U64:
     case K::F32:
     case K::F64:
         lua_pushnumber(L, value.asF64().value_or(0.0));
@@ -1331,9 +1334,6 @@ void pushVariant(lua_State* L, const Variant& value) {
         lua_pushlstring(L, text.data(), text.size());
         return;
     }
-    case K::Enum:
-        lua_pushnumber(L, static_cast<double>(value.tryGet<cysigyr::EnumValue>().value_or(cysigyr::EnumValue{}).value));
-        return;
     case K::TypedPtr:
     case K::ConstTypedPtr: {
         ContextVm& vm = vmOf(L);
@@ -1404,6 +1404,9 @@ Result<Variant> toVariant(lua_State* L, int idx) {
         if (std::optional<Variant> math = detail::toMath(L, idx)) {
             return std::move(*math);
         }
+        if (const std::optional<Integer64> large = detail::toInt64(L, idx)) {
+            return large->variant();
+        }
         break;
     case LUA_TFUNCTION:
         if (lua_tocfunction(L, idx) == &guarded<callCallable>) {
@@ -1422,7 +1425,7 @@ Result<Variant> toVariant(lua_State* L, int idx) {
 }
 
 void pushArgs(lua_State* L, cysokl::Span<const Variant> args) {
-    if (lua_checkstack(L, static_cast<int>(args.size()) + 4) == 0) {
+    if (lua_checkstack(L, static_cast<int>(args.size()) + 8) == 0) {
         throwError("too many arguments");
     }
     for (const Variant& v : args) {
@@ -1641,6 +1644,7 @@ int setupTrampoline(lua_State* L) {
         lua_setfield(L, -2, "ffi");
     }
     detail::openMath(L);
+    detail::openInt64(L);
     vm.libsRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
     // Metatables of the CyBryd values.

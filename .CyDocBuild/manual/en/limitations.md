@@ -14,6 +14,7 @@ Version 0.1.0 is the first release, covering phases P0 through P11. It does not 
 
 - Luau: no native code generation or Analysis type checking.
 - C#: limits hold at the checkpoints its compiler adds, not inside a single .NET call that never returns, nor on threads the script starts; memory is counted as far as it can be proved; recursion stops at the end of the stack, not at `maxCallDepth`. No NativeAOT; Android uses Mono.
+- Lua languages and graphs: every number is a double. A 64-bit integer more than 2^53 from zero arrives as an `Int64` value, exact, that a script keeps, compares and gives back, but does not calculate with.
 - Python: trusted editor code, no sandbox or quotas; refused for mods and devices.
 - Wasm: no WAMR AOT or dedicated Zig/AssemblyScript guest SDKs.
 - Graphs: no behavior-tree/dialogue/state-machine families or latent nodes.

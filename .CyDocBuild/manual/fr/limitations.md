@@ -14,6 +14,7 @@ La version 0.1.0 est la premiÃ¨re livraison, couvrant les phases P0 Ã  P11. 
 
 - Luau : ni gÃ©nÃ©ration de code natif ni vÃ©rification de types Analysis.
 - C# : les limites s'appliquent aux points de contrÃ´le ajoutÃ©s par son compilateur, pas Ã  l'intÃ©rieur d'un seul appel .NET qui ne revient jamais, ni sur les fils que le script dÃ©marre ; la mÃ©moire est comptÃ©e dans la mesure oÃ¹ elle peut Ãªtre prouvÃ©e ; une rÃ©cursion s'arrÃªte Ã  la fin de la pile, pas Ã  `maxCallDepth`. Pas de NativeAOT ; Android utilise Mono.
+- Langages Lua et graphes : tout nombre est un double. Un entier 64 bits Ã  plus de 2^53 de zÃ©ro arrive comme une valeur `Int64`, exacte, qu'un script garde, compare et rend, mais avec laquelle il ne calcule pas.
 - Python : code d'Ã©diteur de confiance, sans sandbox ni quotas ; refusÃ© pour les mods et appareils.
 - Wasm : ni WAMR AOT ni SDK invitÃ© dÃ©diÃ© Ã  Zig/AssemblyScript.
 - Graphes : ni familles d'arbres de comportement/dialogues/machines Ã  Ã©tats ni nÅ“uds latents.
