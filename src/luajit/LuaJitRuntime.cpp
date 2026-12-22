@@ -1328,6 +1328,103 @@ int sandboxCollectGarbage(lua_State* L) {
     return 1;
 }
 
+// The C runtime checks the arguments of strftime, fopen, popen and setvbuf itself, and on Windows a wrong one ends the
+// process ("invalid parameter"). LuaJIT hands them what the script gave: these functions check it first, then call the
+// library's own function (their upvalue).
+
+/// Calls the wrapped library function with the arguments the script gave.
+int callWrapped(lua_State* L) {
+    const int argc = lua_gettop(L);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, argc, LUA_MULTRET);
+    return lua_gettop(L);
+}
+
+[[noreturn]] void badArgument(int index, const char* function, std::string_view why) {
+    throwError("bad argument #" + std::to_string(index) + " to '" + function + "' (" + std::string(why) + ")");
+}
+
+/// Argument `idx` as the C functions read it (up to its first zero byte), nullptr when it is absent.
+const char* optCString(lua_State* L, int idx, const char* function) {
+    if (lua_isnoneornil(L, idx)) {
+        return nullptr;
+    }
+    if (lua_isstring(L, idx) == 0) {
+        badArgument(idx, function, std::string("string expected, got ") + luaL_typename(L, idx));
+    }
+    return lua_tostring(L, idx);
+}
+
+/// os.date: only the conversions of C99, which every platform knows.
+int checkedDate(lua_State* L) {
+    const char* format = optCString(L, 1, "date");
+    if (!lua_isnoneornil(L, 2) && lua_isnumber(L, 2) == 0) {
+        badArgument(2, "date", std::string("number expected, got ") + luaL_typename(L, 2));
+    }
+    for (const char* p = format; p != nullptr && *p != '\0'; ++p) {
+        if (*p != '%') {
+            continue;
+        }
+        ++p;
+        if (*p == '\0') {
+            badArgument(1, "date", "conversion expected after '%'");
+        }
+        if (std::strchr("aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%", *p) == nullptr) {
+            const char shown = *p > ' ' && *p < 0x7f ? *p : '?';
+            badArgument(1, "date", std::string("invalid conversion '%") + shown + "'");
+        }
+    }
+    return callWrapped(L);
+}
+
+/// io.open: r, w or a, then + and b (or t) at most once each, in any order.
+int checkedOpen(lua_State* L) {
+    if (const char* mode = optCString(L, 2, "open")) {
+        bool valid = *mode == 'r' || *mode == 'w' || *mode == 'a';
+        bool update = false;
+        bool translation = false;
+        for (const char* p = valid ? mode + 1 : ""; *p != '\0'; ++p) {
+            bool& seen = *p == '+' ? update : translation;
+            valid = valid && !seen && (*p == '+' || *p == 'b' || *p == 't');
+            seen = true;
+        }
+        if (!valid) {
+            badArgument(2, "open", "invalid mode");
+        }
+    }
+    return callWrapped(L);
+}
+
+/// io.popen: r or w, then b or t.
+int checkedPopen(lua_State* L) {
+    if (const char* mode = optCString(L, 2, "popen")) {
+        const std::string_view m(mode);
+        if (m.empty() || m.size() > 2 || (m[0] != 'r' && m[0] != 'w') || (m.size() == 2 && m[1] != 'b' && m[1] != 't')) {
+            badArgument(2, "popen", "invalid mode");
+        }
+    }
+    return callWrapped(L);
+}
+
+/// file:setvbuf(mode, size): a buffer holds 2 bytes to INT_MAX.
+int checkedSetvbuf(lua_State* L) {
+    if (!lua_isnoneornil(L, 3)) {
+        const double size = lua_tonumber(L, 3);
+        if (lua_isnumber(L, 3) == 0 || !(size >= 2.0 && size <= 2147483647.0)) {
+            badArgument(2, "setvbuf", "buffer size out of range");
+        }
+    }
+    return callWrapped(L);
+}
+
+/// Replaces function `name` of the table at the top by `check`, which gets it as its upvalue.
+void wrapField(lua_State* L, const char* name, lua_CFunction check) {
+    lua_getfield(L, -1, name);
+    lua_pushcclosure(L, check, 1);
+    lua_setfield(L, -2, name);
+}
+
 /// Runs luaopen_<lib>: leaves the library table on the stack.
 void openLibrary(lua_State* L, lua_CFunction open, const char* name) {
     lua_pushcfunction(L, open);
@@ -1360,11 +1457,17 @@ int setupTrampoline(lua_State* L) {
     openLibrary(L, &luaopen_math, "math");      // 4
     openLibrary(L, &luaopen_bit, "bit");        // 5
     openLibrary(L, &luaopen_os, "os");          // 6
+    wrapField(L, "date", &guarded<checkedDate>);
     openLibrary(L, &luaopen_jit, "jit");        // starts the JIT compiler (its library stays hidden)
     lua_pop(L, 1);
     lua_getfield(L, 1, "coroutine");            // 7
     if (limits.allowFileIo) {
         openLibrary(L, &luaopen_io, "io");      // 8
+        wrapField(L, "open", &guarded<checkedOpen>);
+        wrapField(L, "popen", &guarded<checkedPopen>);
+        lua_getfield(L, LUA_REGISTRYINDEX, LUA_FILEHANDLE); // the methods of files
+        wrapField(L, "setvbuf", &guarded<checkedSetvbuf>);
+        lua_pop(L, 1);
     } else {
         lua_pushnil(L);
     }

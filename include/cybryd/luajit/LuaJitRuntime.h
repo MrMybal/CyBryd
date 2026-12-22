@@ -20,7 +20,8 @@
 //   coroutine, os.clock / os.time / os.date / os.difftime. Never: load, loadstring, loadfile, dofile, require,
 //   module, package, getfenv, setfenv, newproxy, debug, jit. With ScriptLimits::allowFileIo: io and the rest of os.
 //   With ScriptLimits::allowNativeFfi: the `ffi` library (native code, outside the sandbox). The libraries of a
-//   context are chosen when its VM is created.
+//   context are chosen when its VM is created. os.date takes the conversions of C99 (without the E and O modifiers),
+//   io.open the modes r, w, a with + and b or t: anything else is a script error.
 //
 // Values
 //   nil, boolean, number (integers up to 2^53 cross as i64), string (also for cysokl::Name), enum -> number,

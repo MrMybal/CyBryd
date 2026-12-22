@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -336,6 +337,73 @@ CYBRYD_TEST(LuaJit_Sandbox) {
     CYBRYD_CHECK(asBool(f.invoke(native.value(), "ffi")));
     CYBRYD_CHECK(asBool(f.invoke(native.value(), "io")));
     CYBRYD_CHECK(asBool(f.invoke(native.value(), "libs")));
+}
+
+/// The C library's own argument checks end the process on Windows ("invalid parameter"): what a script gives to
+/// strftime, fopen, popen and setvbuf is checked first, in the sandbox and out of it.
+CYBRYD_TEST(LuaJit_InvalidCrtArguments) {
+    LuaJitHost f;
+    CYBRYD_REQUIRE(f.ok);
+    f.hook.verbose = false;
+    const std::string script =
+        "return {\n"
+        "  bad = function()\n"
+        "    for _, format in ipairs({'%Q', '%', '100%', '%-d', '%5Y', '%\\0', 'ok %Y %!', '!%Q', '%Ec', '%#c'}) do\n"
+        "      if pcall(os.date, format) then return format end\n"
+        "      if pcall(os.date, format, 0) then return format end\n"
+        "    end\n"
+        "    return ''\n"
+        "  end,\n"
+        "  uncaught = function() return os.date('%Q') end,\n"
+        "  good = function()\n"
+        "    assert(os.date('!%Y-%m-%d %H:%M:%S', 0) == '1970-01-01 00:00:00')\n"
+        "    assert(os.date('!100%% %j|%y', 86400) == '100% 002|70')\n"
+        "    assert(os.date('') == '' and #os.date() > 0 and #os.date('%c') > 0)\n"
+        "    for c in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ'):gmatch('.') do\n"
+        "      assert(type(os.date('[%' .. c .. ']')) == 'string')\n"
+        "    end\n"
+        "    local t = os.date('!*t', 3600)\n"
+        "    assert(t.year == 1970 and t.hour == 1 and t.isdst == false and os.date('*t').year >= 2026)\n"
+        "    for _, time in ipairs({-1, -1e18, 1e18, 1e300, -1e300, 0/0, 1/0}) do os.date('!%c', time) end\n"
+        "    return true\n"
+        "  end,\n"
+        "  files = function(name)\n"
+        "    for _, mode in ipairs({'', 'Q', 'rw', 'r+x', 'br', 'r,ccs=bogus'}) do\n"
+        "      if pcall(io.open, name, mode) then return 'open ' .. mode end\n"
+        "    end\n"
+        "    for _, mode in ipairs({'', 'Q', 'rw', 'x'}) do\n"
+        "      if pcall(io.popen, 'echo hi', mode) then return 'popen ' .. mode end\n"
+        "    end\n"
+        "    local file = assert(io.open(name, 'w+b'))\n"
+        "    for _, size in ipairs({0, 1, -5, 1e18}) do\n"
+        "      if pcall(file.setvbuf, file, 'full', size) then return 'setvbuf ' .. size end\n"
+        "    end\n"
+        "    assert(file:setvbuf('no') and file:setvbuf('full', 4096) and file:setvbuf('line'))\n"
+        "    assert(file:write('hello') and file:seek('set', 0) and file:read('*a') == 'hello' and file:close())\n"
+        "    assert(io.open(name .. '.missing') == nil and io.open(name, 'rb'):close() and os.remove(name))\n"
+        "    return ''\n"
+        "  end,\n"
+        "}\n";
+    for (const std::string_view profile : {conformance::kSandboxProfile, kNativeProfile}) {
+        const auto h = f.load(profile, "tests/crt.lua", script);
+        CYBRYD_REQUIRE(h.ok());
+        const auto bad = f.invoke(h.value(), "bad");
+        CYBRYD_REQUIRE(bad.ok());
+        CYBRYD_CHECK(bad.value().asStringView().value_or("?") == "");
+        CYBRYD_CHECK(f.invoke(h.value(), "uncaught").failed());
+        CYBRYD_CHECK(f.hook.lastMessage.find("'%Q'") != std::string::npos);
+        CYBRYD_CHECK(asBool(f.invoke(h.value(), "good")));
+        if (profile == kNativeProfile) {
+            const std::string name =
+                (std::filesystem::temp_directory_path() / "cybryd_luajit_crt_arguments.txt").generic_string();
+            const auto files = f.invoke(h.value(), "files", {Variant(std::string_view(name))});
+            CYBRYD_CHECK(files.ok() && files.value().asStringView().value_or("?") == "");
+            if (files.failed() || files.value().asStringView().value_or("?") != "") {
+                std::printf("  files: %s\n", files.ok() ? std::string(files.value().asStringView().value_or("?")).c_str()
+                                                        : f.hook.lastMessage.c_str());
+            }
+        }
+    }
 }
 
 CYBRYD_TEST(LuaJit_FfiFollowsProfile) {

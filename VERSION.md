@@ -2,6 +2,16 @@
 
 Current library version: **0.2.0**, released 2026-12-16.
 
+## Unreleased
+
+Library audit of 2026-12-22.
+
+- **B1 — fixed (LuaJIT): a script can no longer end the process with an argument the C runtime refuses.** On Windows,
+  `os.date("%Q")` did, in the sandbox too; so did `io.open` and `io.popen` with an invalid mode and `file:setvbuf` with
+  an invalid size where `allowFileIo` opens `io`. They are script errors now. `os.date` takes the conversions of C99
+  without the `E` and `O` modifiers, `io.open` the modes `r`, `w`, `a` with `+` and `b` or `t`, `io.popen` `r` or `w`
+  with `b` or `t`, on every platform.
+
 ## 0.2.0 — 2026-12-16
 
 What Cyngine fixed or added in its copy of CyBryd, brought back. Requires CySokl 0.4.0 and CySigyr 0.2.2 (validated
