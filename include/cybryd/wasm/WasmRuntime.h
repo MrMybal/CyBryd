@@ -22,7 +22,8 @@
 //     argument, read as `cy_value`s with `cybryd.arg` (strings, math values). `cybryd.return_value` returns any
 //     value instead of the core result.
 //   - C++ objects are i64 ObjectHandles. The instance holds one reference on each object it has seen, released at
-//     unload (or earlier with cybryd.release). Script-made objects (cybryd.construct) die with their script.
+//     unload (or earlier with cybryd.release), and may use those only: any other handle is refused
+//     (PermissionDenied). Script-made objects (cybryd.construct) die with their script.
 //   - Script functions given to C++ (callables, signal listeners) are function-table indices called back through
 //     the module's export `cy_dispatch(fn, ctx)`, which the guest SDKs provide.
 //

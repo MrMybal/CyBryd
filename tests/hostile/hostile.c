@@ -69,3 +69,19 @@ CY_EXPORT("cut") int32_t cut(cy_object c, uint64_t id) {
     cy_disconnect(cy_signal(cy_type("Counter"), "changed"), c, id);
     return 1;
 }
+
+/* Uses an object by the bits of its handle, in each way the ABI has. */
+CY_EXPORT("probe") int64_t probe(cy_object h, int32_t how) {
+    const cy_ref counter = cy_type("Counter");
+    const cy_value one[1] = {cy_int(1)};
+    const cy_value self[1] = {cy_obj(h)};
+    cy_value out;
+    switch (how) {
+    case 0: cy_get(cy_field(counter, "value"), h, &out); return cy_as_int(out);
+    case 1: cy_set(cy_field(counter, "value"), h, one); return 1;
+    case 2: return cy_as_int(cy_call(cy_method(counter, "add"), h, one, 1));
+    case 3: return cy_as_int(cy_call(cy_method(cy_type("Gate"), "weigh"), 0, self, 1));
+    case 4: connect(h, onChangedLate); return 1;
+    default: cy_disconnect(cy_signal(counter, "changed"), h, 1); return 1;
+    }
+}

@@ -258,7 +258,7 @@ pub fn write(field: Ref, this: Object, value: Value) {
 pub fn construct(ty: Ref) -> Object {
     unsafe { sys::construct(ty) }
 }
-/// Drops the instance's reference on an object early (it is otherwise released when the script unloads).
+/// Gives an object back early (it is otherwise released when the script unloads): not to be used again.
 pub fn release(object: Object) {
     unsafe { sys::release(object) }
 }

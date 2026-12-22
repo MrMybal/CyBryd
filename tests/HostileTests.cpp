@@ -6,6 +6,7 @@
 // The scripts call Gate.act(n), and each test decides what it does:
 //   hostile.*  leave(), leaveAndFail()  act(1), then act(2) or the refused act(9)
 //              cling(c), listen(c), lend(c)  the same with a connection and a function given to C++
+//              probe(bits, how) uses the object of a handle given by its bits (languages that see handles)
 //              tie(c) connects to c.changed and returns the id; cut(c, id) disconnects that id
 //   start.*    code that runs when the script is loaded: gives C++ a function (Gate.keep), makes a Counter and
 //              connects to its signal (act(3)), then calls act(7)
@@ -52,11 +53,13 @@ struct Gate {
         return what;
     }
     static void keep(cysigyr::ScriptFunction<i32(i32)> fn) { gKept = std::move(fn); }
+    static i32 weigh(Counter* c) { return c != nullptr ? c->value : -1; }
 };
 
 } // namespace
 
 CYSIGYR_DECLARE_TYPE_NAME(Gate, "cybryd.tests.Gate");
+CYSIGYR_DECLARE_TYPE_NAME(cybryd::conformance::Counter*, "cybryd.tests.CounterPointer"); // Gate::weigh
 
 namespace {
 
@@ -67,6 +70,7 @@ struct Language {
     std::function<Result<std::unique_ptr<IBrydRuntime>>()> make;
     cysigyr::ScriptSourceKind kind = cysigyr::ScriptSourceKind::TextSource;
     bool starts = true;              ///< a script of it runs code when it is loaded (start.*)
+    [[nodiscard]] bool seesHandles() const { return extension == ".wasm" || extension == ".cs"; } ///< has probe
     [[nodiscard]] bool disconnects() const { return kind != cysigyr::ScriptSourceKind::GraphJson; } ///< has tie and cut
     bool reloadsWhileRunning = true; ///< an interpreted graph refuses: its variables live on in the new version
 
@@ -183,6 +187,8 @@ struct Stage {
                                type.template method<&Gate::act>("act", {"what"})
                                    .flags(cysigyr::MethodFlags::ScriptCallable);
                                type.template method<&Gate::keep>("keep", {"fn"})
+                                   .flags(cysigyr::MethodFlags::ScriptCallable);
+                               type.template method<&Gate::weigh>("weigh", {"counter"})
                                    .flags(cysigyr::MethodFlags::ScriptCallable);
                            })
             .ok();
@@ -516,6 +522,48 @@ CYBRYD_TEST(Hostile_CannotUndoForeignConnections) {
         CYBRYD_CHECK(c.changed.disconnect(engineId));
         s.host.objects().onObjectDestroying(&other);
         s.host.objects().onObjectDestroying(&c);
+    });
+}
+
+// Where a script sees handles as numbers, it reaches the objects it was given and no other: a handle is a slot and a
+// generation, which it can guess.
+CYBRYD_TEST(Hostile_CannotForgeHandles) {
+    forEachLanguage("hostile", [](Stage& s) {
+        if (!s.language.seesHandles()) {
+            return;
+        }
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        Counter secret{};
+        secret.value = 1234;
+        Counter given{};
+        given.value = 7;
+        Binder binder = Binder::forContext(s.host, s.host.contextOf(conformance::kFullProfile).value()).value();
+        const ObjectHandle hidden = binder.wrap(Variant::fromPtr(&secret)).value();
+        const ObjectHandle shown = binder.wrap(Variant::fromPtr(&given)).value();
+        const auto probe = [&](ObjectHandle object, i64 how) {
+            return s.invoke(h, "probe", {Variant(static_cast<i64>(object.bits())), Variant(how)});
+        };
+        for (i64 how = 0; how <= 5; ++how) {
+            const Result<Variant> r = probe(hidden, how);
+            CYBRYD_CHECK(r.failed() && r.status().code() == ErrorCode::PermissionDenied);
+        }
+        CYBRYD_CHECK(secret.value == 1234);
+        CYBRYD_CHECK(secret.changed.listenerCount() == 0);
+
+        // The same calls on an object it was given, until it gives it back.
+        CYBRYD_CHECK(probe(shown, 0).failed());
+        CYBRYD_CHECK(asInt(s.invoke(h, "tie", {Variant::fromPtr(&given)})) > 0);
+        CYBRYD_CHECK(asInt(probe(shown, 0)) == 7);
+        CYBRYD_CHECK(asInt(probe(shown, 3)) == 7);
+        CYBRYD_CHECK(asInt(probe(shown, 2)) == 8);
+        CYBRYD_CHECK(asInt(probe(shown, 1)) == 1);
+        CYBRYD_CHECK(given.value == 1);
+        CYBRYD_CHECK(s.host.scriptHost().unloadScript(h).ok());
+        (void)s.host.objects().release(hidden);
+        (void)s.host.objects().release(shown);
+        s.host.objects().onObjectDestroying(&secret);
+        s.host.objects().onObjectDestroying(&given);
     });
 }
 

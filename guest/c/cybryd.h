@@ -14,7 +14,7 @@
  *   invoke(method, self, args, argc, result)   self = 0 for a static method; result may be 0
  *   get(field, self, result)  set(field, self, value)
  *   construct(type) -> object                  a new object owned by this script
- *   release(object)                            drops this script's reference early (optional)
+ *   release(object)                            gives an object back early (optional): not to be used again
  *   connect(signal, self, fn, ctx) -> id       fn(ctx) is called through the export cy_dispatch
  *   disconnect(signal, self, id)
  *   arg_count() -> n   arg(i, out)             arguments of the current call from the host, as cy_values
@@ -26,7 +26,7 @@
  * "cy_abi_version() -> i32", checked when present. cybryd.c defines both functions.
  *
  * Values cross as cy_value (32 bytes, 8-aligned): kind, flags, then the payload at offset 8. Objects are i64
- * handles (0 = null). Strings from the guest point into linear memory; strings from the host are held by the host
+ * handles (0 = null): only those the host gave to this instance, any other value traps. Strings from the guest point into linear memory; strings from the host are held by the host
  * (flags CY_STRING_HOST, `ptr` is a slot number) until string_take copies them, or until the outermost host call
  * returns.
  *

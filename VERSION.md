@@ -57,6 +57,11 @@ Library audit of 2026-12-22.
   the engine and of other scripts. New SDK class `cybryd/sdk/ConnectionList.h`, the connections of a script, used by all
   the runtimes. Changed (result): `disconnect` with an id the script did not get from this signal of this object raises
   `PermissionDenied`, where an unknown id raised `NotFound`. A `connect` whose object died meanwhile now fails.
+- **B8 — fixed (WebAssembly, C#): a script reaches only the objects it was given.** A handle is a number a module can
+  guess (a slot and a generation), and the runtime accepted any live one: a module could read, write and call objects
+  of the engine or of another mod. `get`, `set`, `invoke`, `connect`, `disconnect` and object arguments now take only
+  the handles the instance holds. Changed (result): any other handle raises `PermissionDenied`, an object the module
+  gave back with `release` included; a host that passed handles as integers must pass the object. ABI unchanged.
 
 ## 0.2.0 — 2026-12-16
 

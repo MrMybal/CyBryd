@@ -15,7 +15,8 @@
 //     throws CyException; uncaught, it fails the host's call with the same error code. The typed bindings of
 //     `cybrydc codegen cs.guest` wrap that API.
 //   - C++ objects are CyObject handles: the script holds one reference on each object it has seen, released at
-//     unload (or earlier with Cy.Release). Script-made objects (Cy.Construct) die with their script.
+//     unload (or earlier with Cy.Release), and may use those only (PermissionDenied otherwise).
+//     Script-made objects (Cy.Construct) die with their script.
 //   - Delegates given to C++ (callables, signal listeners) are invalidated when their script is unloaded or reloaded.
 //   - Debugging: attach a .NET debugger to the process (Visual Studio, VS Code C# extension, Rider); the runtime
 //     has no IScriptDebugHook breakpoints. Scripts compiled with debug information carry an embedded PDB.

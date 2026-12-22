@@ -54,4 +54,20 @@ public static class Script
         Cy.Disconnect(Cy.Signal(Cy.Type("Counter"), "changed"), c, id);
         return 1;
     }
+
+    // Uses an object by the bits of its handle, in each way there is.
+    public static long probe(long bits, long how)
+    {
+        CyRef counter = Cy.Type("Counter");
+        var h = new CyObject(unchecked((ulong)bits));
+        switch (how)
+        {
+            case 0: return Cy.Get(Cy.Field(counter, "value"), h).AsLong();
+            case 1: Cy.Set(Cy.Field(counter, "value"), h, 1); return 1;
+            case 2: return Cy.Call(Cy.Method(counter, "add"), h, 1).AsLong();
+            case 3: return Cy.CallStatic(Cy.Method(Cy.Type("Gate"), "weigh"), Value.Of(h)).AsLong();
+            case 4: return Cy.Connect(Cy.Signal(counter, "changed"), h, Late);
+            default: Cy.Disconnect(Cy.Signal(counter, "changed"), h, 1); return 1;
+        }
+    }
 }

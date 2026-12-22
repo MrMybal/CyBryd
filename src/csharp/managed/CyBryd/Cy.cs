@@ -78,7 +78,7 @@ public static unsafe class Cy
         return new CyObject(bits);
     }
 
-    /// <summary>Drops the script's reference on an object before the script is unloaded.</summary>
+    /// <summary>Gives an object back before the script is unloaded; the script can no longer use it.</summary>
     public static void Release(CyObject obj) => Check(Bridge.Host.Release(obj.Bits));
 
     /// <summary>Connects a script function to a signal; returns the connection id for <see cref="Disconnect"/>.</summary>

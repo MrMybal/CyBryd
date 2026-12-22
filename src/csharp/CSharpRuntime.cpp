@@ -580,6 +580,15 @@ void adopt(InstanceState& st, ObjectHandle handle) {
     }
 }
 
+/// The handle a script gives as bits: null, or one it holds. Handles are guessable (a slot and a generation), so any
+/// other one is refused, whether it names an object or not.
+Result<ObjectHandle> held(const InstanceState& st, u64 bits) {
+    if (bits != 0 && !st.handles.contains(bits)) {
+        return Status(ErrorCode::PermissionDenied, "This object was not given to this script, or it released it");
+    }
+    return ObjectHandle::fromBits(bits);
+}
+
 Result<Variant> makeCallable(InstanceState& st, i64 fn) {
     auto* target = new FunctionTarget{st.script->link.ref(), st.managedId, fn};
     CY_TRY_ASSIGN(ScriptCallable callable, st.script->runtime->tracker().make(st.script->handle, kFunctionOps, target));
@@ -599,11 +608,13 @@ Result<Variant> toVariant(InstanceState& st, const abi::Value& v) {
         }
         return Variant::fromOwnedString(
             std::string_view(reinterpret_cast<const char*>(v.str.bytes), static_cast<usize>(v.str.length)));
-    case Kind::Object:
+    case Kind::Object: {
         if (v.u == 0) {
             return Variant();
         }
-        return binderOf(st).objectArg(ObjectHandle::fromBits(v.u));
+        CY_TRY_ASSIGN(const ObjectHandle handle, held(st, v.u));
+        return binderOf(st).objectArg(handle);
+    }
     case Kind::Function: return makeCallable(st, v.i);
     case Kind::Vec2: return Variant(cysigyr::Vec2f{v.v[0], v.v[1]});
     case Kind::Vec3: return Variant(cysigyr::Vec3f{v.v[0], v.v[1], v.v[2]});
@@ -859,13 +870,13 @@ i32 hostInvoke(u32 method, u64 self, const abi::Value* args, i32 argc, abi::Valu
         if (argc < 0 || static_cast<usize>(argc) > kMaxArgs || (argc > 0 && args == nullptr)) {
             return Status(ErrorCode::InvalidArgument, "Too many arguments");
         }
+        CY_TRY_ASSIGN(const ObjectHandle object, held(st, ref->method->isStatic ? 0 : self));
         std::array<Variant, kMaxArgs> values{};
         for (i32 i = 0; i < argc; ++i) {
             CY_TRY_ASSIGN(values[static_cast<usize>(i)], toVariant(st, args[i]));
         }
         CY_TRY_ASSIGN(const Variant out,
-                      binderOf(st).call(*ref->type, *ref->method,
-                                        ref->method->isStatic ? ObjectHandle{} : ObjectHandle::fromBits(self),
+                      binderOf(st).call(*ref->type, *ref->method, object,
                                         std::span<const Variant>(values.data(), static_cast<usize>(argc))));
         return writeResult(st, out, result);
     });
@@ -874,7 +885,8 @@ i32 hostInvoke(u32 method, u64 self, const abi::Value* args, i32 argc, abi::Valu
 i32 hostGet(u32 field, u64 self, abi::Value* result) noexcept {
     return guarded([&](InstanceState& st) -> Status {
         CY_TRY_ASSIGN(MemberRef * ref, resolve(st, field, RefKind::Field));
-        CY_TRY_ASSIGN(const Variant value, binderOf(st).get(*ref->type, ref->member, ObjectHandle::fromBits(self)));
+        CY_TRY_ASSIGN(const ObjectHandle object, held(st, self));
+        CY_TRY_ASSIGN(const Variant value, binderOf(st).get(*ref->type, ref->member, object));
         return writeResult(st, value, result);
     });
 }
@@ -885,8 +897,9 @@ i32 hostSet(u32 field, u64 self, const abi::Value* value) noexcept {
         if (value == nullptr) {
             return Status(ErrorCode::InvalidArgument, "No value");
         }
+        CY_TRY_ASSIGN(const ObjectHandle object, held(st, self));
         CY_TRY_ASSIGN(const Variant v, toVariant(st, *value));
-        return binderOf(st).set(*ref->type, ref->member, ObjectHandle::fromBits(self), v);
+        return binderOf(st).set(*ref->type, ref->member, object, v);
     });
 }
 
@@ -912,7 +925,7 @@ i32 hostRelease(u64 handle) noexcept {
 i32 hostConnect(u32 signal, u64 selfBits, i64 fn, i64* outId) noexcept {
     return guarded([&](InstanceState& st) -> Status {
         CY_TRY_ASSIGN(MemberRef * ref, resolve(st, signal, RefKind::Signal));
-        const ObjectHandle self = ObjectHandle::fromBits(selfBits);
+        CY_TRY_ASSIGN(const ObjectHandle self, held(st, selfBits));
         CY_TRY_ASSIGN(Variant made, makeCallable(st, fn));
         CY_TRY_ASSIGN(ScriptCallable callable, made.extract<ScriptCallable>());
         Binder& binder = binderOf(st);
@@ -928,7 +941,7 @@ i32 hostConnect(u32 signal, u64 selfBits, i64 fn, i64* outId) noexcept {
 i32 hostDisconnect(u32 signal, u64 selfBits, i64 idValue) noexcept {
     return guarded([&](InstanceState& st) -> Status {
         CY_TRY_ASSIGN(MemberRef * ref, resolve(st, signal, RefKind::Signal));
-        const ObjectHandle self = ObjectHandle::fromBits(selfBits);
+        CY_TRY_ASSIGN(const ObjectHandle self, held(st, selfBits));
         const auto id = static_cast<cysigyr::SignalConnectionId>(idValue);
         Binder& binder = binderOf(st);
         CY_TRY_ASSIGN(const ExposedType* type, binder.typeOf(self));
