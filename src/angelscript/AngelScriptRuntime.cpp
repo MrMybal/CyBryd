@@ -73,12 +73,14 @@ struct Connection {
     cysigyr::SignalConnectionId id = cysigyr::kInvalidSignalConnection;
 };
 
+/// One version of a script: a hot reload makes a new one.
 struct AsScript {
-    ScriptModuleHandle handle;
+    ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
     ContextEngine* ce = nullptr;
     asIScriptModule* module = nullptr;
     std::vector<Connection> connections;
+    bool reloading = false; ///< its next version is starting
 };
 
 /// The AngelScript object of a C++ object: one per ObjectHandle and engine, holding one handle reference.
@@ -274,12 +276,7 @@ public:
         }
         CY_TRY_ASSIGN(ContextEngine* ce, contextEngine(request.context));
         const trace::CallScope traced(trace_.site("load", request.virtualPath));
-        auto script = std::make_unique<AsScript>();
-        script->handle = ScriptModuleHandle(++nextHandle_);
-        script->path = std::string(request.virtualPath);
-        script->ce = ce;
-        CY_TRY_ASSIGN(asIScriptModule* module, build(*ce, *script, request));
-        script->module = module;
+        CY_TRY_ASSIGN(std::unique_ptr<AsScript> script, startNew(*ce, request));
         const ScriptModuleHandle handle = script->handle;
         indexPath(script->path, +1);
         scripts_.emplace(handle.value(), std::move(script));
@@ -295,21 +292,32 @@ public:
         if (request.context != script->ce->context) {
             return Status(ErrorCode::InvalidArgument, "A reload keeps the script's context: unload and load instead");
         }
-        const std::string oldPath = script->path;
+        if (script->reloading) {
+            return Status(ErrorCode::InvalidState, "This AngelScript script is already being reloaded");
+        }
         const trace::CallScope traced(trace_.site("reload", request.virtualPath));
-        script->path = std::string(request.virtualPath);
-        auto module = build(*script->ce, *script, request); // a broken new version keeps the old one
-        if (module.failed()) {
-            script->path = oldPath;
-            return module.status();
+        // The new version starts beside the old one, which goes once the new one is there: a version that does not
+        // compile, or whose global variables fail to initialize, leaves the old one as it was.
+        ContextEngine& ce = *script->ce;
+        script->reloading = true;
+        Result<std::unique_ptr<AsScript>> fresh = startNew(ce, request);
+        const auto it = scripts_.find(handle.value()); // an initializer may have unloaded it
+        if (it != scripts_.end()) {
+            it->second->reloading = false;
         }
-        teardown(*script);
-        script->module = module.value();
-        if (script->path != oldPath) {
-            indexPath(oldPath, -1);
-            indexPath(script->path, +1);
+        if (fresh.failed()) {
+            return fresh.status();
         }
-        collect(*script->ce);
+        if (it == scripts_.end()) {
+            teardown(*fresh.value());
+            collect(ce);
+            return Status(ErrorCode::NotFound, "The AngelScript script was unloaded while its new version started");
+        }
+        teardown(*it->second);
+        indexPath(it->second->path, -1);
+        it->second = std::move(fresh).value();
+        indexPath(it->second->path, +1);
+        collect(ce);
         return Status::success();
     }
 
@@ -516,6 +524,22 @@ private:
     Result<asIScriptModule*> build(ContextEngine& ce, AsScript& script, const cysigyr::ScriptLoadRequest& request);
     Status registerApi(ContextEngine& ce);
 
+    /// A new script (or a new version of one), built. Its handle names its callables and connections.
+    Result<std::unique_ptr<AsScript>> startNew(ContextEngine& ce, const cysigyr::ScriptLoadRequest& request) {
+        auto script = std::make_unique<AsScript>();
+        script->handle = ScriptModuleHandle(++nextHandle_);
+        script->path = std::string(request.virtualPath);
+        script->ce = &ce;
+        Result<asIScriptModule*> module = build(ce, *script, request);
+        if (module.failed()) {
+            teardown(*script); // what the initializers of its global variables did before one failed
+            collect(ce);
+            return module.status();
+        }
+        script->module = module.value();
+        return script;
+    }
+
     /// A finished or failed context call, as a Status (the context is still prepared).
     Status failure(ContextEngine& ce, asIScriptContext* ctx, int code, const std::string& path);
 
@@ -592,7 +616,7 @@ private:
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextEngine>> engines_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, engine still open
-    std::unordered_map<u64, std::unique_ptr<AsScript>> scripts_;
+    std::unordered_map<u64, std::unique_ptr<AsScript>> scripts_; ///< by the handle given when they were loaded
     u64 nextHandle_ = 0;
 
     DebugAdapter debug_{std::string(kRuntimeName)};

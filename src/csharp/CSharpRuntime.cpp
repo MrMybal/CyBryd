@@ -79,10 +79,14 @@ struct Frame {
     std::optional<Variant> result;
 };
 
+/// The id the bridge gave a script instance, known once it is loaded: shared with the functions the script hands to
+/// C++, which its module initializers may already do.
+using ManagedId = std::shared_ptr<std::atomic<i32>>;
+
 /// One managed script instance and everything it obtained from C++.
 struct InstanceState {
     CsScript* script = nullptr;
-    i32 managedId = 0;
+    ManagedId managedId = std::make_shared<std::atomic<i32>>(0);
     std::vector<MemberRef> refs;
     std::unordered_map<std::string, u32> refIndex;
     std::unordered_set<u64> handles; ///< One reference held on each.
@@ -93,20 +97,23 @@ struct InstanceState {
     // State of the current call from C++ (nested calls share it).
     u32 depth = 0;
     Clock::time_point deadline = Clock::time_point::max();
+    bool deadlineAtFirstCall = false; ///< loading: the time limit starts when the module initializers call the host
 };
 
+/// One version of a script: a hot reload makes a new one.
 struct CsScript {
     CSharpRuntime* runtime = nullptr;
-    ScriptModuleHandle handle;
+    ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
     ContextState* cx = nullptr;
     std::unique_ptr<InstanceState> state;
+    bool reloading = false; ///< its next version is starting
 };
 
 struct FunctionTarget {
     CSharpRuntime* runtime = nullptr;
     CsScript* script = nullptr;
-    i32 managedId = 0;
+    ManagedId managedId;
     i64 fn = 0;
 };
 
@@ -135,7 +142,9 @@ Result<Variant> callFunctionTarget(void* target, cysokl::Span<const Variant> arg
 void destroyFunctionTarget(void* target) noexcept {
     auto* t = static_cast<FunctionTarget*>(target);
     if (const abi::ManagedApi* api = gBridge.load(std::memory_order_acquire)) {
-        api->releaseFunction(t->managedId, t->fn);
+        if (const i32 id = t->managedId->load(std::memory_order_acquire); id != 0) {
+            api->releaseFunction(id, t->fn);
+        }
     }
     delete t;
 }
@@ -245,12 +254,7 @@ public:
             return Status(ErrorCode::InvalidState, "The C# runtime is not attached to a BrydHost");
         }
         CY_TRY_ASSIGN(ContextState * cx, context(request.context));
-        auto script = std::make_unique<CsScript>();
-        script->runtime = this;
-        script->handle = ScriptModuleHandle(++nextHandle_);
-        script->path = std::string(request.virtualPath);
-        script->cx = cx;
-        CY_TRY_ASSIGN(script->state, build(*script, request));
+        CY_TRY_ASSIGN(std::unique_ptr<CsScript> script, startNew(*cx, request));
         const ScriptModuleHandle handle = script->handle;
         scripts_.emplace(handle.value(), std::move(script));
         return handle;
@@ -268,17 +272,28 @@ public:
         if (script->state && script->state->depth != 0) {
             return Status(ErrorCode::InvalidState, "A C# script cannot be reloaded while it runs");
         }
-        const std::string oldPath = script->path;
-        script->path = std::string(request.virtualPath);
-        auto state = build(*script, request); // a broken new version keeps the old one
-        if (state.failed()) {
-            script->path = oldPath;
-            return state.status();
+        if (script->reloading) {
+            return Status(ErrorCode::InvalidState, "This C# script is already being reloaded");
         }
-        if (script->state) {
-            teardown(*script->state);
+        // The new version starts beside the old one, which goes once the new one is there: a version that does not
+        // compile, or whose module initializers fail, leaves the old one as it was.
+        script->reloading = true;
+        Result<std::unique_ptr<CsScript>> fresh = startNew(*script->cx, request);
+        const auto it = scripts_.find(handle.value()); // an initializer may have unloaded it
+        if (it != scripts_.end()) {
+            it->second->reloading = false;
         }
-        script->state = std::move(state).value();
+        if (fresh.failed()) {
+            return fresh.status();
+        }
+        if (it == scripts_.end()) {
+            teardown(*fresh.value()->state);
+            return Status(ErrorCode::NotFound, "The C# script was unloaded while its new version started");
+        }
+        if (it->second->state) {
+            teardown(*it->second->state);
+        }
+        it->second = std::move(fresh).value();
         (void)tracker_.prune();
         return Status::success();
     }
@@ -491,9 +506,19 @@ private:
 
     Result<std::unique_ptr<InstanceState>> build(CsScript& script, const cysigyr::ScriptLoadRequest& request);
 
-    /// Releases what a script holds and unloads its managed instance. `invalidateCallables`: also invalidates the
-    /// script's callables (not when a new version failed to load: the old one keeps running).
-    void teardown(InstanceState& st, bool invalidateCallables = true) noexcept {
+    /// A new script (or a new version of one), loaded. Its handle names its callables and connections.
+    Result<std::unique_ptr<CsScript>> startNew(ContextState& cx, const cysigyr::ScriptLoadRequest& request) {
+        auto script = std::make_unique<CsScript>();
+        script->runtime = this;
+        script->handle = ScriptModuleHandle(++nextHandle_);
+        script->path = std::string(request.virtualPath);
+        script->cx = &cx;
+        CY_TRY_ASSIGN(script->state, build(*script, request));
+        return script;
+    }
+
+    /// Releases what a version of a script holds, its callables included, and unloads its managed instance.
+    void teardown(InstanceState& st) noexcept {
         Binder& binder = *st.script->cx->binder;
         for (const Connection& c : st.connections) {
             if (auto type = binder.typeOf(c.object); type.ok()) {
@@ -502,14 +527,11 @@ private:
             (void)host_->objects().release(c.object);
         }
         st.connections.clear();
-        if (invalidateCallables) {
-            (void)tracker_.invalidateModule(st.script->handle);
-        }
-        if (st.managedId != 0) {
+        (void)tracker_.invalidateModule(st.script->handle);
+        if (const i32 id = st.managedId->exchange(0, std::memory_order_acq_rel); id != 0) {
             if (const abi::ManagedApi* api = gBridge.load(std::memory_order_acquire)) {
-                (void)api->unload(st.managedId);
+                (void)api->unload(id);
             }
-            st.managedId = 0;
         }
         for (const u64 bits : st.handles) {
             (void)host_->objects().release(ObjectHandle::fromBits(bits));
@@ -528,7 +550,7 @@ private:
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextState>> contexts_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, state still held
-    std::unordered_map<u64, std::unique_ptr<CsScript>> scripts_;
+    std::unordered_map<u64, std::unique_ptr<CsScript>> scripts_; ///< by the handle given when they were loaded
     u64 nextHandle_ = 0;
 };
 
@@ -700,6 +722,11 @@ i32 guarded(Fn&& body) noexcept {
     }
     Status result;
     try {
+        if (st->deadlineAtFirstCall) {
+            st->deadlineAtFirstCall = false;
+            const u64 limit = st->script->cx->limits.maxExecutionTimeUs;
+            st->deadline = limit != 0 ? Clock::now() + std::chrono::microseconds(limit) : Clock::time_point::max();
+        }
         if (st->deadline != Clock::time_point::max() && Clock::now() > st->deadline) {
             st->script->runtime->limitExceeded("execution time");
             result = Status(ErrorCode::Timeout, "C# script exceeded its execution time limit");
@@ -1021,12 +1048,14 @@ Result<std::unique_ptr<InstanceState>> CSharpRuntime::build(CsScript& script, co
     i32 code = 0;
     {
         Entry entry(*this, script, *st); // module initializers may call the host
+        st->deadline = Clock::time_point::max(); // compiling the source is not the script's time
+        st->deadlineAtFirstCall = true;
         code = api->load(&sink, reinterpret_cast<const u8*>(script.path.data()), static_cast<i32>(script.path.size()),
                          reinterpret_cast<const u8*>(request.payload.data()), static_cast<i32>(request.payload.size()),
                          source ? 1 : 0, &id);
     }
     if (code != 0) {
-        teardown(*st, false);
+        teardown(*st);
         if (code == static_cast<i32>(ErrorCode::InvalidData)) {
             return Status(ErrorCode::InvalidData, "The C# script does not compile or load (see the diagnostics)");
         }
@@ -1035,7 +1064,8 @@ Result<std::unique_ptr<InstanceState>> CSharpRuntime::build(CsScript& script, co
         }
         return managedFailure(code);
     }
-    st->managedId = id;
+    st->deadlineAtFirstCall = false;
+    st->managedId->store(id, std::memory_order_release);
     return st;
 }
 
@@ -1060,13 +1090,14 @@ Result<Variant> CSharpRuntime::invokeExport(ScriptModuleHandle handle, std::stri
         return Status(ErrorCode::NotFound, "Unknown C# script");
     }
     const abi::ManagedApi* api = gBridge.load(std::memory_order_acquire);
-    if (!script->state || script->state->managedId == 0 || api == nullptr) {
+    const i32 id = script->state ? script->state->managedId->load(std::memory_order_acquire) : 0;
+    if (id == 0 || api == nullptr) {
         return Status(ErrorCode::InvalidState, "The C# script did not load");
     }
     InstanceState& st = *script->state;
     const auto* name = reinterpret_cast<const u8*>(exportName.data());
     const auto nameLength = static_cast<i32>(exportName.size());
-    if (api->hasExport(st.managedId, name, nameLength) == 0) {
+    if (api->hasExport(id, name, nameLength) == 0) {
         return Status(ErrorCode::NotFound, "Unknown export");
     }
     Entry entry(*this, *script, st);
@@ -1078,7 +1109,7 @@ Result<Variant> CSharpRuntime::invokeExport(ScriptModuleHandle handle, std::stri
             InstanceState& s;
             ~Pop() { s.frames.pop_back(); }
         } pop{st};
-        return api->invoke(st.managedId, name, nameLength, values.data(), static_cast<i32>(values.size()));
+        return api->invoke(id, name, nameLength, values.data(), static_cast<i32>(values.size()));
     }();
     if (code != 0) {
         return managedFailure(code);
@@ -1090,8 +1121,9 @@ Result<Variant> CSharpRuntime::callFunction(const FunctionTarget& target, cysokl
     std::scoped_lock lock(mutex_);
     CsScript& script = *target.script; // alive: callables are invalidated before their script goes away
     const abi::ManagedApi* api = gBridge.load(std::memory_order_acquire);
-    if (!script.state || script.state->managedId != target.managedId || api == nullptr) {
-        return Status(ErrorCode::InvalidState, "The C# script of this function is gone");
+    const i32 id = target.managedId->load(std::memory_order_acquire);
+    if (id == 0 || !script.state || api == nullptr) {
+        return Status(ErrorCode::InvalidState, "The C# script of this function is gone, or has not started yet");
     }
     InstanceState& st = *script.state;
     Entry entry(*this, script, st);
@@ -1103,7 +1135,7 @@ Result<Variant> CSharpRuntime::callFunction(const FunctionTarget& target, cysokl
             InstanceState& s;
             ~Pop() { s.frames.pop_back(); }
         } pop{st};
-        return api->dispatch(st.managedId, target.fn, values.data(), static_cast<i32>(values.size()));
+        return api->dispatch(id, target.fn, values.data(), static_cast<i32>(values.size()));
     }();
     if (code != 0) {
         return managedFailure(code);

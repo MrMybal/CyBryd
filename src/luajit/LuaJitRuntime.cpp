@@ -67,14 +67,16 @@ struct Connection {
     cysigyr::SignalConnectionId id = cysigyr::kInvalidSignalConnection;
 };
 
+/// One version of a script: a hot reload makes a new one.
 struct LuaScript {
-    ScriptModuleHandle handle;
+    ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
     ContextVm* vm = nullptr;
     int envRef = LUA_NOREF;     ///< the script's global table
     int exportsRef = LUA_NOREF; ///< the table the chunk returned, if any
     bool loaded = false;
     std::vector<Connection> connections;
+    bool reloading = false; ///< its next version is starting
 };
 
 /// One VM per execution context.
@@ -235,15 +237,7 @@ public:
         const trace::CallScope traced(trace_.site("load", request.virtualPath));
         CY_TRY(checkKind(request));
         CY_TRY_ASSIGN(ContextVm* vm, contextVm(request.context));
-        auto script = std::make_unique<LuaScript>();
-        script->handle = ScriptModuleHandle(++nextHandle_);
-        script->path = std::string(request.virtualPath);
-        script->vm = vm;
-        if (Status st = start(*vm, *script, request); st.failed()) {
-            teardown(*script);
-            collect(*vm);
-            return st;
-        }
+        CY_TRY_ASSIGN(std::unique_ptr<LuaScript> script, startNew(*vm, request));
         const ScriptModuleHandle handle = script->handle;
         scripts_.emplace(handle.value(), std::move(script));
         return handle;
@@ -258,15 +252,32 @@ public:
         if (request.context != script->vm->context) {
             return Status(ErrorCode::InvalidArgument, "A reload keeps the script's context: unload and load instead");
         }
+        if (script->reloading) {
+            return Status(ErrorCode::InvalidState, "This LuaJIT script is already being reloaded");
+        }
         const trace::CallScope traced(trace_.site("reload", request.virtualPath));
         CY_TRY(checkKind(request));
-        // A new version that does not compile keeps the old one.
-        CY_TRY(precheck(*script->vm, request));
-        teardown(*script);
-        script->path = std::string(request.virtualPath);
-        const Status st = start(*script->vm, *script, request);
-        collect(*script->vm);
-        return st;
+        // The new version starts beside the old one, which goes once the new one is there: a version that does not
+        // compile, or that fails when its body runs, leaves the old one as it was.
+        ContextVm& vm = *script->vm;
+        script->reloading = true;
+        Result<std::unique_ptr<LuaScript>> fresh = startNew(vm, request);
+        const auto it = scripts_.find(handle.value()); // the body may have unloaded it
+        if (it != scripts_.end()) {
+            it->second->reloading = false;
+        }
+        if (fresh.failed()) {
+            return fresh.status();
+        }
+        if (it == scripts_.end()) {
+            teardown(*fresh.value());
+            collect(vm);
+            return Status(ErrorCode::NotFound, "The LuaJIT script was unloaded while its new version started");
+        }
+        teardown(*it->second);
+        it->second = std::move(fresh).value();
+        collect(vm);
+        return Status::success();
     }
 
     [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
@@ -459,7 +470,20 @@ private:
 
     Result<ContextVm*> contextVm(ScriptContextId context);
     Status start(ContextVm& vm, LuaScript& script, const cysigyr::ScriptLoadRequest& request);
-    Status precheck(ContextVm& vm, const cysigyr::ScriptLoadRequest& request);
+
+    /// A new script (or a new version of one), started. Its handle names its callables and connections.
+    Result<std::unique_ptr<LuaScript>> startNew(ContextVm& vm, const cysigyr::ScriptLoadRequest& request) {
+        auto script = std::make_unique<LuaScript>();
+        script->handle = ScriptModuleHandle(++nextHandle_);
+        script->path = std::string(request.virtualPath);
+        script->vm = &vm;
+        if (Status st = start(vm, *script, request); st.failed()) {
+            teardown(*script);
+            collect(vm);
+            return st;
+        }
+        return script;
+    }
 
     /// The error of a failed protected call, at the top of `L`: reported, popped and turned into a Status.
     Status failure(ContextVm& vm, lua_State* L, int code, std::string_view path, std::string_view kind = "luajit:runtime") {
@@ -585,7 +609,7 @@ private:
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextVm>> vms_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, VM still open
-    std::unordered_map<u64, std::unique_ptr<LuaScript>> scripts_;
+    std::unordered_map<u64, std::unique_ptr<LuaScript>> scripts_; ///< by the handle given when they were loaded
     u64 nextHandle_ = 0;
     trace::SiteCache trace_;
 };
@@ -1618,8 +1642,7 @@ struct ChunkRun {
     LuaScript* script = nullptr;
     const cysigyr::ScriptLoadRequest* request = nullptr;
     std::string chunkname;
-    bool run = true;       ///< false: compile only (reload precheck)
-    int loadStatus = 0;    ///< luaL_loadbufferx's result
+    int loadStatus = 0; ///< luaL_loadbufferx's result
 };
 
 int chunkTrampoline(lua_State* L) {
@@ -1630,9 +1653,6 @@ int chunkTrampoline(lua_State* L) {
                                        run->chunkname.c_str(), binary ? "b" : "t");
     if (run->loadStatus != 0) {
         return lua_error(L);
-    }
-    if (!run->run) {
-        return 0;
     }
     pushEnvironment(L, *run->vm);
     lua_pushvalue(L, -1);
@@ -1716,18 +1736,9 @@ Result<ContextVm*> LuaJitRuntime::contextVm(ScriptContextId context) {
     return raw;
 }
 
-Status LuaJitRuntime::precheck(ContextVm& vm, const cysigyr::ScriptLoadRequest& request) {
-    ChunkRun run{&vm, nullptr, &request, "@" + std::string(request.virtualPath), false};
-    if (const int st = lua_cpcall(vm.L, &guarded<chunkTrampoline>, &run); st != 0) {
-        return failure(vm, vm.L, run.loadStatus != 0 ? run.loadStatus : st, request.virtualPath, "luajit:syntax");
-    }
-    lua_settop(vm.L, 0);
-    return Status::success();
-}
-
 Status LuaJitRuntime::start(ContextVm& vm, LuaScript& script, const cysigyr::ScriptLoadRequest& request) {
     Entry entry(*this, vm, &script);
-    ChunkRun run{&vm, &script, &request, "@" + script.path, true};
+    ChunkRun run{&vm, &script, &request, "@" + script.path};
     const int st = lua_cpcall(vm.L, &guarded<chunkTrampoline>, &run);
     if (st != 0) {
         return failure(vm, vm.L, run.loadStatus != 0 ? run.loadStatus : st, script.path,

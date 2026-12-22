@@ -59,6 +59,7 @@ struct PyScript {
     PyObject* module = nullptr; ///< the script's module (strong reference, GIL)
     bool loaded = false;
     std::vector<Connection> connections;
+    bool reloading = false; ///< its next version is starting
 };
 
 /// What a runtime keeps per execution context (profile): its binder, limits, and the enum classes built for it.
@@ -271,16 +272,8 @@ public:
         CY_TRY(start());
         Gil gil;
         CY_TRY_ASSIGN(ContextState* ctx, contextState(request.context));
-        auto script = std::make_unique<PyScript>();
-        script->handle = ScriptModuleHandle(++nextHandle_);
-        script->path = std::string(request.virtualPath);
-        script->ctx = ctx;
-        warnLimits(*ctx, script->path);
-        if (Status st = run(*script, request); st.failed()) {
-            teardown(*script);
-            collect();
-            return st;
-        }
+        warnLimits(*ctx, std::string(request.virtualPath));
+        CY_TRY_ASSIGN(std::unique_ptr<PyScript> script, runNew(*ctx, request));
         const ScriptModuleHandle handle = script->handle;
         scripts_.emplace(handle.value(), std::move(script));
         return handle;
@@ -295,21 +288,32 @@ public:
         if (request.context != script->ctx->context) {
             return Status(ErrorCode::InvalidArgument, "A reload keeps the script's context: unload and load instead");
         }
+        if (script->reloading) {
+            return Status(ErrorCode::InvalidState, "This Python script is already being reloaded");
+        }
         const trace::CallScope traced(trace_.site("reload", request.virtualPath));
         CY_TRY(checkKind(request));
         Gil gil;
-        // A new version that does not compile keeps the old one.
-        {
-            Ref code(codeOf(request, std::string(request.virtualPath)));
-            if (!code) {
-                return compileFailure(request);
-            }
+        // The new version runs beside the old one, which goes once the new one is there: a version that does not
+        // compile, or that fails when its body runs, leaves the old one as it was.
+        script->reloading = true;
+        Result<std::unique_ptr<PyScript>> fresh = runNew(*script->ctx, request);
+        const auto it = scripts_.find(handle.value()); // the body may have unloaded it
+        if (it != scripts_.end()) {
+            it->second->reloading = false;
         }
-        teardown(*script);
-        script->path = std::string(request.virtualPath);
-        const Status st = run(*script, request);
+        if (fresh.failed()) {
+            return fresh.status();
+        }
+        if (it == scripts_.end()) {
+            teardown(*fresh.value());
+            collect();
+            return Status(ErrorCode::NotFound, "The Python script was unloaded while its new version started");
+        }
+        teardown(*it->second);
+        it->second = std::move(fresh).value();
         collect();
-        return st;
+        return Status::success();
     }
 
     [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
@@ -649,6 +653,20 @@ private:
         return Status::success();
     }
 
+    /// A new script (or a new version of one), its body run. Its handle names its callables and connections.
+    Result<std::unique_ptr<PyScript>> runNew(ContextState& ctx, const cysigyr::ScriptLoadRequest& request) {
+        auto script = std::make_unique<PyScript>();
+        script->handle = ScriptModuleHandle(++nextHandle_);
+        script->path = std::string(request.virtualPath);
+        script->ctx = &ctx;
+        if (Status st = run(*script, request); st.failed()) {
+            teardown(*script);
+            collect();
+            return st;
+        }
+        return script;
+    }
+
     void teardown(PyScript& script) noexcept {
         ContextState& ctx = *script.ctx;
         for (const Connection& c : script.connections) {
@@ -717,7 +735,7 @@ private:
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextState>> contexts_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_;
-    std::unordered_map<u64, std::unique_ptr<PyScript>> scripts_;
+    std::unordered_map<u64, std::unique_ptr<PyScript>> scripts_; ///< by the handle given when they were loaded
     std::unordered_map<u64, PyObject*> objects_; ///< handle bits -> weak reference to its cyngine.Object (GIL)
     u64 nextHandle_ = 0;
     trace::SiteCache trace_;

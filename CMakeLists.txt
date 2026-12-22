@@ -727,6 +727,15 @@ if(CYBRYD_BUILD_TESTS)
                 CYBRYD_ANGELSCRIPT_CONFORMANCE_DIR="${_cybryd_test_src}/tests/conformance/angelscript")
         endif()
     endif()
+    # Hostile scripts (tests/hostile), the same in every language of the build.
+    if(TARGET cybryd_conformance)
+        cybryd_add_test(cybryd_hostile_tests tests/HostileTests.cpp)
+        target_link_libraries(cybryd_hostile_tests PRIVATE CyBryd::Conformance)
+        set_tests_properties(cybryd_hostile_tests PROPERTIES TIMEOUT 300)
+        target_compile_definitions(cybryd_hostile_tests PRIVATE
+            CYBRYD_TEST_HOSTILE_DIR="${_cybryd_test_src}/tests/hostile")
+    endif()
+
     # Language plugins (P5): one test plugin per refusal case, plus the runtime plugins of a shared build.
     set(_cybryd_test_plugins)
     foreach(_v IN ITEMS good bad_abi bad_cybryd bad_cysigyr bad_toolchain small_desc no_name null_desc no_query
@@ -760,7 +769,8 @@ if(CYBRYD_BUILD_TESTS)
     # CPython is started once per process and never finalized (by design, see PythonRuntime.h): LeakSanitizer would
     # report its interpreter state at exit. The suppressions name CPython's library and extension modules only.
     if(CYBRYD_WITH_PYTHON AND CYBRYD_SANITIZE_ADDRESS AND NOT WIN32)
-        foreach(_t IN ITEMS cybryd_conformance_python cybryd_example_python cybryd_plugin_tests cybryd_interop_tests)
+        foreach(_t IN ITEMS cybryd_conformance_python cybryd_example_python cybryd_plugin_tests cybryd_interop_tests
+                            cybryd_hostile_tests)
             if(TEST ${_t})
                 set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT
                     "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan_python.supp")

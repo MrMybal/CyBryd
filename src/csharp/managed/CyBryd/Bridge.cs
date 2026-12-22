@@ -502,7 +502,8 @@ internal static unsafe class Bridge
     /// <summary>Reports an exception that left a script and gives the error code of the failed call.</summary>
     private static int Fail(ScriptInstance script, Exception e)
     {
-        while (e is TargetInvocationException { InnerException: Exception inner })
+        // What failed, not the wrapper .NET puts around it (an exception in an initializer is one of the script's too).
+        while (e is TargetInvocationException or TypeInitializationException && e.InnerException is Exception inner)
         {
             e = inner;
         }

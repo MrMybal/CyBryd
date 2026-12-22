@@ -11,6 +11,15 @@ Library audit of 2026-12-22.
   an invalid size where `allowFileIo` opens `io`. They are script errors now. `os.date` takes the conversions of C99
   without the `E` and `O` modifiers, `io.open` the modes `r`, `w`, `a` with `+` and `b` or `t`, `io.popen` `r` or `w`
   with `b` or `t`, on every platform.
+- **B11 — fixed (Luau, LuaJIT, AngelScript, Python, C#): a new version that fails while it starts no longer takes the
+  old one with it.** A hot reload starts the new version beside the old one, which goes only once the new one is
+  there; what a failed version gave to C++ (functions, connections, objects) goes with it. A new version that starts
+  well keeps the functions and connections it made while starting (AngelScript and C# lost them). Changed (result):
+  reloading a script from the code its own new version runs while starting is refused with `InvalidState`.
+- Fixed with it: an AngelScript script whose global variables fail to initialize leaves nothing behind; a C# script
+  that fails in a module initializer is reported with its own error instead of .NET's `TypeInitializationException`,
+  and the time limit of the profile no longer counts the compilation of the source.
+- New test suite `cybryd_hostile_tests`: the same hostile scripts in every language of the build.
 
 ## 0.2.0 — 2026-12-16
 

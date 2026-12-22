@@ -83,14 +83,16 @@ struct Connection {
     cysigyr::SignalConnectionId id = cysigyr::kInvalidSignalConnection;
 };
 
+/// One version of a script: a hot reload makes a new one.
 struct LuauScript {
-    ScriptModuleHandle handle;
+    ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
     ContextVm* vm = nullptr;
     lua_State* thread = nullptr;
     int threadRef = LUA_NOREF;
     int exportsRef = LUA_NOREF;
     std::vector<Connection> connections;
+    bool reloading = false; ///< its next version is starting
 };
 
 /// One VM per execution context.
@@ -245,15 +247,7 @@ public:
         const trace::CallScope traced(trace_.site("load", request.virtualPath));
         CY_TRY_ASSIGN(const std::string bytecode, bytecodeFor(request));
         CY_TRY_ASSIGN(ContextVm* vm, contextVm(request.context));
-        auto script = std::make_unique<LuauScript>();
-        script->handle = ScriptModuleHandle(++nextHandle_);
-        script->path = std::string(request.virtualPath);
-        script->vm = vm;
-        if (Status st = start(*vm, *script, bytecode); st.failed()) {
-            teardown(*script);
-            collect(*vm);
-            return st;
-        }
+        CY_TRY_ASSIGN(std::unique_ptr<LuauScript> script, startNew(*vm, request.virtualPath, bytecode));
         const ScriptModuleHandle handle = script->handle;
         indexPath(script->path, +1);
         scripts_.emplace(handle.value(), std::move(script));
@@ -269,15 +263,34 @@ public:
         if (request.context != script->vm->context) {
             return Status(ErrorCode::InvalidArgument, "A reload keeps the script's context: unload and load instead");
         }
+        if (script->reloading) {
+            return Status(ErrorCode::InvalidState, "This Luau script is already being reloaded");
+        }
         const trace::CallScope traced(trace_.site("reload", request.virtualPath));
-        CY_TRY_ASSIGN(const std::string bytecode, bytecodeFor(request)); // a broken new version keeps the old one
-        teardown(*script);
-        indexPath(script->path, -1);
-        script->path = std::string(request.virtualPath);
-        indexPath(script->path, +1);
-        const Status st = start(*script->vm, *script, bytecode);
-        collect(*script->vm);
-        return st;
+        CY_TRY_ASSIGN(const std::string bytecode, bytecodeFor(request));
+        // The new version starts beside the old one, which goes once the new one is there: a version that does not
+        // compile, or that fails when its body runs, leaves the old one as it was.
+        ContextVm& vm = *script->vm;
+        script->reloading = true;
+        Result<std::unique_ptr<LuauScript>> fresh = startNew(vm, request.virtualPath, bytecode);
+        const auto it = scripts_.find(handle.value()); // the body may have unloaded it
+        if (it != scripts_.end()) {
+            it->second->reloading = false;
+        }
+        if (fresh.failed()) {
+            return fresh.status();
+        }
+        if (it == scripts_.end()) {
+            teardown(*fresh.value());
+            collect(vm);
+            return Status(ErrorCode::NotFound, "The Luau script was unloaded while its new version started");
+        }
+        teardown(*it->second);
+        indexPath(it->second->path, -1);
+        it->second = std::move(fresh).value();
+        indexPath(it->second->path, +1);
+        collect(vm);
+        return Status::success();
     }
 
     [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
@@ -513,6 +526,20 @@ private:
     Result<ContextVm*> contextVm(ScriptContextId context);
     Status start(ContextVm& vm, LuauScript& script, const std::string& bytecode);
 
+    /// A new script (or a new version of one), started. Its handle names its callables and connections.
+    Result<std::unique_ptr<LuauScript>> startNew(ContextVm& vm, std::string_view path, const std::string& bytecode) {
+        auto script = std::make_unique<LuauScript>();
+        script->handle = ScriptModuleHandle(++nextHandle_);
+        script->path = std::string(path);
+        script->vm = &vm;
+        if (Status st = start(vm, *script, bytecode); st.failed()) {
+            teardown(*script);
+            collect(vm);
+            return st;
+        }
+        return script;
+    }
+
     /// The error of a failed protected call, at the top of `L`: reported, popped and turned into a Status.
     Status failure(ContextVm& vm, lua_State* L, int code, std::string_view path) {
         std::string message = "unknown Luau error";
@@ -635,7 +662,7 @@ private:
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextVm>> vms_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, VM still open
-    std::unordered_map<u64, std::unique_ptr<LuauScript>> scripts_;
+    std::unordered_map<u64, std::unique_ptr<LuauScript>> scripts_; ///< by the handle given when they were loaded
     u64 nextHandle_ = 0;
 
     DebugAdapter debug_;
