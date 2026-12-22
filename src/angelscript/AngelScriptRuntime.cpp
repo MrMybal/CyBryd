@@ -15,6 +15,7 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/DebugAdapter.h"
 #include "cybryd/sdk/Trace.h"
 
@@ -60,8 +61,7 @@ struct Anchor {
 
 struct FunctionTarget {
     std::shared_ptr<Anchor> anchor;
-    ContextEngine* ce = nullptr;
-    AsScript* script = nullptr;
+    ScriptLink<AsScript>::Ref script;
     asIScriptFunction* function = nullptr;
 };
 
@@ -75,6 +75,8 @@ struct Connection {
 
 /// One version of a script: a hot reload makes a new one.
 struct AsScript {
+    explicit AsScript(ScriptMutex mutex) : link(std::move(mutex), *this) {}
+
     ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
     ContextEngine* ce = nullptr;
@@ -83,6 +85,7 @@ struct AsScript {
     bool reloading = false; ///< its next version is starting
     u32 running = 0;        ///< calls from C++ into it in progress
     std::unique_ptr<AsScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
+    ScriptLink<AsScript> link; ///< how the functions it gave C++ reach it
 };
 
 /// The AngelScript object of a C++ object: one per ObjectHandle and engine, holding one handle reference.
@@ -261,7 +264,7 @@ public:
 
     void shutdown() noexcept override {
         debug_.close(); // parked threads abort and release mutex_
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         for (auto& [id, script] : scripts_) {
             drop(std::move(script));
         }
@@ -274,7 +277,7 @@ public:
     }
 
     [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         if (host_ == nullptr) {
             return Status(ErrorCode::InvalidState, "The AngelScript runtime is not attached to a BrydHost");
         }
@@ -288,7 +291,7 @@ public:
     }
 
     [[nodiscard]] Status hotReloadScript(ScriptModuleHandle handle, const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         AsScript* script = find(handle);
         if (script == nullptr) {
             return Status(ErrorCode::NotFound, "Unknown AngelScript script");
@@ -327,7 +330,7 @@ public:
     }
 
     [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const auto it = scripts_.find(handle.value());
         if (it == scripts_.end()) {
             return Status(ErrorCode::NotFound, "Unknown AngelScript script");
@@ -345,7 +348,7 @@ public:
 
     void tick(f32 deltaSeconds) override {
         (void)deltaSeconds;
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         (void)tracker_.prune();
         for (auto& [id, ce] : engines_) {
             dropPendingReleases(*ce);
@@ -361,7 +364,7 @@ public:
     void setLimits(const cysigyr::ScriptLimits& limits) noexcept override { setContextLimits(kDefaultContext, limits); }
 
     void setContextLimits(ScriptContextId context, const cysigyr::ScriptLimits& limits) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         try {
             limits_[context] = limits;
         } catch (...) {
@@ -372,7 +375,7 @@ public:
     }
 
     void clearContextLimits(ScriptContextId context) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         limits_.erase(context);
         if (context != kDefaultContext) {
             try {
@@ -433,7 +436,7 @@ public:
     }
 
     [[nodiscard]] cysigyr::ScriptRuntimeStats stats() const noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         cysigyr::ScriptRuntimeStats s{};
         s.loadedModules = scripts_.size();
         s.totalInvocations = invocations_.load(std::memory_order_relaxed);
@@ -445,11 +448,12 @@ public:
 
     [[nodiscard]] BrydHost& host() const noexcept { return *host_; }
     [[nodiscard]] CallableTracker& tracker() noexcept { return tracker_; }
-    [[nodiscard]] std::recursive_mutex& mutex() const noexcept { return mutex_; }
+    [[nodiscard]] std::recursive_mutex& mutex() const noexcept { return *mutex_; }
+    [[nodiscard]] const ScriptMutex& scriptMutex() const noexcept { return mutex_; }
     [[nodiscard]] bool attached() const noexcept { return host_ != nullptr; }
 
     Result<ContextEngine*> contextEngine(ScriptContextId context);
-    Result<Variant> callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args);
+    Result<Variant> callFunction(AsScript& script, const FunctionTarget& target, cysokl::Span<const Variant> args);
 
     void limitExceeded(ContextEngine& ce, std::string_view reason) noexcept {
         ce.limitHit = true;
@@ -537,7 +541,7 @@ private:
 
     /// A new script (or a new version of one), built. Its handle names its callables and connections.
     Result<std::unique_ptr<AsScript>> startNew(ContextEngine& ce, const cysigyr::ScriptLoadRequest& request) {
-        auto script = std::make_unique<AsScript>();
+        auto script = std::make_unique<AsScript>(mutex_);
         script->handle = ScriptModuleHandle(++nextHandle_);
         script->path = std::string(request.virtualPath);
         script->ce = &ce;
@@ -663,7 +667,7 @@ private:
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
     std::atomic<u64> violations_{0};
-    mutable std::recursive_mutex mutex_; // scripts call back into C++, which may call scripts again
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); // scripts call back into C++, which may call scripts again
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextEngine>> engines_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, engine still open
@@ -901,7 +905,7 @@ Result<Variant> makeCallable(ContextEngine& ce, asIScriptFunction* function) {
         return Status(ErrorCode::InvalidState, "No script owns this function");
     }
     function->AddRef();
-    auto* target = new FunctionTarget{ce.anchor, &ce, ce.current, function};
+    auto* target = new FunctionTarget{ce.anchor, ce.current->link.ref(), function};
     CY_TRY_ASSIGN(ScriptCallable callable, ce.runtime->tracker().make(ce.current->handle, kFunctionOps, target));
     return Variant(std::move(callable));
 }
@@ -1653,7 +1657,7 @@ Result<Variant> AngelScriptRuntime::invokeFunction(ContextEngine& ce, AsScript& 
 
 Result<Variant> AngelScriptRuntime::invokeExport(ScriptModuleHandle handle, std::string_view exportName,
                                                  cysokl::Span<const Variant> args) {
-    std::scoped_lock lock(mutex_);
+    std::scoped_lock lock(*mutex_);
     AsScript* script = find(handle);
     if (script == nullptr) {
         return Status(ErrorCode::NotFound, "Unknown AngelScript script");
@@ -1672,13 +1676,12 @@ Result<Variant> AngelScriptRuntime::invokeExport(ScriptModuleHandle handle, std:
     return invokeFunction(ce, *script, function, args);
 }
 
-Result<Variant> AngelScriptRuntime::callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args) {
-    std::scoped_lock lock(mutex_);
-    AsScript& script = *target.script; // alive: callables are invalidated before their script goes away
-    if (script.module == nullptr || target.ce->engine == nullptr) {
+Result<Variant> AngelScriptRuntime::callFunction(AsScript& script, const FunctionTarget& target,
+                                                 cysokl::Span<const Variant> args) {
+    ContextEngine& ce = *script.ce;
+    if (script.module == nullptr || ce.engine == nullptr) {
         return Status(ErrorCode::InvalidState, "The AngelScript script of this function is gone");
     }
-    ContextEngine& ce = *target.ce;
     const trace::CallScope traced(siteOf(script, target.function));
     Entry entry(*this, ce, script);
     return invokeFunction(ce, script, target.function, args);
@@ -2067,7 +2070,9 @@ Result<cysigyr::ScriptDebugVariable> AngelScriptRuntime::evaluate(u64 frameId, s
 Result<Variant> callFunctionTarget(void* target, cysokl::Span<const Variant> args) noexcept {
     const auto* t = static_cast<const FunctionTarget*>(target);
     try {
-        return t->ce->runtime->callFunction(*t, args);
+        return t->script.use("The AngelScript script of this function is gone", [&](AsScript& script) {
+            return script.ce->runtime->callFunction(script, *t, args);
+        });
     } catch (...) {
         return Status(ErrorCode::Internal, "AngelScript function call failed");
     }
@@ -2097,7 +2102,7 @@ public:
             ContextEngine* ce;
             ~Reset() { ce->collector = nullptr; }
         } reset{ce};
-        AsScript scratch{};
+        AsScript scratch(runtime_.scriptMutex());
         scratch.path = std::string(input.virtualPath);
         scratch.ce = ce;
         cysigyr::ScriptLoadRequest request{};

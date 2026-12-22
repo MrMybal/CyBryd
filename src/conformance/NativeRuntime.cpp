@@ -8,6 +8,7 @@
 
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ScriptLink.h"
 
 #include <array>
 #include <atomic>
@@ -15,6 +16,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -46,12 +48,17 @@ struct ProgramDef {
 
 // --- Script functions handed to C++ ------------------------------------------------------------------------
 
+using FunctionBody = std::function<Result<Variant>(NativeScript&, Args)>;
+
 struct NativeFunction {
-    std::function<Result<Variant>(Args)> fn;
+    ScriptLink<NativeScript>::Ref script;
+    FunctionBody fn;
 };
 
 Result<Variant> callNativeFunction(void* target, cysokl::Span<const Variant> args) noexcept {
-    return static_cast<NativeFunction*>(target)->fn(Args(args.data(), args.size()));
+    const auto* t = static_cast<const NativeFunction*>(target);
+    return t->script.use("The native script of this function is gone",
+                         [&](NativeScript& script) { return t->fn(script, Args(args.data(), args.size())); });
 }
 
 void destroyNativeFunction(void* target) noexcept { delete static_cast<NativeFunction*>(target); }
@@ -65,9 +72,12 @@ constexpr cysigyr::ScriptCallableOps kNativeFunctionOps{&callNativeFunction, &de
 
 class NativeScript {
 public:
-    NativeScript(BrydHost& host, CallableTracker& tracker, ScriptModuleHandle handle, const ProgramDef& program,
-                 Binder binder) noexcept
-        : host_(host), tracker_(tracker), handle_(handle), program_(&program), binder_(std::move(binder)) {}
+    NativeScript(BrydHost& host, CallableTracker& tracker, ScriptMutex mutex, ScriptModuleHandle handle,
+                 const ProgramDef& program, Binder binder)
+        : host_(host), tracker_(tracker), mutex_(std::move(mutex)), handle_(handle), program_(&program),
+          binder_(std::move(binder)) {
+        link_.emplace(mutex_, *this);
+    }
 
     NativeScript(const NativeScript&) = delete;
     NativeScript& operator=(const NativeScript&) = delete;
@@ -77,8 +87,9 @@ public:
     [[nodiscard]] Binder& binder() noexcept { return binder_; }
 
     /// New code (hot reload): the old state is released first.
-    void reset(const ProgramDef& program, Binder binder) noexcept {
+    void reset(const ProgramDef& program, Binder binder) {
         teardown();
+        link_.emplace(mutex_, *this); // the old code's functions no longer reach the script
         program_ = &program;
         binder_ = std::move(binder);
     }
@@ -120,8 +131,8 @@ public:
         return binder_.set(*type, field, self, value);
     }
 
-    Result<ScriptCallable> function(std::function<Result<Variant>(Args)> fn) {
-        auto* target = new NativeFunction{std::move(fn)};
+    Result<ScriptCallable> function(FunctionBody fn) {
+        auto* target = new NativeFunction{link_->ref(), std::move(fn)};
         return tracker_.make(handle_, kNativeFunctionOps, target); // destroys target on failure
     }
 
@@ -178,11 +189,13 @@ private:
 
     BrydHost& host_;
     CallableTracker& tracker_;
+    ScriptMutex mutex_;
     ScriptModuleHandle handle_;
     const ProgramDef* program_ = nullptr;
     Binder binder_;
     std::vector<ObjectHandle> handles_;
     std::vector<Connection> connections_;
+    std::optional<ScriptLink<NativeScript>> link_; ///< how the functions it gave C++ reach it
 };
 
 // --- Programs --------------------------------------------------------------------------------------------------
@@ -276,7 +289,7 @@ constexpr std::array kInheritance{
               }},
 };
 
-Result<Variant> plusOne(Args args) {
+Result<Variant> plusOne(NativeScript&, Args args) {
     if (args.empty()) {
         return Status(ErrorCode::InvalidArgument, "Missing argument");
     }
@@ -284,7 +297,7 @@ Result<Variant> plusOne(Args args) {
     return Variant(x + 1);
 }
 
-Result<Variant> timesTwo(Args args) {
+Result<Variant> timesTwo(NativeScript&, Args args) {
     if (args.empty()) {
         return Status(ErrorCode::InvalidArgument, "Missing argument");
     }
@@ -320,10 +333,9 @@ constexpr std::array kHotReloadV2{
 constexpr std::array kSignalBind{
     ExportDef{"bind", +[](NativeScript& s, Args args) -> Result<Variant> {
                   CY_TRY_ASSIGN(const ObjectHandle c, argObject(s, args, 0));
-                  NativeScript* self = &s; // the callable is invalidated before the script state goes away
-                  CY_TRY_ASSIGN(ScriptCallable fn, s.function([self](Args a) -> Result<Variant> {
+                  CY_TRY_ASSIGN(ScriptCallable fn, s.function([](NativeScript& self, Args a) -> Result<Variant> {
                       if (!a.empty()) {
-                          self->values["last"] = a[0];
+                          self.values["last"] = a[0];
                       }
                       return Variant();
                   }));
@@ -452,28 +464,27 @@ public:
     }
 
     void shutdown() noexcept override {
+        std::scoped_lock lock(*mutex_);
         std::unordered_map<u64, std::unique_ptr<NativeScript>> scripts;
-        {
-            std::scoped_lock lock(mutex_);
-            scripts.swap(scripts_);
-        }
-        scripts.clear(); // tears every script down outside the lock
+        scripts.swap(scripts_);
+        scripts.clear();
         (void)tracker_.invalidateAll();
     }
 
     [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
         CY_TRY_ASSIGN(const ProgramDef* program, parse(request));
         CY_TRY_ASSIGN(Binder binder, Binder::forContext(*host_, request.context));
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const ScriptModuleHandle handle(++nextHandle_);
-        scripts_.emplace(handle.value(), std::make_unique<NativeScript>(*host_, tracker_, handle, *program, std::move(binder)));
+        scripts_.emplace(handle.value(), std::make_unique<NativeScript>(*host_, tracker_, mutex_, handle, *program,
+                                                                        std::move(binder)));
         return handle;
     }
 
     [[nodiscard]] Status hotReloadScript(ScriptModuleHandle handle, const cysigyr::ScriptLoadRequest& request) override {
         CY_TRY_ASSIGN(const ProgramDef* program, parse(request)); // a broken new version keeps the old one
         CY_TRY_ASSIGN(Binder binder, Binder::forContext(*host_, request.context));
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         NativeScript* script = findLocked(handle);
         if (script == nullptr) {
             return Status(ErrorCode::NotFound, "Unknown native script");
@@ -483,17 +494,13 @@ public:
     }
 
     [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
-        std::unique_ptr<NativeScript> script;
-        {
-            std::scoped_lock lock(mutex_);
-            const auto it = scripts_.find(handle.value());
-            if (it == scripts_.end()) {
-                return Status(ErrorCode::NotFound, "Unknown native script");
-            }
-            script = std::move(it->second);
-            scripts_.erase(it);
+        std::scoped_lock lock(*mutex_);
+        const auto it = scripts_.find(handle.value());
+        if (it == scripts_.end()) {
+            return Status(ErrorCode::NotFound, "Unknown native script");
         }
-        script.reset(); // teardown outside the lock
+        const std::unique_ptr<NativeScript> script = std::move(it->second); // released last, once out of the table
+        scripts_.erase(it);
         return Status::success();
     }
 
@@ -504,7 +511,7 @@ public:
 
     [[nodiscard]] Result<Variant> invokeExport(ScriptModuleHandle handle, std::string_view exportName,
                                                cysokl::Span<const Variant> args) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         NativeScript* script = findLocked(handle);
         if (script == nullptr) {
             return Status(ErrorCode::NotFound, "Unknown native script");
@@ -538,7 +545,7 @@ public:
     [[nodiscard]] cysigyr::ScriptRuntimeStats stats() const noexcept override {
         cysigyr::ScriptRuntimeStats s{};
         {
-            std::scoped_lock lock(mutex_);
+            std::scoped_lock lock(*mutex_);
             s.loadedModules = scripts_.size();
         }
         s.totalInvocations = invocations_.load(std::memory_order_relaxed);
@@ -588,7 +595,8 @@ private:
     CallableTracker tracker_;
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
-    mutable std::recursive_mutex mutex_; // exports may call back into the runtime (callables, nested loads)
+    // Exports may call back into the runtime (callables, nested loads).
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>();
     std::unordered_map<u64, std::unique_ptr<NativeScript>> scripts_;
     u64 nextHandle_ = 0;
 };

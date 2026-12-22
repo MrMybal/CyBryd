@@ -17,6 +17,7 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ScriptLink.h"
 
 #include <algorithm>
 #include <array>
@@ -103,6 +104,8 @@ struct InstanceState {
 
 /// One version of a script: a hot reload makes a new one.
 struct CsScript {
+    explicit CsScript(ScriptMutex mutex) : link(std::move(mutex), *this) {}
+
     CSharpRuntime* runtime = nullptr;
     ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
@@ -110,11 +113,11 @@ struct CsScript {
     std::unique_ptr<InstanceState> state;
     bool reloading = false; ///< its next version is starting
     std::unique_ptr<CsScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
+    ScriptLink<CsScript> link; ///< how the functions it gave C++ reach it
 };
 
 struct FunctionTarget {
-    CSharpRuntime* runtime = nullptr;
-    CsScript* script = nullptr;
+    ScriptLink<CsScript>::Ref script;
     ManagedId managedId;
     i64 fn = 0;
 };
@@ -239,7 +242,7 @@ public:
     }
 
     void shutdown() noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         for (auto& [id, script] : scripts_) {
             drop(std::move(script));
         }
@@ -249,7 +252,7 @@ public:
     }
 
     [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         if (host_ == nullptr) {
             return Status(ErrorCode::InvalidState, "The C# runtime is not attached to a BrydHost");
         }
@@ -261,7 +264,7 @@ public:
     }
 
     [[nodiscard]] Status hotReloadScript(ScriptModuleHandle handle, const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         CsScript* script = find(handle);
         if (script == nullptr) {
             return Status(ErrorCode::NotFound, "Unknown C# script");
@@ -292,7 +295,7 @@ public:
     }
 
     [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const auto it = scripts_.find(handle.value());
         if (it == scripts_.end()) {
             return Status(ErrorCode::NotFound, "Unknown C# script");
@@ -305,7 +308,7 @@ public:
 
     void tick(f32 deltaSeconds) override {
         (void)deltaSeconds;
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         (void)tracker_.prune();
     }
 
@@ -315,7 +318,7 @@ public:
     void setLimits(const cysigyr::ScriptLimits& limits) noexcept override { setContextLimits(kDefaultContext, limits); }
 
     void setContextLimits(ScriptContextId context, const cysigyr::ScriptLimits& limits) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         try {
             limits_[context] = limits;
         } catch (...) {
@@ -326,7 +329,7 @@ public:
     }
 
     void clearContextLimits(ScriptContextId context) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         limits_.erase(context);
         if (context != kDefaultContext) {
             try {
@@ -346,7 +349,7 @@ public:
     }
 
     [[nodiscard]] cysigyr::ScriptRuntimeStats stats() const noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         cysigyr::ScriptRuntimeStats s{};
         s.loadedModules = scripts_.size();
         s.totalInvocations = invocations_.load(std::memory_order_relaxed);
@@ -358,7 +361,7 @@ public:
 
     [[nodiscard]] BrydHost& host() const noexcept { return *host_; }
     [[nodiscard]] CallableTracker& tracker() noexcept { return tracker_; }
-    [[nodiscard]] std::recursive_mutex& mutex() const noexcept { return mutex_; }
+    [[nodiscard]] std::recursive_mutex& mutex() const noexcept { return *mutex_; }
 
     /// The bridge, starting .NET on first use; nullptr (and the reason in `why`) when it cannot start.
     const abi::ManagedApi* bridge(std::string* why = nullptr) {
@@ -404,7 +407,7 @@ public:
         }
     }
 
-    Result<Variant> callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args);
+    Result<Variant> callFunction(CsScript& script, const FunctionTarget& target, cysokl::Span<const Variant> args);
 
     /// One call from C++ into a script: makes its state the thread's current one. The outermost refreshes the API
     /// and starts the time limit.
@@ -498,7 +501,7 @@ private:
 
     /// A new script (or a new version of one), loaded. Its handle names its callables and connections.
     Result<std::unique_ptr<CsScript>> startNew(ContextState& cx, const cysigyr::ScriptLoadRequest& request) {
-        auto script = std::make_unique<CsScript>();
+        auto script = std::make_unique<CsScript>(mutex_);
         script->runtime = this;
         script->handle = ScriptModuleHandle(++nextHandle_);
         script->path = std::string(request.virtualPath);
@@ -567,7 +570,7 @@ private:
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
     std::atomic<u64> violations_{0};
-    mutable std::recursive_mutex mutex_; // scripts call back into C++, which may call scripts again
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); // scripts call back into C++, which may call scripts again
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextState>> contexts_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, state still held
@@ -588,7 +591,7 @@ void adopt(InstanceState& st, ObjectHandle handle) {
 }
 
 Result<Variant> makeCallable(InstanceState& st, i64 fn) {
-    auto* target = new FunctionTarget{st.script->runtime, st.script, st.managedId, fn};
+    auto* target = new FunctionTarget{st.script->link.ref(), st.managedId, fn};
     CY_TRY_ASSIGN(ScriptCallable callable, st.script->runtime->tracker().make(st.script->handle, kFunctionOps, target));
     return Variant(std::move(callable));
 }
@@ -1105,7 +1108,7 @@ Result<std::vector<abi::Value>> CSharpRuntime::toManaged(InstanceState& st, cyso
 
 Result<Variant> CSharpRuntime::invokeExport(ScriptModuleHandle handle, std::string_view exportName,
                                             cysokl::Span<const Variant> args) {
-    std::scoped_lock lock(mutex_);
+    std::scoped_lock lock(*mutex_);
     CsScript* script = find(handle);
     if (script == nullptr) {
         return Status(ErrorCode::NotFound, "Unknown C# script");
@@ -1138,9 +1141,7 @@ Result<Variant> CSharpRuntime::invokeExport(ScriptModuleHandle handle, std::stri
     return frame.result ? std::move(*frame.result) : Variant();
 }
 
-Result<Variant> CSharpRuntime::callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args) {
-    std::scoped_lock lock(mutex_);
-    CsScript& script = *target.script; // alive: callables are invalidated before their script goes away
+Result<Variant> CSharpRuntime::callFunction(CsScript& script, const FunctionTarget& target, cysokl::Span<const Variant> args) {
     const abi::ManagedApi* api = gBridge.load(std::memory_order_acquire);
     const i32 id = target.managedId->load(std::memory_order_acquire);
     if (id == 0 || !script.state || api == nullptr) {
@@ -1167,7 +1168,9 @@ Result<Variant> CSharpRuntime::callFunction(const FunctionTarget& target, cysokl
 Result<Variant> callFunctionTarget(void* target, cysokl::Span<const Variant> args) noexcept {
     const auto* t = static_cast<const FunctionTarget*>(target);
     try {
-        return t->runtime->callFunction(*t, args);
+        return t->script.use("The C# script of this function is gone", [&](CsScript& script) {
+            return script.runtime->callFunction(script, *t, args);
+        });
     } catch (...) {
         return Status(ErrorCode::Internal, "C# function call failed");
     }

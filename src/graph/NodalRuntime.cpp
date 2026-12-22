@@ -16,6 +16,7 @@
 #include "cybryd/graph/Palette.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/DebugAdapter.h"
 #include "cybryd/sdk/Trace.h"
 
@@ -298,7 +299,7 @@ struct GraphScript {
 class NodalRuntime;
 
 struct FunctionTarget {
-    NodalRuntime* runtime = nullptr;
+    ScriptLink<NodalRuntime>::Ref runtime;
     u64 script = 0;
     u32 function = 0;
     u64 generation = 0;
@@ -343,6 +344,7 @@ public:
     void attach(BrydHost& host) noexcept override {
         host_ = &host;
         compiler_ = createGraphCompiler(host);
+        link_.emplace(mutex_, *this);
     }
     [[nodiscard]] IScriptCompiler* compiler() noexcept override { return compiler_.get(); }
     [[nodiscard]] const ICodegenTarget* codegen() const noexcept override { return &paletteTarget(); }
@@ -365,7 +367,7 @@ public:
 
     void shutdown() noexcept override {
         debug_.close(); // a thread parked at a breakpoint holds the lock: release it first
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         for (auto& [id, script] : scripts_) {
             drop(std::move(script));
         }
@@ -379,12 +381,13 @@ public:
 #endif
         inner_.clear();
         budgets_.clear();
+        link_.reset(); // a call that waits for the lock finds the runtime gone
         std::scoped_lock index(indexMutex_);
         nodeIndex_.clear();
     }
 
     [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const trace::CallScope traced(trace_.site("load", request.virtualPath));
         CY_TRY_ASSIGN(Prepared prepared, prepare(request));
         auto script = std::make_unique<GraphScript>();
@@ -407,7 +410,7 @@ public:
     }
 
     [[nodiscard]] Status hotReloadScript(ScriptModuleHandle handle, const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         GraphScript* s = find(handle);
         if (s == nullptr) {
             return Status(ErrorCode::NotFound, "Unknown graph");
@@ -435,7 +438,7 @@ public:
     }
 
     [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const auto it = scripts_.find(handle.value());
         if (it == scripts_.end()) {
             return Status(ErrorCode::NotFound, "Unknown graph");
@@ -452,7 +455,7 @@ public:
 
     void tick(f32 deltaSeconds) override {
         {
-            std::scoped_lock lock(mutex_);
+            std::scoped_lock lock(*mutex_);
             (void)tracker_.prune();
 #if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
             if (luau_ != nullptr) {
@@ -469,7 +472,7 @@ public:
 
     [[nodiscard]] Result<Variant> invokeExport(ScriptModuleHandle handle, std::string_view exportName,
                                                cysokl::Span<const Variant> args) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         GraphScript* s = find(handle);
         if (s == nullptr) {
             return Status(ErrorCode::NotFound, "Unknown graph");
@@ -492,7 +495,7 @@ public:
     }
 
     void setLimits(const cysigyr::ScriptLimits& limits) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         limits_[kDefaultContext] = limits;
 #if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
         if (luau_ != nullptr) {
@@ -502,7 +505,7 @@ public:
     }
 
     void setContextLimits(ScriptContextId context, const cysigyr::ScriptLimits& limits) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         limits_[context] = limits;
 #if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
         if (luau_ != nullptr) {
@@ -512,7 +515,7 @@ public:
     }
 
     void clearContextLimits(ScriptContextId context) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         if (context != kDefaultContext) {
             limits_.erase(context);
             if (const auto it = budgets_.find(context); it != budgets_.end() && it->second.depth == 0) {
@@ -576,7 +579,7 @@ public:
     void onModuleUnregistered(ModuleId moduleId) noexcept override {
         // Interpreted graphs rebuild their program against the new surface on their next call.
 #if defined(CYBRYD_GRAPH_HAS_LUAU) && CYBRYD_GRAPH_HAS_LUAU
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         if (luau_ != nullptr) {
             luau_->onModuleUnregistered(moduleId);
         }
@@ -588,7 +591,7 @@ public:
     [[nodiscard]] cysigyr::ScriptRuntimeStats stats() const noexcept override {
         cysigyr::ScriptRuntimeStats s{};
         {
-            std::scoped_lock lock(mutex_);
+            std::scoped_lock lock(*mutex_);
             s.loadedModules = scripts_.size();
         }
         s.totalInvocations = invocations_.load(std::memory_order_relaxed);
@@ -599,7 +602,7 @@ public:
     // --- INodalRuntime ------------------------------------------------------------------------------------------
 
     [[nodiscard]] Result<Execution> execution(ScriptModuleHandle handle) const override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const auto it = scripts_.find(handle.value());
         if (it == scripts_.end()) {
             return Status(ErrorCode::NotFound, "Unknown graph");
@@ -608,7 +611,7 @@ public:
     }
 
     [[nodiscard]] Status setExecution(ScriptModuleHandle handle, Execution mode) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         GraphScript* s = find(handle);
         if (s == nullptr) {
             return Status(ErrorCode::NotFound, "Unknown graph");
@@ -784,7 +787,7 @@ public:
         }
         ScriptCallable& c = s.callables[function];
         if (c.isNull() || !c.isValid()) {
-            auto* target = new FunctionTarget{this, s.handle.value(), function, s.generation};
+            auto* target = new FunctionTarget{link_->ref(), s.handle.value(), function, s.generation};
             CY_TRY_ASSIGN(c, tracker_.make(s.handle, kFunctionOps, target)); // destroys target on failure
         }
         return c;
@@ -799,8 +802,8 @@ public:
         return Status::success();
     }
 
+    /// Under the lock (see callTarget).
     Result<Variant> callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args) {
-        std::scoped_lock lock(mutex_);
         GraphScript* s = find(ScriptModuleHandle(target.script));
         if (s == nullptr) {
             s = findRunning(target.script); // unloaded, but its last call is not over
@@ -1215,7 +1218,9 @@ private:
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
     std::atomic<u64> violations_{0};
-    mutable std::recursive_mutex mutex_; // graphs call C++, which may call back (callables, nested loads)
+    // Graphs call C++, which may call back (callables, nested loads).
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>();
+    std::optional<ScriptLink<NodalRuntime>> link_; ///< how the functions graphs gave C++ reach the runtime
     std::unordered_map<u64, std::unique_ptr<GraphScript>> scripts_;
     u64 nextHandle_ = 0;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
@@ -1902,7 +1907,8 @@ Result<cysigyr::ScriptDebugVariable> NodalRuntime::evaluate(u64 frameId, std::st
 
 Result<Variant> callTarget(void* target, cysokl::Span<const Variant> args) noexcept {
     const auto* t = static_cast<const FunctionTarget*>(target);
-    return t->runtime->callFunction(*t, args);
+    return t->runtime.use("The graph runtime of this function is gone",
+                          [&](NodalRuntime& runtime) { return runtime.callFunction(*t, args); });
 }
 
 void MappingHook::onDiagnostic(const cysigyr::ScriptDiagnostic& diagnostic) noexcept { runtime_.innerDiagnostic(diagnostic); }

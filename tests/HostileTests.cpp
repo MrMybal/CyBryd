@@ -15,12 +15,16 @@
 #include "cybryd/CyBryd.h"
 #include "cybryd/conformance/Fixtures.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace cybryd;
@@ -194,6 +198,13 @@ struct Stage {
             return {};
         }
         return h.value();
+    }
+
+    /// For the tests that make a script wait on purpose: the time it waits counts as its own.
+    void withoutTimeLimit() {
+        cysigyr::ScriptLimits limits = cysigyr::ScriptLimits::trustedGameplay();
+        limits.maxExecutionTimeUs = 0;
+        host.scriptHost().setContextLimits(host.contextOf(conformance::kFullProfile).value(), limits);
     }
 
     Result<Variant> invoke(cysigyr::HostScriptHandle h, std::string_view name, std::initializer_list<Variant> args = {}) {
@@ -408,6 +419,47 @@ CYBRYD_TEST(Hostile_UnloadedInANestedCall) {
         CYBRYD_CHECK(after == 3);
         CYBRYD_CHECK(gone(s.invoke(h, "leave")));
         s.host.tick(0.0f);
+    });
+}
+
+// Another thread calls a function of the script while the script runs, so it waits; the script is unloaded meanwhile.
+// The call that waited finds the script gone, whether the runtime is still there or not.
+CYBRYD_TEST(Hostile_UnloadedWhileAnotherThreadCalls) {
+    forEachLanguage("hostile", [](Stage& s) {
+        s.withoutTimeLimit();
+        for (const bool shutdown : {false, true}) {
+            Counter c{};
+            const cysigyr::HostScriptHandle h = s.load();
+            CYBRYD_REQUIRE(h.isValid());
+            CYBRYD_REQUIRE(s.invoke(h, "lend", {Variant::fromPtr(&c)}).ok());
+            const auto lent = c.stored; // this thread's own reference on the script's function
+            std::atomic<bool> calling{false};
+            std::optional<Result<i32>> late;
+            std::thread other;
+            gAct = [&](i32 what) {
+                if (what != 1 || other.joinable()) {
+                    return Status::success();
+                }
+                other = std::thread([&] {
+                    calling = true;
+                    late.emplace(lent(1));
+                });
+                while (!calling) {
+                    std::this_thread::yield();
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(30)); // it is waiting for the script by now
+                return s.host.scriptHost().unloadScript(h);
+            };
+            CYBRYD_CHECK(asInt(s.invoke(h, "leave")) == 5);
+            if (shutdown) {
+                s.host.scriptHost().setDebugHook(nullptr);
+                s.host.shutdown();
+            }
+            CYBRYD_REQUIRE(other.joinable());
+            other.join();
+            CYBRYD_CHECK(late && late->failed() && late->status().code() == ErrorCode::InvalidState);
+            CYBRYD_CHECK(lent(1).failed());
+        }
     });
 }
 

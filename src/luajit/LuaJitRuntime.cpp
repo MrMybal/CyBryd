@@ -9,6 +9,7 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/Trace.h"
 
 #include <algorithm>
@@ -55,8 +56,7 @@ struct Anchor {
 
 struct LuaFunctionTarget {
     std::shared_ptr<Anchor> anchor;
-    ContextVm* vm = nullptr;
-    LuaScript* script = nullptr;
+    ScriptLink<LuaScript>::Ref script;
     int ref = LUA_NOREF;
 };
 
@@ -69,6 +69,8 @@ struct Connection {
 
 /// One version of a script: a hot reload makes a new one.
 struct LuaScript {
+    explicit LuaScript(ScriptMutex mutex) : link(std::move(mutex), *this) {}
+
     ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
     ContextVm* vm = nullptr;
@@ -79,6 +81,7 @@ struct LuaScript {
     bool reloading = false; ///< its next version is starting
     u32 running = 0;        ///< calls from C++ into it in progress
     std::unique_ptr<LuaScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
+    ScriptLink<LuaScript> link; ///< how the functions it gave C++ reach it
 };
 
 /// One VM per execution context.
@@ -224,7 +227,7 @@ public:
     }
 
     void shutdown() noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         for (auto& [id, script] : scripts_) {
             drop(std::move(script));
         }
@@ -237,7 +240,7 @@ public:
     }
 
     [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const trace::CallScope traced(trace_.site("load", request.virtualPath));
         CY_TRY(checkKind(request));
         CY_TRY_ASSIGN(ContextVm* vm, contextVm(request.context));
@@ -248,7 +251,7 @@ public:
     }
 
     [[nodiscard]] Status hotReloadScript(ScriptModuleHandle handle, const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         LuaScript* script = find(handle);
         if (script == nullptr) {
             return Status(ErrorCode::NotFound, "Unknown LuaJIT script");
@@ -286,7 +289,7 @@ public:
     }
 
     [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const auto it = scripts_.find(handle.value());
         if (it == scripts_.end()) {
             return Status(ErrorCode::NotFound, "Unknown LuaJIT script");
@@ -304,7 +307,7 @@ public:
     void tick(f32 deltaSeconds) override {
         (void)deltaSeconds;
         {
-            std::scoped_lock lock(mutex_);
+            std::scoped_lock lock(*mutex_);
             (void)tracker_.prune();
             for (auto& [id, vm] : vms_) {
                 dropPendingRefs(*vm);
@@ -321,7 +324,7 @@ public:
     void setLimits(const cysigyr::ScriptLimits& limits) noexcept override { setContextLimits(kDefaultContext, limits); }
 
     void setContextLimits(ScriptContextId context, const cysigyr::ScriptLimits& limits) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         try {
             limits_[context] = limits;
         } catch (...) {
@@ -332,7 +335,7 @@ public:
     }
 
     void clearContextLimits(ScriptContextId context) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         limits_.erase(context);
         if (context != kDefaultContext) {
             try {
@@ -357,7 +360,7 @@ public:
     }
 
     [[nodiscard]] cysigyr::ScriptRuntimeStats stats() const noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         cysigyr::ScriptRuntimeStats s{};
         s.loadedModules = scripts_.size();
         for (const auto& [id, vm] : vms_) {
@@ -374,7 +377,7 @@ public:
     [[nodiscard]] CallableTracker& tracker() noexcept { return tracker_; }
     [[nodiscard]] const LuaJitRuntimeOptions& options() const noexcept { return options_; }
 
-    Result<Variant> callFunction(const LuaFunctionTarget& target, cysokl::Span<const Variant> args);
+    Result<Variant> callFunction(LuaScript& script, const LuaFunctionTarget& target, cysokl::Span<const Variant> args);
 
     void limitExceeded(ContextVm& vm, std::string_view reason) noexcept {
         vm.limitHit = true;
@@ -484,7 +487,7 @@ private:
 
     /// A new script (or a new version of one), started. Its handle names its callables and connections.
     Result<std::unique_ptr<LuaScript>> startNew(ContextVm& vm, const cysigyr::ScriptLoadRequest& request) {
-        auto script = std::make_unique<LuaScript>();
+        auto script = std::make_unique<LuaScript>(mutex_);
         script->handle = ScriptModuleHandle(++nextHandle_);
         script->path = std::string(request.virtualPath);
         script->vm = &vm;
@@ -657,7 +660,7 @@ private:
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
     std::atomic<u64> violations_{0};
-    mutable std::recursive_mutex mutex_; // scripts call back into C++, which may call scripts again
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); // scripts call back into C++, which may call scripts again
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextVm>> vms_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, VM still open
@@ -1334,7 +1337,7 @@ Result<Variant> functionToCallable(lua_State* L, int idx) {
     }
     lua_pushvalue(L, idx);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    auto* target = new LuaFunctionTarget{vm.anchor, &vm, vm.current, ref};
+    auto* target = new LuaFunctionTarget{vm.anchor, vm.current->link.ref(), ref};
     CY_TRY_ASSIGN(ScriptCallable callable, vm.runtime->tracker().make(vm.current->handle, kLuaFunctionOps, target));
     return Variant(std::move(callable));
 }
@@ -1802,7 +1805,7 @@ Status LuaJitRuntime::start(ContextVm& vm, LuaScript& script, const cysigyr::Scr
 
 Result<Variant> LuaJitRuntime::invokeExport(ScriptModuleHandle handle, std::string_view exportName,
                                             cysokl::Span<const Variant> args) {
-    std::scoped_lock lock(mutex_);
+    std::scoped_lock lock(*mutex_);
     LuaScript* script = find(handle);
     if (script == nullptr) {
         return Status(ErrorCode::NotFound, "Unknown LuaJIT script");
@@ -1827,13 +1830,12 @@ Result<Variant> LuaJitRuntime::invokeExport(ScriptModuleHandle handle, std::stri
     return std::move(call.out);
 }
 
-Result<Variant> LuaJitRuntime::callFunction(const LuaFunctionTarget& target, cysokl::Span<const Variant> args) {
-    std::scoped_lock lock(mutex_);
-    LuaScript& script = *target.script; // alive: callables are invalidated before their script goes away
-    if (!script.loaded || target.vm->L == nullptr) {
+Result<Variant> LuaJitRuntime::callFunction(LuaScript& script, const LuaFunctionTarget& target,
+                                          cysokl::Span<const Variant> args) {
+    ContextVm& vm = *script.vm;
+    if (!script.loaded || vm.L == nullptr) {
         return Status(ErrorCode::InvalidState, "The LuaJIT script of this function is gone");
     }
-    ContextVm& vm = *target.vm;
     const trace::CallScope traced(trace_.site("function", script.path));
     Entry entry(*this, vm, script);
     invocations_.fetch_add(1, std::memory_order_relaxed);
@@ -1849,7 +1851,9 @@ Result<Variant> LuaJitRuntime::callFunction(const LuaFunctionTarget& target, cys
 Result<Variant> callLuaFunction(void* target, cysokl::Span<const Variant> args) noexcept {
     const auto* t = static_cast<const LuaFunctionTarget*>(target);
     try {
-        return t->vm->runtime->callFunction(*t, args);
+        return t->script.use("The LuaJIT script of this function is gone", [&](LuaScript& script) {
+            return script.vm->runtime->callFunction(script, *t, args);
+        });
     } catch (...) {
         return Status(ErrorCode::Internal, "LuaJIT function call failed");
     }

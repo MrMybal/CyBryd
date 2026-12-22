@@ -41,6 +41,10 @@ Library audit of 2026-12-22.
   opened its "Bad Image" dialog box in `loadPlugin` and `probePlugin`, and the thread waited for someone to close it.
   The load now fails with `InvalidData` at once, as documented, and the host's error mode is given back. The same for
   the library that starts .NET. API and formats unchanged.
+- **B5 — fixed (every language): a script function called while another thread unloads its script.** The call waited for
+  the runtime's lock with a raw pointer to the script, read once the script was freed. A function given to C++ now holds
+  a link looked up under the lock (new SDK header `cybryd/sdk/ScriptLink.h`, for runtimes of your own too): the call
+  returns `InvalidState`, even when the runtime itself is gone meanwhile. Existing API and formats unchanged.
 
 ## 0.2.0 — 2026-12-16
 

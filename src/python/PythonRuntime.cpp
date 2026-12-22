@@ -14,6 +14,7 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/Trace.h"
 
 #include <algorithm>
@@ -54,6 +55,8 @@ struct Connection {
 
 /// One version of a script: a hot reload makes a new one.
 struct PyScript {
+    explicit PyScript(ScriptMutex mutex) : link(std::move(mutex), *this) {}
+
     ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
     ContextState* ctx = nullptr;
@@ -63,6 +66,7 @@ struct PyScript {
     bool reloading = false; ///< its next version is starting
     u32 running = 0;        ///< calls from C++ into it in progress
     std::unique_ptr<PyScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
+    ScriptLink<PyScript> link; ///< how the functions it gave C++ reach it
 };
 
 /// What a runtime keeps per execution context (profile): its binder, limits, and the enum classes built for it.
@@ -128,8 +132,8 @@ u64 gNextRuntimeId = 0;
 // --- Script functions handed to C++ ------------------------------------------------------------------------------
 
 struct PyFunctionTarget {
-    PythonRuntime* runtime = nullptr;
-    PyScript* script = nullptr;
+    PythonRuntime* runtime = nullptr; ///< there as long as the script is
+    ScriptLink<PyScript>::Ref script;
     PyObject* fn = nullptr; ///< strong reference
 };
 
@@ -246,7 +250,7 @@ public:
     }
 
     void shutdown() noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         if (!started_) {
             scripts_.clear();
             contexts_.clear();
@@ -271,7 +275,7 @@ public:
     }
 
     [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const trace::CallScope traced(trace_.site("load", request.virtualPath));
         CY_TRY(checkKind(request));
         CY_TRY(start());
@@ -285,7 +289,7 @@ public:
     }
 
     [[nodiscard]] Status hotReloadScript(ScriptModuleHandle handle, const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         PyScript* script = find(handle);
         if (script == nullptr) {
             return Status(ErrorCode::NotFound, "Unknown Python script");
@@ -323,7 +327,7 @@ public:
     }
 
     [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const auto it = scripts_.find(handle.value());
         if (it == scripts_.end()) {
             return Status(ErrorCode::NotFound, "Unknown Python script");
@@ -341,7 +345,7 @@ public:
     void tick(f32 deltaSeconds) override {
         (void)deltaSeconds;
         {
-            std::scoped_lock lock(mutex_);
+            std::scoped_lock lock(*mutex_);
             (void)tracker_.prune();
         }
         if constexpr (trace::kEnabled) {
@@ -355,7 +359,7 @@ public:
     void setLimits(const cysigyr::ScriptLimits& limits) noexcept override { setContextLimits(kDefaultContext, limits); }
 
     void setContextLimits(ScriptContextId context, const cysigyr::ScriptLimits& limits) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         try {
             limits_[context] = limits;
         } catch (...) {
@@ -366,7 +370,7 @@ public:
     }
 
     void clearContextLimits(ScriptContextId context) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         limits_.erase(context);
         if (context != kDefaultContext) {
             try {
@@ -391,7 +395,7 @@ public:
     }
 
     [[nodiscard]] cysigyr::ScriptRuntimeStats stats() const noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         cysigyr::ScriptRuntimeStats s{};
         s.loadedModules = scripts_.size();
         s.totalInvocations = invocations_.load(std::memory_order_relaxed);
@@ -461,7 +465,7 @@ public:
 
     [[nodiscard]] CallableTracker& tracker() noexcept { return tracker_; }
 
-    Result<Variant> callFunction(const PyFunctionTarget& target, cysokl::Span<const Variant> args);
+    Result<Variant> callFunction(PyScript& script, const PyFunctionTarget& target, cysokl::Span<const Variant> args);
 
     /// The IntEnum class of an exposed enum in `ctx`, cached (new reference).
     PyObject* enumClass(ContextState& ctx, const ExposedEnum& exposed);
@@ -664,7 +668,7 @@ private:
 
     /// A new script (or a new version of one), its body run. Its handle names its callables and connections.
     Result<std::unique_ptr<PyScript>> runNew(ContextState& ctx, const cysigyr::ScriptLoadRequest& request) {
-        auto script = std::make_unique<PyScript>();
+        auto script = std::make_unique<PyScript>(mutex_);
         script->handle = ScriptModuleHandle(++nextHandle_);
         script->path = std::string(request.virtualPath);
         script->ctx = &ctx;
@@ -779,7 +783,7 @@ private:
     CallableTracker tracker_;
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
-    mutable std::recursive_mutex mutex_; // scripts call back into C++, which may call scripts again
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); // scripts call back into C++, which may call scripts again
     bool started_ = false;
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextState>> contexts_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
@@ -1030,7 +1034,7 @@ bool functionToCallable(Call& call, PyObject* fn, Variant& out) {
         raiseError("No script owns this function");
         return false;
     }
-    auto* target = new (std::nothrow) PyFunctionTarget{call.runtime, call.script, Py_NewRef(fn)};
+    auto* target = new (std::nothrow) PyFunctionTarget{call.runtime, call.script->link.ref(), Py_NewRef(fn)};
     if (target == nullptr) {
         Py_DECREF(fn);
         PyErr_NoMemory();
@@ -1739,7 +1743,7 @@ PyObject* argsTuple(Call& call, cysokl::Span<const Variant> args) {
 
 Result<Variant> PythonRuntime::invokeExport(ScriptModuleHandle handle, std::string_view exportName,
                                             cysokl::Span<const Variant> args) {
-    std::scoped_lock lock(mutex_);
+    std::scoped_lock lock(*mutex_);
     PyScript* script = find(handle);
     if (script == nullptr) {
         return Status(ErrorCode::NotFound, "Unknown Python script");
@@ -1769,9 +1773,8 @@ Result<Variant> PythonRuntime::invokeExport(ScriptModuleHandle handle, std::stri
     return out;
 }
 
-Result<Variant> PythonRuntime::callFunction(const PyFunctionTarget& target, cysokl::Span<const Variant> args) {
-    std::scoped_lock lock(mutex_);
-    PyScript& script = *target.script; // alive: callables are invalidated before their script goes away
+Result<Variant> PythonRuntime::callFunction(PyScript& script, const PyFunctionTarget& target,
+                                            cysokl::Span<const Variant> args) {
     if (!script.loaded) {
         return Status(ErrorCode::InvalidState, "The Python script of this function is gone");
     }
@@ -1794,7 +1797,9 @@ Result<Variant> PythonRuntime::callFunction(const PyFunctionTarget& target, cyso
 Result<Variant> callPyFunction(void* target, cysokl::Span<const Variant> args) noexcept {
     const auto* t = static_cast<const PyFunctionTarget*>(target);
     try {
-        return t->runtime->callFunction(*t, args);
+        return t->script.use("The Python script of this function is gone", [&](PyScript& script) {
+            return t->runtime->callFunction(script, *t, args);
+        });
     } catch (...) {
         return Status(ErrorCode::Internal, "Python function call failed");
     }

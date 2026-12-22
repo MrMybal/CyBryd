@@ -15,6 +15,7 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ScriptLink.h"
 
 #include <algorithm>
 #include <array>
@@ -150,6 +151,8 @@ struct InstanceState {
 
 /// One version of a script: a hot reload makes a new one.
 struct WasmScript {
+    explicit WasmScript(ScriptMutex mutex) : link(std::move(mutex), *this) {}
+
     WasmRuntime* runtime = nullptr;
     ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
@@ -157,11 +160,11 @@ struct WasmScript {
     std::unique_ptr<InstanceState> state;
     bool reloading = false; ///< its next version is starting
     std::unique_ptr<WasmScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
+    ScriptLink<WasmScript> link; ///< how the functions it gave C++ reach it
 };
 
 struct FunctionTarget {
-    WasmRuntime* runtime = nullptr;
-    WasmScript* script = nullptr;
+    ScriptLink<WasmScript>::Ref script;
     u32 index = 0;
     u32 ctx = 0;
 };
@@ -327,7 +330,7 @@ public:
     }
 
     void shutdown() noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         for (auto& [id, script] : scripts_) {
             drop(std::move(script));
         }
@@ -337,7 +340,7 @@ public:
     }
 
     [[nodiscard]] Result<ScriptModuleHandle> loadScript(const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         if (host_ == nullptr) {
             return Status(ErrorCode::InvalidState, "The Wasm runtime is not attached to a BrydHost");
         }
@@ -349,7 +352,7 @@ public:
     }
 
     [[nodiscard]] Status hotReloadScript(ScriptModuleHandle handle, const cysigyr::ScriptLoadRequest& request) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         WasmScript* script = find(handle);
         if (script == nullptr) {
             return Status(ErrorCode::NotFound, "Unknown Wasm script");
@@ -380,7 +383,7 @@ public:
     }
 
     [[nodiscard]] Status unloadScript(ScriptModuleHandle handle) override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         const auto it = scripts_.find(handle.value());
         if (it == scripts_.end()) {
             return Status(ErrorCode::NotFound, "Unknown Wasm script");
@@ -393,7 +396,7 @@ public:
 
     void tick(f32 deltaSeconds) override {
         (void)deltaSeconds;
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         (void)tracker_.prune();
     }
 
@@ -403,7 +406,7 @@ public:
     void setLimits(const cysigyr::ScriptLimits& limits) noexcept override { setContextLimits(kDefaultContext, limits); }
 
     void setContextLimits(ScriptContextId context, const cysigyr::ScriptLimits& limits) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         try {
             limits_[context] = limits;
         } catch (...) {
@@ -414,7 +417,7 @@ public:
     }
 
     void clearContextLimits(ScriptContextId context) noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         limits_.erase(context);
         if (context != kDefaultContext) {
             try {
@@ -434,7 +437,7 @@ public:
     }
 
     [[nodiscard]] cysigyr::ScriptRuntimeStats stats() const noexcept override {
-        std::scoped_lock lock(mutex_);
+        std::scoped_lock lock(*mutex_);
         cysigyr::ScriptRuntimeStats s{};
         s.loadedModules = scripts_.size();
         s.totalInvocations = invocations_.load(std::memory_order_relaxed);
@@ -446,7 +449,7 @@ public:
 
     [[nodiscard]] BrydHost& host() const noexcept { return *host_; }
     [[nodiscard]] CallableTracker& tracker() noexcept { return tracker_; }
-    [[nodiscard]] std::recursive_mutex& mutex() const noexcept { return mutex_; }
+    [[nodiscard]] std::recursive_mutex& mutex() const noexcept { return *mutex_; }
     [[nodiscard]] bool attached() const noexcept { return host_ != nullptr; }
     [[nodiscard]] IWasmEngine& engine() const noexcept { return *engine_; }
 
@@ -481,7 +484,7 @@ public:
     Result<std::shared_ptr<IWasmModule>> prepare(cysokl::ByteSpan bytes, std::string_view path, WasmModuleInfo& info,
                                                  std::vector<cysigyr::ScriptDiagnostic>* out);
 
-    Result<Variant> callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args);
+    Result<Variant> callFunction(WasmScript& script, const FunctionTarget& target, cysokl::Span<const Variant> args);
 
     /// One call from C++ into an instance. The outermost one refreshes the API and resets the limits.
     class Entry {
@@ -573,7 +576,7 @@ private:
 
     /// A new script (or a new version of one), started. Its handle names its callables and connections.
     Result<std::unique_ptr<WasmScript>> startNew(ContextState& cx, const cysigyr::ScriptLoadRequest& request) {
-        auto script = std::make_unique<WasmScript>();
+        auto script = std::make_unique<WasmScript>(mutex_);
         script->runtime = this;
         script->handle = ScriptModuleHandle(++nextHandle_);
         script->path = std::string(request.virtualPath);
@@ -641,7 +644,7 @@ private:
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
     std::atomic<u64> violations_{0};
-    mutable std::recursive_mutex mutex_; // guests call back into C++, which may call guests again
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); // guests call back into C++, which may call guests again
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextState>> contexts_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, state still held
@@ -706,7 +709,7 @@ Result<Variant> makeCallable(InstanceState& st, u32 index, u32 ctx) {
     if (!st.hasDispatch) {
         return Status(ErrorCode::NotSupported, "The Wasm module exports no cy_dispatch(fn, ctx): it cannot hand functions to C++");
     }
-    auto* target = new FunctionTarget{st.script->runtime, st.script, index, ctx};
+    auto* target = new FunctionTarget{st.script->link.ref(), index, ctx};
     CY_TRY_ASSIGN(ScriptCallable callable, st.script->runtime->tracker().make(st.script->handle, kFunctionOps, target));
     return Variant(std::move(callable));
 }
@@ -1347,7 +1350,7 @@ Result<Variant> WasmRuntime::invokeFunction(WasmScript& script, InstanceState& s
 
 Result<Variant> WasmRuntime::invokeExport(ScriptModuleHandle handle, std::string_view exportName,
                                           cysokl::Span<const Variant> args) {
-    std::scoped_lock lock(mutex_);
+    std::scoped_lock lock(*mutex_);
     WasmScript* script = find(handle);
     if (script == nullptr) {
         return Status(ErrorCode::NotFound, "Unknown Wasm script");
@@ -1364,9 +1367,7 @@ Result<Variant> WasmRuntime::invokeExport(ScriptModuleHandle handle, std::string
     return invokeFunction(*script, st, exportName, *type, args);
 }
 
-Result<Variant> WasmRuntime::callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args) {
-    std::scoped_lock lock(mutex_);
-    WasmScript& script = *target.script; // alive: callables are invalidated before their script goes away
+Result<Variant> WasmRuntime::callFunction(WasmScript& script, const FunctionTarget& target, cysokl::Span<const Variant> args) {
     if (!script.state || !script.state->instance) {
         return Status(ErrorCode::InvalidState, "The Wasm script of this function is gone");
     }
@@ -1392,7 +1393,9 @@ Result<Variant> WasmRuntime::callFunction(const FunctionTarget& target, cysokl::
 Result<Variant> callFunctionTarget(void* target, cysokl::Span<const Variant> args) noexcept {
     const auto* t = static_cast<const FunctionTarget*>(target);
     try {
-        return t->runtime->callFunction(*t, args);
+        return t->script.use("The Wasm script of this function is gone", [&](WasmScript& script) {
+            return script.runtime->callFunction(script, *t, args);
+        });
     } catch (...) {
         return Status(ErrorCode::Internal, "Wasm function call failed");
     }
