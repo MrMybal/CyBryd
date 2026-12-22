@@ -157,6 +157,14 @@ struct ContextEngine {
     Status lastStatus{};
     AsScript* current = nullptr;
 
+    void resetBudget() noexcept {
+        steps = 0;
+        limitHit = false;
+        limitCode = ErrorCode::Timeout;
+        lastStatus = Status::success();
+        deadline = Clock::now() + std::chrono::microseconds(limits.maxExecutionTimeUs);
+    }
+
     // Debugging: where the line callback last checked, and the context stopped by the debugger.
     asIScriptContext* lastCtx = nullptr;
     int lastLine = 0;
@@ -474,12 +482,56 @@ public:
             std::scoped_lock lock(ce.anchor->mutex);
             functions.swap(ce.anchor->pendingReleases);
         }
+        if (functions.empty()) {
+            return;
+        }
+        const Cleanup cleanup(ce);
         for (asIScriptFunction* f : functions) {
             f->Release();
         }
     }
 
+    /// Discards a module: its global variables are released now.
+    static void discard(ContextEngine& ce, asIScriptModule* module) noexcept {
+        const Cleanup cleanup(ce);
+        module->Discard();
+    }
+
 private:
+    /// What AngelScript releases may run the destructors of script classes, outside of any call. They run under a budget
+    /// of their own, shared by all that is released at once; the budget and the state of the call under way are put
+    /// back afterwards.
+    class Cleanup {
+    public:
+        explicit Cleanup(ContextEngine& ce) noexcept
+            : ce_(ce), steps_(ce.steps), deadline_(ce.deadline), limitHit_(ce.limitHit), limitCode_(ce.limitCode),
+              lastStatus_(ce.lastStatus), current_(ce.current) {
+            ++ce.depth;
+            ce.resetBudget();
+            ce.current = nullptr; // no script any more: a destructor cannot connect a signal or hand a function out
+        }
+        ~Cleanup() {
+            --ce_.depth;
+            ce_.steps = steps_;
+            ce_.deadline = deadline_;
+            ce_.limitHit = limitHit_;
+            ce_.limitCode = limitCode_;
+            ce_.lastStatus = lastStatus_;
+            ce_.current = current_;
+        }
+        Cleanup(const Cleanup&) = delete;
+        Cleanup& operator=(const Cleanup&) = delete;
+
+    private:
+        ContextEngine& ce_;
+        u64 steps_;
+        Clock::time_point deadline_;
+        bool limitHit_;
+        ErrorCode limitCode_;
+        Status lastStatus_;
+        AsScript* current_;
+    };
+
     /// One call from C++ into an engine. The outermost one resets the execution budget and refreshes the API.
     class Entry {
     public:
@@ -488,11 +540,7 @@ private:
             if (ce.depth++ == 0) {
                 runtime.dropPendingReleases(ce);
                 (void)ce.binder->refresh();
-                ce.steps = 0;
-                ce.limitHit = false;
-                ce.limitCode = ErrorCode::Timeout;
-                ce.lastStatus = Status::success();
-                ce.deadline = Clock::now() + std::chrono::microseconds(ce.limits.maxExecutionTimeUs);
+                ce.resetBudget();
             }
             ++script.running;
             ce.current = &script;
@@ -600,7 +648,7 @@ private:
         disown(script);
         dropPendingReleases(*script.ce);
         if (script.module != nullptr) {
-            script.module->Discard(); // releases the module's global variables now
+            discard(*script.ce, script.module);
             script.module = nullptr;
         }
     }
@@ -610,6 +658,7 @@ private:
         dropPendingReleases(ce);
         ce.settle = ce.depth != 0;
         if (ce.engine != nullptr && ce.depth == 0) {
+            const Cleanup cleanup(ce);
             ce.engine->GarbageCollect(asGC_FULL_CYCLE);
         }
     }
@@ -644,6 +693,7 @@ private:
             ce.anchor->pendingReleases.clear();
         }
         if (ce.engine != nullptr) {
+            const Cleanup cleanup(ce);
             ce.engine->ShutDownAndRelease(); // proxies held by scripts release their handles
             ce.engine = nullptr;
             engineReleased();
@@ -750,6 +800,10 @@ void lineCallback(void* ctxArg, void* param) {
     if (ce.depth == 0) {
         return;
     }
+    if (ce.limitHit) {
+        ctx->Abort(); // being stopped: nothing of the script runs until the outermost call has returned
+        return;
+    }
     ++ce.steps;
     bool exceeded = ce.limits.maxInstructions != 0 && ce.steps > ce.limits.maxInstructions;
     if (!exceeded && ce.limits.maxExecutionTimeUs != 0 && (ce.steps & 127u) == 0) {
@@ -799,6 +853,29 @@ void exceptionCallback(void* ctxArg, void* param) {
     auto& ce = *static_cast<ContextEngine*>(param);
     if (ce.depth != 0 && ce.runtime->debug().breaksOnErrors()) {
         ce.runtime->debugError(ce, ctx);
+    }
+}
+
+// AngelScript takes a context itself to run the initializers of a module's global variables and the destructors of
+// script classes. It asks these two functions for it, so that this code too runs under the limits: a context of its own
+// making has no line callback.
+asIScriptContext* requestContext(asIScriptEngine* engine, void* param) {
+    cleanupAtThreadExit();
+    asIScriptContext* ctx = engine->CreateContext();
+    if (ctx != nullptr) {
+        auto* ce = static_cast<ContextEngine*>(param);
+        ce->lastCtx = nullptr; // a new context is a new place for the debugger, even at the address of an old one
+        (void)ctx->SetLineCallback(asFUNCTION(lineCallback), ce, asCALL_CDECL);
+        (void)ctx->SetExceptionCallback(asFUNCTION(exceptionCallback), ce, asCALL_CDECL);
+    }
+    return ctx;
+}
+
+void returnContext(asIScriptEngine* engine, asIScriptContext* ctx, void* param) {
+    (void)engine;
+    (void)param;
+    if (ctx != nullptr) {
+        ctx->Release();
     }
 }
 
@@ -1494,6 +1571,7 @@ Result<ContextEngine*> AngelScriptRuntime::contextEngine(ScriptContextId context
     gLiveEngines.fetch_add(1, std::memory_order_relaxed);
     ce->engine->SetUserData(ce.get());
     (void)ce->engine->SetMessageCallback(asFUNCTION(messageCallback), ce.get(), asCALL_CDECL);
+    (void)ce->engine->SetContextCallbacks(&requestContext, &returnContext, ce.get());
     (void)ce->engine->SetEngineProperty(asEP_GENERIC_CALL_MODE, 0); // generic functions borrow handle arguments
     (void)ce->engine->SetEngineProperty(asEP_ALLOW_UNSAFE_REFERENCES, 0);
     if (Status st = registerApi(*ce); st.failed()) {
@@ -1525,7 +1603,7 @@ Result<asIScriptModule*> AngelScriptRuntime::build(ContextEngine& ce, AsScript& 
         break;
     case cysigyr::ScriptSourceKind::PrecompiledBytecode: {
         if (!options_.allowBytecode) {
-            module->Discard();
+            discard(ce, module);
             return Status(ErrorCode::PermissionDenied, "This AngelScript runtime does not accept bytecode");
         }
         ByteReader in(request.payload);
@@ -1533,12 +1611,17 @@ Result<asIScriptModule*> AngelScriptRuntime::build(ContextEngine& ce, AsScript& 
         break;
     }
     case cysigyr::ScriptSourceKind::GraphJson:
-        module->Discard();
+        discard(ce, module);
         return Status(ErrorCode::NotSupported, "The AngelScript runtime loads AngelScript source or bytecode");
     }
     if (r < 0) {
-        module->Discard();
+        discard(ce, module);
         if (r == asINIT_GLOBAL_VARS_FAILED) {
+            if (ce.limitHit) {
+                return ce.limitCode == ErrorCode::Overflow
+                           ? Status(ErrorCode::Overflow, "AngelScript global variables exceeded the call depth limit")
+                           : Status(ErrorCode::Timeout, "AngelScript global variables exceeded the execution limits");
+            }
             return Status(ErrorCode::Internal, "AngelScript global variables failed to initialize");
         }
         if (request.kind == cysigyr::ScriptSourceKind::PrecompiledBytecode) {
@@ -1550,7 +1633,7 @@ Result<asIScriptModule*> AngelScriptRuntime::build(ContextEngine& ce, AsScript& 
 }
 
 Status AngelScriptRuntime::failure(ContextEngine& ce, asIScriptContext* ctx, int code, const std::string& path) {
-    if (code == asEXECUTION_ABORTED && ce.limitHit) {
+    if (ce.limitHit) { // whatever the call did next: a destructor stopped at its end lets it finish
         cysigyr::ScriptDiagnostic d{};
         d.runtimeName = std::string(kRuntimeName);
         d.virtualPath = path;
@@ -1580,9 +1663,6 @@ Status AngelScriptRuntime::failure(ContextEngine& ce, asIScriptContext* ctx, int
         }
         return Status(ErrorCode::Internal, "AngelScript script exception (see the diagnostics)");
     }
-    if (ce.limitHit) {
-        return Status(ErrorCode::Timeout, "AngelScript script exceeded its execution limits");
-    }
     if (code == asEXECUTION_ABORTED && ce.lastStatus.failed()) {
         return ce.lastStatus; // the debugger aborted the call
     }
@@ -1594,7 +1674,6 @@ Result<Variant> AngelScriptRuntime::invokeFunction(ContextEngine& ce, AsScript& 
     if (args.size() != function->GetParamCount()) {
         return Status(ErrorCode::InvalidArgument, "Wrong number of arguments for this AngelScript function");
     }
-    cleanupAtThreadExit();
     ArgStorage storage; // outlives the context's use of the arguments (destroyed after it is returned)
     asIScriptContext* ctx = ce.engine->RequestContext();
     if (ctx == nullptr) {
@@ -1605,20 +1684,17 @@ Result<Variant> AngelScriptRuntime::invokeFunction(ContextEngine& ce, AsScript& 
         asIScriptContext* ctx;
         ~Return() { engine->ReturnContext(ctx); }
     } returner{ce.engine, ctx};
-    if (ctx->Prepare(function) < 0) {
+    if (ctx->Prepare(function) < 0) { // its callbacks are set: requestContext()
         return Status(ErrorCode::Internal, "Could not prepare an AngelScript call");
     }
-    (void)ctx->SetLineCallback(asFUNCTION(lineCallback), &ce, asCALL_CDECL);
-    (void)ctx->SetExceptionCallback(asFUNCTION(exceptionCallback), &ce, asCALL_CDECL);
     for (asUINT i = 0; i < args.size(); ++i) {
         int typeId = 0;
         (void)function->GetParam(i, &typeId);
         CY_TRY(toAs(ce, typeId, args[i], ArgSink{ctx, i, &storage}));
     }
     invocations_.fetch_add(1, std::memory_order_relaxed);
-    ce.lastCtx = nullptr; // contexts are pooled: a new call is a new place for the debugger
     const int r = ctx->Execute();
-    if (r != asEXECUTION_FINISHED) {
+    if (r != asEXECUTION_FINISHED || ce.limitHit) {
         return failure(ce, ctx, r, script.path);
     }
     const int returnType = function->GetReturnTypeId();
@@ -2092,7 +2168,7 @@ public:
         }
         ByteWriter writer;
         const int r = module.value()->SaveByteCode(&writer, !input.options.debugInfo);
-        module.value()->Discard();
+        AngelScriptRuntime::discard(*ce, module.value());
         if (r < 0) {
             return Status(ErrorCode::Internal, "Could not save AngelScript bytecode");
         }

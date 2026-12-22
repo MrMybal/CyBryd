@@ -88,6 +88,13 @@ Library audit of 2026-12-22.
   outermost call from C++ has returned. Changed (result): a call that spent its budget fails with `Timeout` even when
   the script caught the error and returned a value. A call too deep can still be caught. LuaJIT's `lj_err.c` runs the
   handler of an `xpcall` with the hooks on (see `third_party/luajit/CYBRYD.md`).
+- **B13 — fixed (AngelScript): the initializers of global variables run under the limits.** AngelScript ran them in a
+  context of its own making, without the callback that counts: `int x = forever();` held the host when it was loaded.
+  The same went for the destructors of script classes that run outside of a call (unload, reload, garbage collection, a
+  function C++ releases, the end of the engine): they get a budget of their own, shared by all that is released at
+  once. Changed (result): a load whose initializers spend the budget fails with `Timeout` (`Overflow` for the depth);
+  so does a call whose last destructor spends it; such a destructor can no longer connect a signal or give C++ a
+  function, its script is gone.
 
 ## 0.2.0 — 2026-12-16
 

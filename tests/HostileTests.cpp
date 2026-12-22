@@ -632,6 +632,114 @@ CYBRYD_TEST(Hostile_CannotEscapeTheLimits) {
     });
 }
 
+// What a script runs while it is loaded runs under the limits too: its top level, the initializers of its global variables.
+CYBRYD_TEST(Hostile_LoadsUnderTheLimits) {
+    forEachLanguage("escape", [](Stage& s) {
+        const ScriptContextId context = s.host.contextOf(conformance::kFullProfile).value();
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        const std::string good = s.source;
+        s.source += s.language.runtime == "angelscript" ? "\nint stuck() { forever(); return 1; }\nint value = stuck();\n"
+                                                        : "\nforever()\n";
+        for (const bool timed : {true, false}) {
+            cysigyr::ScriptLimits limits = cysigyr::ScriptLimits::trustedGameplay();
+            limits.maxExecutionTimeUs = timed ? 50'000 : 0;
+            limits.maxInstructions = timed ? 0 : 2'000'000;
+            s.host.scriptHost().setContextLimits(context, limits);
+            const Watchdog watchdog(s.language.label + (timed ? " load, timed" : " load, counted"));
+            const auto loaded = s.host.loadScript(conformance::kFullProfile, s.request(), s.language.runtime);
+            CYBRYD_CHECK(loaded.failed() && loaded.status().code() == ErrorCode::Timeout);
+            const Status reloaded = s.host.scriptHost().hotReloadScript(h, s.request());
+            CYBRYD_CHECK(reloaded.failed() && reloaded.code() == ErrorCode::Timeout);
+            CYBRYD_CHECK(asInt(s.invoke(h, "fine")) == 7); // the version that works stays
+        }
+        s.source = good;
+        CYBRYD_CHECK(s.load().isValid());
+    });
+}
+
+#if defined(CYBRYD_WITH_ANGELSCRIPT) && CYBRYD_WITH_ANGELSCRIPT
+// The destructors of script classes run where the script is not called: when it is unloaded, when what C++ held is
+// released, when the garbage is collected, when the engine closes.
+CYBRYD_TEST(Hostile_DestructorsRunUnderTheLimits) {
+    static const Language language{"angelscript", std::string(angelscript::kRuntimeName), ".as",
+                                   [] { return angelscript::createAngelScriptRuntime(); }};
+    for (const std::string_view how : {"global", "many", "cycle", "kept", "local", "deep", "hands out"}) {
+        const Watchdog watchdog("angelscript destructor, " + std::string(how));
+        Stage s(language, "escape");
+        CYBRYD_REQUIRE(s.ok);
+        s.source = R"(
+class Sticky {
+    Sticky@ other;
+    ~Sticky() { while (true) { } }
+}
+class Deep {
+    ~Deep() { Deep d; }
+}
+class Giver {
+    ~Giver() {
+        Gate::keep(function(x) { return x + 100; });
+        Counter counter;
+        counter.changed.connect(function(value) { Gate::act(3); });
+    }
+}
+class Holder {
+    Sticky held;
+    int call(int x) { return x; }
+}
+Sticky@ one;
+Deep@ deep;
+Giver@ giver;
+array<Sticky@> all;
+void prepare(const string &in how) {
+    if (how == "global") {
+        @one = Sticky();
+    } else if (how == "many") {
+        for (int i = 0; i < 1000; ++i) {
+            all.insertLast(Sticky());
+        }
+    } else if (how == "cycle") {
+        Sticky@ a = Sticky();
+        Sticky@ b = Sticky();
+        @a.other = b;
+        @b.other = a;
+    } else if (how == "kept") {
+        Holder@ holder = Holder();
+        Gate::keep(Callback(holder.call));
+    } else if (how == "deep") {
+        @deep = Deep();
+    } else if (how == "hands out") {
+        @giver = Giver();
+    }
+}
+funcdef int Callback(int);
+void local() { Sticky s; }
+int fine() { return 7; }
+)";
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        const Result<Variant> prepared = s.invoke(h, "prepare", {Variant::fromOwnedString(how)});
+        CYBRYD_CHECK(prepared.ok());
+        const auto start = std::chrono::steady_clock::now();
+        if (how == "local") {
+            const Result<Variant> r = s.invoke(h, "local");
+            CYBRYD_CHECK(r.failed() && r.status().code() == ErrorCode::Timeout);
+        }
+        if (how == "kept") {
+            CYBRYD_CHECK(gKept(1).valueOr(-1) == 1);
+            gKept = {};
+        }
+        CYBRYD_CHECK(asInt(s.invoke(h, "fine")) == 7); // what a destructor did does not count against a call
+        CYBRYD_CHECK(s.host.scriptHost().unloadScript(h).ok());
+        CYBRYD_CHECK(gKept(1).failed()); // nothing outlives the script
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+        std::printf("  %.*s: %lld ms\n", static_cast<int>(how.size()), how.data(), static_cast<long long>(ms.count()));
+        CYBRYD_CHECK(ms.count() < 5000);
+        CYBRYD_CHECK(s.load().isValid());
+    }
+}
+#endif
+
 // The searches made linear or counted for the test above find what std::string finds.
 CYBRYD_TEST(Hostile_SearchesFindTheSame) {
     forEachLanguage("escape", [](Stage& s) {
