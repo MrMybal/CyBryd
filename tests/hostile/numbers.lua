@@ -53,3 +53,18 @@ function half()
     end
     return 0
 end
+
+-- The same at each run of the game: what it draws, and the order of a table.
+function draw()
+    local parts, keys = {}, {}
+    for i = 1, 8 do
+        parts[i] = tostring(math.random(1000000))
+    end
+    for i = 1, 40 do
+        keys["key" .. i] = i
+    end
+    for key in pairs(keys) do
+        parts[#parts + 1] = key
+    end
+    return table.concat(parts, " ")
+end

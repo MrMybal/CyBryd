@@ -207,6 +207,9 @@ set_target_properties(cybryd_luajit_engine PROPERTIES
     EXPORT_NAME LuaJITEngine
     POSITION_INDEPENDENT_CODE ON
     C_VISIBILITY_PRESET hidden)
+# Strings numbered in the order they are made: pairs() visits a table in the order of these numbers, which are drawn at
+# random otherwise, and two runs of a game would differ. The hash of the strings keeps its random seed (no one sees it).
+target_compile_definitions(cybryd_luajit_engine PRIVATE LUAJIT_SECURITY_STRID=0)
 if(WIN32)
     target_compile_definitions(cybryd_luajit_engine PRIVATE _CRT_SECURE_NO_DEPRECATE _CRT_SECURE_NO_WARNINGS)
 endif()

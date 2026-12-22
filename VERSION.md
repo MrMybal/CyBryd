@@ -189,6 +189,12 @@ Library audit of 2026-12-22.
 - **WebAssembly: the strings that a module does not take count** (B20). The host kept them until the end of the call,
   outside of every limit: 400 MiB for a module limited to 32. Together they hold at most `maxMemoryBytes`, then the call
   fails with `OutOfMemory`. `invoke` accepts 0 for the result, when the module does not want it.
+- **Luau and LuaJIT: two runs of a game are the same** (B21). Luau drew the seed of `math.random` from the clock and an
+  address, so that no run could be replayed or compared: every context starts from the same seed, as in LuaJIT. There,
+  it was the order of `pairs` that changed at each run; it depends only on what the script does now (LuaJIT built with
+  `LUAJIT_SECURITY_STRID=0`). A script that wants other numbers at each run calls `math.randomseed` with a seed of its
+  own, such as `os.time()`. The order of a table whose keys are tables, functions or objects still follows their
+  addresses. Nothing changes in .NET and Python: give a seed to `new Random(seed)` and `random.seed(seed)`.
 
 ## 0.2.0 — 2026-12-16
 

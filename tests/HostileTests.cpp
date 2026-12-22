@@ -28,6 +28,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -756,6 +757,34 @@ CYBRYD_TEST(Hostile_NumbersInAnyLanguage) {
         CYBRYD_CHECK(r.ok() && r.value().asF64() == (s.language.extension == ".cygraph" ? 0.5 : 0.0));
         std::printf("  %s, %g\n", r.status().message(), r.valueOr(Variant()).asF64().value_or(-1.0));
     });
+}
+
+// Two runs of a game give the same world: a replay, or a comparison between machines, needs it.
+CYBRYD_TEST(Hostile_TheSameAtEachRun) {
+    static std::map<std::string, std::string> before;
+    before.clear();
+    for (int run = 0; run < 4; ++run) {
+        forEachLanguage("numbers", [](Stage& s) {
+            const std::string& runtime = s.language.runtime;
+            if (runtime != "luau" && runtime != "luajit") {
+                return; // no random numbers and no unordered tables in the others, or those of .NET and Python
+            }
+            const cysigyr::HostScriptHandle h = s.load();
+            if (s.language.extension == ".cygraph") {
+                return;
+            }
+            CYBRYD_REQUIRE(h.isValid());
+            const Result<Variant> r = s.invoke(h, "draw");
+            CYBRYD_REQUIRE(r.ok());
+            const std::string now(r.value().asStringView().value_or(std::string_view{}));
+            CYBRYD_CHECK(now.size() > 200);
+            const auto [first, isFirst] = before.emplace(runtime, now);
+            CYBRYD_CHECK(first->second == now);
+            if (first->second != now) {
+                std::printf("  %s\n  %s\n", first->second.substr(0, 110).c_str(), now.substr(0, 110).c_str());
+            }
+        });
+    }
 }
 
 // What is no connection undoes none: not the nearest one either.

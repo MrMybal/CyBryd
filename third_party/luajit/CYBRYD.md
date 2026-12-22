@@ -20,6 +20,8 @@ source:
   `next` and `pairs` skip are not counted, they are the machine code of the VM: only a time limit sees them.
   `luaJIT_charge` and `luaJIT_charged` (`src/luajit_rolling.h`) let the host count its own work.
 
+CyBryd builds with `LUAJIT_SECURITY_STRID=0`: `pairs` visits a table in the same order at each run.
+
 CyBryd does not use upstream's `Makefile` or `msvcbuild.bat`: `cmake/CyBrydLuaJIT.cmake` does the same steps (host
 tools minilua and buildvm through `cmake/luajit-host`, DynASM, the generated headers, `luajit.h` from
 `luajit_rolling.h` and `.relver`, the amalgamated `ljamalg.c`). Targets: x64 and arm64, GC64.

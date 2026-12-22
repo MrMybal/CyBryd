@@ -24,6 +24,8 @@ revision: 1
 
 Both engines compile from vendored sources. Luau supports the reflected API, immutable math values and generated `.d.luau` definitions. It does not include native code generation or Analysis type checking; instruction accounting uses safepoints.
 
+Two runs of a game are the same in Luau and LuaJIT: `math.random` starts from a fixed seed in each context, and `pairs` visits a table in the same order. Call `math.randomseed` with a seed of your own to change the draws. The order of a table whose keys are tables, functions or objects follows their addresses.
+
 AngelScript supports generated `.as` declarations and compilation to bytecode. Both engines require source text for untrusted mods because they do not verify arbitrary precompiled bytecode.
 
 ## LuaJIT {#luajit}

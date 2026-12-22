@@ -1518,6 +1518,13 @@ void lockMetatable(lua_State* L) {
 int setupTrampoline(lua_State* L) {
     ContextVm& vm = *static_cast<VmSetup*>(lua_tolightuserdata(L, 1))->vm;
     luaL_openlibs(L);
+    // The library draws its seed from the clock and an address: two runs of a game would give two worlds. Every context
+    // starts from the same one, like LuaJIT; a script that wants another calls math.randomseed.
+    lua_getglobal(L, "math");
+    lua_getfield(L, -1, "randomseed");
+    lua_pushinteger(L, 0);
+    lua_call(L, 1, 0);
+    lua_pop(L, 1);
     detail::openMath(L);
     detail::openInt64(L);
 
