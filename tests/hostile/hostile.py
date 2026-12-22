@@ -45,3 +45,14 @@ def tie(c):
 def cut(c, id):
     c.changed.disconnect(id)
     return 1
+
+
+# Catches an error of C++, then fails for a reason of its own, or passes it on.
+def swallow(how):
+    try:
+        Gate.act(9)
+        return 0
+    except Exception:
+        if how == 1:
+            raise
+        return None.field

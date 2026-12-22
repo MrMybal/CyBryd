@@ -19,6 +19,7 @@
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/MemberCache.h"
+#include "cybryd/sdk/ScriptError.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/DebugAdapter.h"
 #include "cybryd/sdk/Trace.h"
@@ -162,6 +163,7 @@ Result<Variant> toVariant(lua_State* L, int idx);
 // --- Memory and limits --------------------------------------------------------------------------------------------
 
 constexpr usize kLargeBlock = 64 * 1024;
+constexpr const char* kTooDeep = "script exceeded its call depth limit";
 
 void* vmAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
     auto* vm = static_cast<ContextVm*>(ud);
@@ -588,10 +590,11 @@ private:
         if (code == LUA_ERRMEM) {
             return Status(ErrorCode::OutOfMemory, "Luau script ran out of memory");
         }
-        if (vm.limitHit) {
+        // The script may have caught either, and failed for a reason of its own since.
+        if (vm.limitHit && message.find(kTooDeep) != std::string::npos) {
             return Status(ErrorCode::Overflow, "Luau script exceeded its call depth limit");
         }
-        if (vm.lastStatus.failed()) {
+        if (comesFrom(message, vm.lastStatus)) {
             return vm.lastStatus;
         }
         return Status(ErrorCode::Internal, "Luau script error (see the diagnostics)");
@@ -793,7 +796,7 @@ void vmInterrupt(lua_State* L, int gc) {
     // Frames of this thread, the host's entry frames included. The interrupt runs on each Luau function entry.
     if (vm.limits.maxCallDepth != 0 && static_cast<u32>(lua_stackdepth(L)) > vm.limits.maxCallDepth) {
         vm.runtime->limitExceeded(vm, "call depth");
-        luaL_errorL(L, "script exceeded its call depth limit");
+        luaL_errorL(L, "%s", kTooDeep);
     }
 }
 
@@ -1825,8 +1828,7 @@ void LuauRuntime::debugAt(lua_State* L, int line) {
     vm.stopRefs.clear();
     vm.stopped = nullptr;
     if (action == cysigyr::ScriptDebugAction::Abort) {
-        vm.lastStatus = Status(ErrorCode::Cancelled, "Luau script aborted by the debugger");
-        luaL_errorL(L, "script aborted by the debugger");
+        raise(L, Status(ErrorCode::Cancelled, "Luau script aborted by the debugger"));
     }
 }
 

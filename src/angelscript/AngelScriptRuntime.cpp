@@ -17,6 +17,7 @@
 #include "cybryd/sdk/BudgetClock.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
+#include "cybryd/sdk/ScriptError.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/DebugAdapter.h"
 #include "cybryd/sdk/Trace.h"
@@ -1681,7 +1682,7 @@ Status AngelScriptRuntime::failure(ContextEngine& ce, asIScriptContext* ctx, int
         d.message = text != nullptr ? text : "script exception";
         d.code = "angelscript:runtime";
         report(d);
-        if (ce.lastStatus.failed()) {
+        if (comesFrom(d.message, ce.lastStatus)) { // not one that the script caught before
             return ce.lastStatus;
         }
         return Status(ErrorCode::Internal, "AngelScript script exception (see the diagnostics)");
@@ -1833,7 +1834,8 @@ void AngelScriptRuntime::debugAt(ContextEngine& ce, asIScriptContext* ctx) {
 }
 
 void AngelScriptRuntime::debugError(ContextEngine& ce, asIScriptContext* ctx) {
-    const ErrorCode code = ce.lastStatus.failed() ? ce.lastStatus.code() : ErrorCode::Internal;
+    const char* text = ctx->GetExceptionString();
+    const ErrorCode code = comesFrom(text != nullptr ? text : "", ce.lastStatus) ? ce.lastStatus.code() : ErrorCode::Internal;
     if (ce.stopped != nullptr || code == ErrorCode::Cancelled || code == ErrorCode::Timeout ||
         code == ErrorCode::OutOfMemory) {
         return;
@@ -1847,7 +1849,6 @@ void AngelScriptRuntime::debugError(ContextEngine& ce, asIScriptContext* ctx) {
                                   : ce.current != nullptr ? std::string_view(ce.current->path)
                                                           : std::string_view();
     const DebugLocation where{path, line > 0 ? static_cast<u32>(line) : 0u, {}, ctx->GetCallstackSize()};
-    const char* text = ctx->GetExceptionString();
     const DebugStop why{cysigyr::ScriptStopReason::Exception, 0, text != nullptr ? text : "script exception"};
     if (stopContext(ce, ctx, where, why) == cysigyr::ScriptDebugAction::Abort) {
         ce.lastStatus = Status(ErrorCode::Cancelled, "AngelScript script aborted by the debugger");

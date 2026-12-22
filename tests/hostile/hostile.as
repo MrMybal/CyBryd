@@ -34,3 +34,17 @@ int cut(Counter@ c, uint64 id) {
     c.changed.disconnect(id);
     return 1;
 }
+
+// Catches an error of C++, then fails for a reason of its own, or for the same.
+int swallow(int how) {
+    try {
+        Gate::act(9);
+        return 0;
+    } catch {
+        if (how == 1) {
+            Gate::act(9);
+        }
+    }
+    Counter@ nothing;
+    return nothing.value;
+}

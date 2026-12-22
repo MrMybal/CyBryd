@@ -15,6 +15,7 @@
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
+#include "cybryd/sdk/ScriptError.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/Trace.h"
 
@@ -630,8 +631,10 @@ private:
             return Status(ErrorCode::OutOfMemory, "Python script ran out of memory");
         }
         const bool syntax = detail::pendingSyntaxError(); // compile() or import of a broken module at run time
-        report(detail::takeDiagnostic(path, syntax ? "python:syntax" : "python:runtime"));
-        if (tLastStatus.failed()) {
+        const cysigyr::ScriptDiagnostic error = detail::takeDiagnostic(path, syntax ? "python:syntax" : "python:runtime");
+        report(error);
+        // Not one that the script caught before: the traceback, below the error, tells those too.
+        if (comesFrom(std::string_view(error.message).substr(0, error.message.find("\nTraceback")), tLastStatus)) {
             return tLastStatus;
         }
         return Status(ErrorCode::Internal, "Python script error (see the diagnostics)");

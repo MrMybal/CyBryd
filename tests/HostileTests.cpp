@@ -596,6 +596,27 @@ CYBRYD_TEST(Hostile_SurvivesErrorsInARow) {
     });
 }
 
+// The host gets the code of the error that ended the call, not that of one the script caught before.
+CYBRYD_TEST(Hostile_CaughtErrorsAreOver) {
+    forEachLanguage("hostile", [](Stage& s) {
+        const bool lua = s.language.runtime == "luau" || s.language.runtime == "luajit";
+        if (!lua && s.language.runtime != "angelscript" && s.language.runtime != "csharp" && s.language.runtime != "python") {
+            return; // nothing catches an error in a graph, nor a trap in a module
+        }
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        for (const i64 how : {i64{0}, i64{1}, i64{2}}) { // caught; caught and thrown again; a recursion caught
+            if (how == 2 && !lua) {
+                continue;
+            }
+            const Result<Variant> r = s.invoke(h, "swallow", {Variant(how)});
+            CYBRYD_CHECK(r.failed());
+            std::printf("  %d: %s\n", static_cast<int>(how), r.status().message());
+            CYBRYD_CHECK(r.status().code() == (how == 1 ? ErrorCode::PermissionDenied : ErrorCode::Internal));
+        }
+    });
+}
+
 // No script escapes its limits: neither by catching their error, nor inside a function of its standard library.
 CYBRYD_TEST(Hostile_CannotEscapeTheLimits) {
     forEachLanguage("escape", [](Stage& s) {

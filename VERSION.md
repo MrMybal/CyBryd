@@ -158,6 +158,10 @@ Library audit of 2026-12-22.
   comes back is not stopped; the memory of a script is what can be proved against it, since one heap serves them all.
   About 0.3 ns per turn of a loop and 1 ns per function in an optimized assembly, 2 ns when loaded from source.
   `kBridgeVersion` is 2: `CyBryd.dll`, `CyBryd.Compiler.dll` and the runtime go together.
+- **An error a script caught is over** (B16): the host got its code when the call failed later for another reason (a
+  missing argument caught by `pcall`, then `error("other")`: `InvalidArgument` instead of `Internal`). In Luau, LuaJIT,
+  AngelScript and Python the code of a refusal now goes to the host only when the error that ended the call holds its
+  message: not caught, thrown again or wrapped. The same for a recursion caught in Luau or LuaJIT (`Overflow`).
 
 ## 0.2.0 — 2026-12-16
 

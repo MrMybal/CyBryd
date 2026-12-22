@@ -47,3 +47,19 @@ function cut(c, id)
     c.changed:disconnect(id)
     return 1
 end
+
+-- Catches an error of C++ (or a recursion that is too deep), then fails for a reason of its own, or passes it on.
+local function deep(n)
+    return deep(n + 1) + 1
+end
+
+function swallow(how)
+    local ok, e = pcall(how == 2 and deep or Gate.act, 9)
+    if ok then
+        return 0
+    elseif how == 1 then
+        error(e)
+    end
+    local nothing = nil
+    return nothing.field
+end

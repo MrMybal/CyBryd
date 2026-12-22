@@ -55,6 +55,21 @@ public static class Script
         return 1;
     }
 
+    // Catches an error of C++, then fails for a reason of its own, or passes it on.
+    public static long swallow(long how)
+    {
+        try
+        {
+            Act(9);
+            return 0;
+        }
+        catch when (how != 1)
+        {
+        }
+        string? nothing = null;
+        return nothing!.Length;
+    }
+
     // Uses an object by the bits of its handle, in each way there is.
     public static long probe(long bits, long how)
     {

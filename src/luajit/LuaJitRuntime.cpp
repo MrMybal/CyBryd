@@ -12,6 +12,7 @@
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/MemberCache.h"
+#include "cybryd/sdk/ScriptError.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/Trace.h"
 
@@ -145,6 +146,7 @@ Result<Variant> toVariant(lua_State* L, int idx);
 // --- Memory and limits --------------------------------------------------------------------------------------------
 
 constexpr usize kLargeBlock = 64 * 1024;
+constexpr const char* kTooDeep = "script exceeded its call depth limit";
 
 /// The VM's allocator: LuaJIT's own (mmap-based: GC64 needs 47-bit addresses, which malloc does not give
 /// everywhere, Android's tagged heap pointers for one), with the context's memory quota on top.
@@ -543,10 +545,11 @@ private:
         if (code == LUA_ERRSYNTAX) {
             return Status(ErrorCode::InvalidData, "LuaJIT compile error (see the diagnostics)");
         }
-        if (vm.limitHit) {
+        // The script may have caught either, and failed for a reason of its own since.
+        if (vm.limitHit && message.find(kTooDeep) != std::string::npos) {
             return Status(ErrorCode::Overflow, "LuaJIT script exceeded its call depth limit");
         }
-        if (vm.lastStatus.failed()) {
+        if (comesFrom(message, vm.lastStatus)) {
             return vm.lastStatus;
         }
         return Status(ErrorCode::Internal, "LuaJIT script error (see the diagnostics)");
@@ -704,7 +707,7 @@ void countHook(lua_State* L, lua_Debug* ar) {
     if (reason != nullptr) {
         vm.runtime->limitExceeded(vm, reason);
         if (std::string_view(reason) == "call depth") {
-            luaL_error(L, "script exceeded its call depth limit"); // fails that call: a script may catch it and go on
+            luaL_error(L, "%s", kTooDeep); // fails that call: a script may catch it and go on
         }
         // From here the hook runs at each instruction, until the outermost call from C++ has returned: whatever catches
         // the error (pcall, xpcall, a coroutine), it comes again at once.
