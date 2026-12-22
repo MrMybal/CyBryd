@@ -64,7 +64,7 @@ struct MemberRef {
     RefKind kind = RefKind::Type;
     std::string typeName;
     std::string member;
-    const ApiSurface* surface = nullptr;
+    u64 surface = 0; ///< the ApiSurface::serial() that `type`, `method` and `field` are of (0: none yet)
     const ExposedType* type = nullptr;
     const ExposedMethod* method = nullptr;
     const ExposedField* field = nullptr;
@@ -755,7 +755,8 @@ Result<MemberRef*> resolve(InstanceState& st, u32 ref, RefKind kind) {
     }
     MemberRef& r = st.refs[ref - 1];
     Binder& binder = binderOf(st);
-    if (r.surface != &binder.surface()) {
+    if (r.surface != binder.surface().serial()) {
+        r.surface = 0; // until all is found: a member that is gone leaves nothing to use
         CY_TRY_ASSIGN(r.type, binder.type(r.typeName));
         r.method = nullptr;
         r.field = nullptr;
@@ -779,7 +780,7 @@ Result<MemberRef*> resolve(InstanceState& st, u32 ref, RefKind kind) {
             break;
         case RefKind::Type: break;
         }
-        r.surface = &binder.surface();
+        r.surface = binder.surface().serial();
     }
     return &r;
 }

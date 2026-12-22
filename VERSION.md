@@ -177,6 +177,9 @@ Library audit of 2026-12-22.
     a `u64` from 2^63 up was refused by C++. Bindings to generate again for it.
   - The Luau runtime does not build any more for a 32-bit target, where it already took one object for another.
   - `Int64` is a reserved global name in Luau and LuaJIT. New header `cybryd/sdk/Numbers.h` for the runtimes.
+- **WebAssembly and C#: a reference follows the API** (B19). A type or a member that a script found was taken for up to
+  date when the new API was at the address of the old one: after two changes of the API (C++ modules reloaded) the script
+  used freed memory, or a method that its profile had lost. The API's serial number is compared now.
 
 ## 0.2.0 — 2026-12-16
 

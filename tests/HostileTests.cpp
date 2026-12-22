@@ -714,6 +714,36 @@ CYBRYD_TEST(Hostile_NumbersAreNotCut) {
     });
 }
 
+// What a script found in the API is looked up again when the API changed, wherever the new one is in memory.
+CYBRYD_TEST(Hostile_ReferencesFollowTheApi) {
+    forEachLanguage("numbers", [](Stage& s) {
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        const Watchdog watch(s.language.label, std::chrono::seconds(60));
+        s.hook.quiet = true;
+        const cysigyr::ScriptContextId context = s.host.contextOf(conformance::kFullProfile).value();
+        const ModuleId gate = ModuleId::fromName("cybryd.tests.gate");
+        gSerial = 7;
+        constexpr int kTurns = 300;
+        int right = 0;
+        int back = 0; // how often a new API is where an old one was
+        for (int i = 0; i < kTurns; ++i) {
+            const bool found = asInt(s.invoke(h, "fetch")) == 7; // finds Gate.serial
+            const void* const first = s.host.surface(context).value().get();
+            (void)s.reg.unregisterModule(gate);
+            (void)s.invoke(h, "echo", {Variant(i64{1})}); // a second API, that the script does not look at
+            CYBRYD_REQUIRE(s.installGate());
+            (void)s.reg.unregisterModule(gate);
+            const bool refused = s.invoke(h, "fetch").failed(); // a third, without Gate
+            back += s.host.surface(context).value().get() == first ? 1 : 0;
+            right += found && refused ? 1 : 0;
+            CYBRYD_REQUIRE(s.installGate());
+        }
+        std::printf("  %d of %d, %d at the same place\n", right, kTurns, back);
+        CYBRYD_CHECK(right == kTurns);
+    });
+}
+
 // The host gets the code of the error that ended the call, not that of one the script caught before.
 CYBRYD_TEST(Hostile_CaughtErrorsAreOver) {
     forEachLanguage("hostile", [](Stage& s) {
