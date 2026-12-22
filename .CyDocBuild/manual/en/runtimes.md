@@ -36,7 +36,7 @@ The build compiles LuaJIT and its host tools, including when cross-compiling. Sc
 
 `CYBRYD_WASM_WAMR` and `CYBRYD_WASM_WASM3` default to ON; `CYBRYD_WASM_WASMTIME` defaults to OFF. Wasmtime uses a vendored prebuilt C API for Windows x64 and Linux x86_64. Compile guests with a wasm32-capable clang, Rust or a compatible toolchain. Rust examples require `wasm32-unknown-unknown`.
 
-The C/C++ ABI is in `guest/c/cybryd.h`; the Rust SDK is in `guest/rust/cybryd`. Generate profile-specific typed guest bindings. WAMR AOT is not implemented.
+The C/C++ ABI is in `guest/c/cybryd.h`; the Rust SDK is in `guest/rust/cybryd`. Generate profile-specific typed guest bindings. The memory, instruction and time limits of the context hold in the three engines; a string that C++ returns counts in the memory of the module until it takes it. WAMR AOT is not implemented.
 
 ## C# {#csharp}
 

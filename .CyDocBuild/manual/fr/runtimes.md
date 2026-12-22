@@ -24,6 +24,8 @@ sourceRevision: 1
 
 Les deux moteurs sont compilÃ©s depuis les sources incluses. Luau propose l'API rÃ©flÃ©chie, des valeurs mathÃ©matiques immuables et des dÃ©finitions `.d.luau` gÃ©nÃ©rÃ©es. La gÃ©nÃ©ration de code natif et la vÃ©rification de types Analysis ne sont pas incluses ; le dÃ©compte d'instructions utilise des points de contrÃ´le.
 
+Deux exÃ©cutions d'un jeu sont identiques en Luau et en LuaJIT : `math.random` part d'une graine fixe dans chaque contexte, et `pairs` parcourt une table dans le mÃªme ordre. Appelez `math.randomseed` avec votre propre graine pour changer les tirages. L'ordre d'une table dont les clÃ©s sont des tables, des fonctions ou des objets suit leurs adresses.
+
 AngelScript propose les dÃ©clarations `.as` gÃ©nÃ©rÃ©es et la compilation en bytecode. Les deux moteurs exigent du texte source pour les mods non fiables, car ils ne vÃ©rifient pas un bytecode prÃ©compilÃ© arbitraire.
 
 ## LuaJIT {#luajit}
@@ -34,7 +36,7 @@ La compilation produit LuaJIT et ses outils hÃ´tes, y compris en compilation c
 
 `CYBRYD_WASM_WAMR` et `CYBRYD_WASM_WASM3` valent ON par dÃ©faut ; `CYBRYD_WASM_WASMTIME` vaut OFF. Wasmtime utilise une API C prÃ©compilÃ©e incluse pour Windows x64 et Linux x86_64. Compilez les modules invitÃ©s avec clang compatible wasm32, Rust ou une chaÃ®ne compatible. Les exemples Rust demandent `wasm32-unknown-unknown`.
 
-L'ABI C/C++ est dans `guest/c/cybryd.h` ; le SDK Rust est dans `guest/rust/cybryd`. GÃ©nÃ©rez les bindings invitÃ©s typÃ©s propres au profil. WAMR AOT n'est pas implÃ©mentÃ©.
+L'ABI C/C++ est dans `guest/c/cybryd.h` ; le SDK Rust est dans `guest/rust/cybryd`. GÃ©nÃ©rez les bindings invitÃ©s typÃ©s propres au profil. Les limites de mÃ©moire, d'instructions et de temps du contexte tiennent dans les trois moteurs ; une chaÃ®ne rendue par C++ compte dans la mÃ©moire du module tant qu'il ne l'a pas prise. WAMR AOT n'est pas implÃ©mentÃ©.
 
 ## C# {#csharp}
 
