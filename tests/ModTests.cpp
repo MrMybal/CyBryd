@@ -11,10 +11,13 @@
 #include "cybryd/cybrydc/Cybrydc.h"
 
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #ifndef CYBRYD_TEST_MODS_DIR
 #error "CYBRYD_TEST_MODS_DIR must name tests/mods"
@@ -222,6 +225,72 @@ CYBRYD_TEST(Mod_PathsAndGlobs) {
 }
 
 // --- Loading and isolation ----------------------------------------------------------------------------------------
+
+// A pattern comes from the manifest of a mod, before any limit applies: it cannot keep the host busy, whatever it is.
+CYBRYD_TEST(Mod_GlobsCannotHoldTheHost) {
+    std::string pattern;
+    std::string path;
+    for (int i = 0; i < 200; ++i) {
+        pattern += "**/a/";
+        path += "a/";
+    }
+    const auto start = std::chrono::steady_clock::now();
+    CYBRYD_CHECK(!matchModGlob("**/a/**/a/**/a/**/a/**/a/**/a/**/a/**/a/**/a/**/a/b", // ten of them took a quarter of a second
+                               "a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a"));
+    CYBRYD_CHECK(matchModGlob(pattern + "b", path + "b"));
+    CYBRYD_CHECK(!matchModGlob(pattern + "b", path + path + "c"));
+    CYBRYD_CHECK(!matchModGlob("**/**/**/**/**/**/**/**/**/**/**/**/x", path + "c"));
+    CYBRYD_CHECK(!matchModGlob("*a*a*a*a*a*a*a*a*a*a*a*a*b", std::string(4000, 'a')));
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    std::printf("  %lld ms\n", static_cast<long long>(ms));
+    CYBRYD_CHECK(ms < 1000);
+
+    // What it says is what trying every split says.
+    using Segments = std::vector<std::string>;
+    const std::function<bool(const Segments&, usize, const Segments&, usize)> every =
+        [&](const Segments& p, usize i, const Segments& t, usize j) {
+            if (i == p.size()) {
+                return j == t.size();
+            }
+            if (p[i] == "**") {
+                for (usize k = j; k <= t.size(); ++k) {
+                    if (every(p, i + 1, t, k)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            return j < t.size() && (p[i] == t[j] || p[i] == "*" || (p[i] == "a*" && t[j][0] == 'a')) && every(p, i + 1, t, j + 1);
+        };
+    const auto join = [](const Segments& s) {
+        std::string out;
+        for (const std::string& one : s) {
+            out += (out.empty() ? "" : "/") + one;
+        }
+        return out;
+    };
+    u32 seed = 7;
+    const auto pick = [&](std::initializer_list<const char*> of, usize most) {
+        Segments out;
+        do {
+            seed = seed * 1664525u + 1013904223u;
+            out.emplace_back(of.begin()[(seed >> 9) % of.size()]);
+        } while (out.size() < most && (seed >> 20) % 6 != 0);
+        return out;
+    };
+    int wrong = 0;
+    int matches = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const Segments p = pick({"**", "a", "b", "*", "a*", "**"}, 7);
+        const Segments t = pick({"a", "b", "ab", "a"}, 7);
+        const bool expected = every(p, 0, t, 0);
+        matches += expected ? 1 : 0;
+        if (matchModGlob(join(p), join(t)) != expected && wrong++ < 5) {
+            std::printf("  %s on %s: not %d\n", join(p).c_str(), join(t).c_str(), expected);
+        }
+    }
+    CYBRYD_CHECK(wrong == 0 && matches > 1000 && matches < 19000);
+}
 
 CYBRYD_TEST(Mod_LoadsInDependencyOrder_EachInItsOwnContext) {
     Host f;

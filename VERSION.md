@@ -162,6 +162,9 @@ Library audit of 2026-12-22.
   missing argument caught by `pcall`, then `error("other")`: `InvalidArgument` instead of `Internal`). In Luau, LuaJIT,
   AngelScript and Python the code of a refusal now goes to the host only when the error that ended the call holds its
   message: not caught, thrown again or wrapped. The same for a recursion caught in Luau or LuaJIT (`Overflow`).
+- **The patterns of a mod manifest cost nothing** (B17): each `**` doubled the time of a match, so a hostile manifest
+  held the host before any limit applied (ten: 0.3 s, twelve: 11 s). The time is now that of the pattern times the path;
+  what a pattern matches does not change.
 
 ## 0.2.0 — 2026-12-16
 

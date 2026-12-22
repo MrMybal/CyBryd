@@ -93,24 +93,31 @@ bool matchSegment(std::string_view pattern, std::string_view text) noexcept {
     return p == pattern.size();
 }
 
-bool matchSegments(const std::vector<std::string_view>& pattern, usize pi, const std::vector<std::string_view>& path,
-                   usize ti) noexcept {
-    while (pi < pattern.size()) {
-        if (pattern[pi] == "**") {
-            for (usize skip = ti; skip <= path.size(); ++skip) {
-                if (matchSegments(pattern, pi + 1, path, skip)) {
-                    return true;
-                }
-            }
+/// `**` is any number of segments. Only the last one met is ever made longer: whatever an earlier one could take, the
+/// last can take too. A match costs at most the segments of the pattern times those of the path.
+bool matchSegments(const std::vector<std::string_view>& pattern, const std::vector<std::string_view>& path) noexcept {
+    usize p = 0;
+    usize t = 0;
+    usize star = std::string_view::npos; // after the last `**`
+    usize mark = 0;                      // where what follows it was last tried
+    while (t < path.size()) {
+        if (p < pattern.size() && pattern[p] == "**") {
+            star = ++p;
+            mark = t;
+        } else if (p < pattern.size() && matchSegment(pattern[p], path[t])) {
+            ++p;
+            ++t;
+        } else if (star != std::string_view::npos) {
+            p = star;
+            t = ++mark;
+        } else {
             return false;
         }
-        if (ti >= path.size() || !matchSegment(pattern[pi], path[ti])) {
-            return false;
-        }
-        ++pi;
-        ++ti;
     }
-    return ti == path.size();
+    while (p < pattern.size() && pattern[p] == "**") {
+        ++p;
+    }
+    return p == pattern.size();
 }
 
 // --- Manifest -----------------------------------------------------------------------------------------------------
@@ -411,7 +418,7 @@ bool isSafeModPath(std::string_view path) noexcept {
 }
 
 bool matchModGlob(std::string_view pattern, std::string_view path) noexcept {
-    return matchSegments(segments(pattern), 0, segments(path), 0);
+    return matchSegments(segments(pattern), segments(path));
 }
 
 Result<ModManifest> ModManifest::parse(std::string_view json, std::string* detail) {
