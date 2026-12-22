@@ -94,6 +94,7 @@ struct ContextState {
     ScriptContextId context = kDefaultContext;
     std::optional<Binder> binder;
     cysigyr::ScriptLimits limits{};
+    u32 scripts = 0; ///< versions of scripts it holds, those that ended their service but still run included
 };
 
 enum class RefKind : u8 {
@@ -147,12 +148,15 @@ struct InstanceState {
     bool limitHit = false;
 };
 
+/// One version of a script: a hot reload makes a new one.
 struct WasmScript {
     WasmRuntime* runtime = nullptr;
-    ScriptModuleHandle handle;
+    ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
     ContextState* cx = nullptr;
     std::unique_ptr<InstanceState> state;
+    bool reloading = false; ///< its next version is starting
+    std::unique_ptr<WasmScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
 };
 
 struct FunctionTarget {
@@ -325,9 +329,7 @@ public:
     void shutdown() noexcept override {
         std::scoped_lock lock(mutex_);
         for (auto& [id, script] : scripts_) {
-            if (script->state) {
-                teardown(*script->state);
-            }
+            drop(std::move(script));
         }
         scripts_.clear();
         (void)tracker_.invalidateAll();
@@ -340,12 +342,7 @@ public:
             return Status(ErrorCode::InvalidState, "The Wasm runtime is not attached to a BrydHost");
         }
         CY_TRY_ASSIGN(ContextState* cx, context(request.context));
-        auto script = std::make_unique<WasmScript>();
-        script->runtime = this;
-        script->handle = ScriptModuleHandle(++nextHandle_);
-        script->path = std::string(request.virtualPath);
-        script->cx = cx;
-        CY_TRY_ASSIGN(script->state, build(*script, request));
+        CY_TRY_ASSIGN(std::unique_ptr<WasmScript> script, startNew(*cx, request));
         const ScriptModuleHandle handle = script->handle;
         scripts_.emplace(handle.value(), std::move(script));
         return handle;
@@ -360,21 +357,25 @@ public:
         if (request.context != script->cx->context) {
             return Status(ErrorCode::InvalidArgument, "A reload keeps the script's context: unload and load instead");
         }
-        if (script->state && script->state->depth != 0) {
-            return Status(ErrorCode::InvalidState, "A Wasm script cannot be reloaded while it runs");
+        if (script->reloading) {
+            return Status(ErrorCode::InvalidState, "This Wasm script is already being reloaded");
         }
-        const std::string oldPath = script->path;
-        script->path = std::string(request.virtualPath);
-        auto state = build(*script, request); // a broken new version keeps the old one
-        if (state.failed()) {
-            script->path = oldPath;
-            return state.status();
+        // The new version starts beside the old one, which goes once the new one is there: a version that does not
+        // validate, or whose start function fails, leaves the old one as it was.
+        script->reloading = true;
+        Result<std::unique_ptr<WasmScript>> fresh = startNew(*script->cx, request);
+        const auto it = scripts_.find(handle.value()); // the start function may have unloaded it
+        if (it != scripts_.end()) {
+            it->second->reloading = false;
         }
-        if (script->state) {
-            teardown(*script->state);
+        if (fresh.failed()) {
+            return fresh.status();
         }
-        script->state = std::move(state).value();
-        (void)tracker_.prune();
+        if (it == scripts_.end()) {
+            drop(std::move(fresh).value());
+            return Status(ErrorCode::NotFound, "The Wasm script was unloaded while its new version started");
+        }
+        drop(std::exchange(it->second, std::move(fresh).value()));
         return Status::success();
     }
 
@@ -384,16 +385,9 @@ public:
         if (it == scripts_.end()) {
             return Status(ErrorCode::NotFound, "Unknown Wasm script");
         }
-        if (it->second->state && it->second->state->depth != 0) {
-            return Status(ErrorCode::InvalidState, "A Wasm script cannot be unloaded while it runs");
-        }
-        if (it->second->state) {
-            teardown(*it->second->state);
-        }
-        const ScriptContextId context = it->second->cx != nullptr ? it->second->cx->context : kDefaultContext;
+        std::unique_ptr<WasmScript> script = std::move(it->second);
         scripts_.erase(it);
-        (void)tracker_.prune();
-        closeIfReleased(context);
+        drop(std::move(script));
         return Status::success();
     }
 
@@ -492,7 +486,8 @@ public:
     /// One call from C++ into an instance. The outermost one refreshes the API and resets the limits.
     class Entry {
     public:
-        Entry(WasmRuntime& runtime, WasmScript& script, InstanceState& st) : st_(st) {
+        Entry(WasmRuntime& runtime, WasmScript& script, InstanceState& st)
+            : runtime_(runtime), script_(script), st_(st) {
             if (st.depth++ == 0) {
                 (void)script.cx->binder->refresh();
                 st.lastStatus = Status::success();
@@ -509,12 +504,17 @@ public:
         ~Entry() {
             if (--st_.depth == 0) {
                 st_.strings.clear();
+                if (script_.dropped != nullptr) {
+                    runtime_.drop(std::move(script_.dropped));
+                }
             }
         }
         Entry(const Entry&) = delete;
         Entry& operator=(const Entry&) = delete;
 
     private:
+        WasmRuntime& runtime_;
+        WasmScript& script_;
         InstanceState& st_;
     };
 
@@ -547,10 +547,8 @@ private:
         }
         const auto it = contexts_.find(context);
         if (it != contexts_.end()) {
-            for (const auto& [id, script] : scripts_) {
-                if (script->cx == it->second.get()) {
-                    return;
-                }
+            if (it->second->scripts != 0) {
+                return;
             }
             contexts_.erase(it);
         }
@@ -573,9 +571,45 @@ private:
 
     Result<std::unique_ptr<InstanceState>> build(WasmScript& script, const cysigyr::ScriptLoadRequest& request);
 
-    /// Releases what an instance holds. `invalidateCallables`: also invalidates the script's callables (not when a
-    /// new version failed to load: the old one keeps running).
-    void teardown(InstanceState& st, bool invalidateCallables = true) noexcept {
+    /// A new script (or a new version of one), started. Its handle names its callables and connections.
+    Result<std::unique_ptr<WasmScript>> startNew(ContextState& cx, const cysigyr::ScriptLoadRequest& request) {
+        auto script = std::make_unique<WasmScript>();
+        script->runtime = this;
+        script->handle = ScriptModuleHandle(++nextHandle_);
+        script->path = std::string(request.virtualPath);
+        script->cx = &cx;
+        ++cx.scripts;
+        auto state = build(*script, request);
+        if (state.failed()) {
+            drop(std::move(script));
+            return state.status();
+        }
+        script->state = std::move(state).value();
+        return script;
+    }
+
+    /// Takes a version of a script out of service. What it gave C++ (functions, connections) goes now, and so does the
+    /// rest unless the script is running: unloaded or reloaded by a call it makes, it ends with its last call.
+    void drop(std::unique_ptr<WasmScript> script) noexcept {
+        if (script->state && script->state->depth != 0) {
+            disown(*script->state);
+            (void)tracker_.prune();
+            WasmScript& s = *script;
+            s.dropped = std::move(script);
+            return;
+        }
+        ContextState& cx = *script->cx;
+        if (script->state) {
+            teardown(*script->state);
+        }
+        script.reset();
+        --cx.scripts;
+        (void)tracker_.prune();
+        closeIfReleased(cx.context); // last: the state of the context may be gone
+    }
+
+    /// Undoes the connections of a script and invalidates the functions it gave C++.
+    void disown(InstanceState& st) noexcept {
         Binder& binder = *st.script->cx->binder;
         for (const Connection& c : st.connections) {
             if (auto type = binder.typeOf(c.object); type.ok()) {
@@ -584,9 +618,12 @@ private:
             (void)host_->objects().release(c.object);
         }
         st.connections.clear();
-        if (invalidateCallables) {
-            (void)tracker_.invalidateModule(st.script->handle);
-        }
+        (void)tracker_.invalidateModule(st.script->handle);
+    }
+
+    /// Releases what a version of a script holds, its callables included, and destroys its instance.
+    void teardown(InstanceState& st) noexcept {
+        disown(st);
         st.instance.reset();
         st.module.reset();
         for (const u64 bits : st.handles) {
@@ -608,7 +645,7 @@ private:
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextState>> contexts_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, state still held
-    std::unordered_map<u64, std::unique_ptr<WasmScript>> scripts_;
+    std::unordered_map<u64, std::unique_ptr<WasmScript>> scripts_; ///< by the handle given when they were loaded
     u64 nextHandle_ = 0;
 
 public:
@@ -1163,7 +1200,7 @@ Result<std::unique_ptr<InstanceState>> WasmRuntime::build(WasmScript& script, co
             const Status recorded = st->lastStatus;
             report(cysigyr::ScriptDiagnosticSeverity::Error, script.path,
                    error.empty() ? std::string("the module could not be instantiated") : error, "wasm:instantiate");
-            teardown(*st, false);
+            teardown(*st);
             return recorded.failed() ? recorded
                                      : Status(ErrorCode::InvalidData, "WebAssembly module failed to instantiate (see the diagnostics)");
         }
@@ -1181,7 +1218,7 @@ Result<std::unique_ptr<InstanceState>> WasmRuntime::build(WasmScript& script, co
                    "module built for CyBryd ABI version " + std::to_string(static_cast<u32>(result[0])) +
                        ", this runtime implements version " + std::to_string(kAbiVersion),
                    "wasm:abi");
-            teardown(*st, false);
+            teardown(*st);
             return Status(ErrorCode::VersionMismatch, "WebAssembly module built for another CyBryd ABI version");
         }
     }

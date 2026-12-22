@@ -1,0 +1,145 @@
+{
+  "format": "cybryd.graph", "version": 1,
+  "functions": [
+    {
+      "name": "leave",
+      "nodes": [
+        {"id": "leave_start", "kind": "entry"},
+        {"id": "leave_one", "kind": "call", "type": "Gate", "method": "act", "inputs": {"what": 1}},
+        {"id": "leave_two", "kind": "call", "type": "Gate", "method": "act", "inputs": {"what": 2}},
+        {"id": "leave_ret", "kind": "return", "inputs": {"value": 5}}
+      ],
+      "links": [
+        {"from": "leave_start.then", "to": "leave_one.exec"},
+        {"from": "leave_one.then", "to": "leave_two.exec"},
+        {"from": "leave_two.then", "to": "leave_ret.exec"}
+      ]
+    },
+    {
+      "name": "leaveAndFail",
+      "nodes": [
+        {"id": "leaveAndFail_start", "kind": "entry"},
+        {"id": "leaveAndFail_one", "kind": "call", "type": "Gate", "method": "act", "inputs": {"what": 1}},
+        {"id": "leaveAndFail_nine", "kind": "call", "type": "Gate", "method": "act", "inputs": {"what": 9}},
+        {"id": "leaveAndFail_ret", "kind": "return", "inputs": {"value": 5}}
+      ],
+      "links": [
+        {"from": "leaveAndFail_start.then", "to": "leaveAndFail_one.exec"},
+        {"from": "leaveAndFail_one.then", "to": "leaveAndFail_nine.exec"},
+        {"from": "leaveAndFail_nine.then", "to": "leaveAndFail_ret.exec"}
+      ]
+    },
+    {
+      "name": "cling", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "cling_start", "kind": "entry"},
+        {"id": "cling_one", "kind": "call", "type": "Gate", "method": "act", "inputs": {"what": 1}},
+        {"id": "cling_late", "kind": "function", "function": "onChangedLate"},
+        {"id": "cling_plus", "kind": "function", "function": "plusOne"},
+        {"id": "cling_connect", "kind": "connect", "type": "Counter", "signal": "changed"},
+        {"id": "cling_store", "kind": "call", "type": "Counter", "method": "store"},
+        {"id": "cling_fire", "kind": "call", "type": "Counter", "method": "fire"},
+        {"id": "cling_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "cling_start.then", "to": "cling_one.exec"},
+        {"from": "cling_one.then", "to": "cling_connect.exec"},
+        {"from": "cling_start.c", "to": "cling_connect.self"},
+        {"from": "cling_late.value", "to": "cling_connect.handler"},
+        {"from": "cling_connect.then", "to": "cling_store.exec"},
+        {"from": "cling_start.c", "to": "cling_store.self"},
+        {"from": "cling_plus.value", "to": "cling_store.fn"},
+        {"from": "cling_store.then", "to": "cling_fire.exec"},
+        {"from": "cling_start.c", "to": "cling_fire.self"},
+        {"from": "cling_fire.then", "to": "cling_ret.exec"},
+        {"from": "cling_fire.result", "to": "cling_ret.value"}
+      ]
+    },
+    {
+      "name": "listen", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "listen_start", "kind": "entry"},
+        {"id": "listen_fn", "kind": "function", "function": "onChanged"},
+        {"id": "listen_connect", "kind": "connect", "type": "Counter", "signal": "changed"},
+        {"id": "listen_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "listen_start.then", "to": "listen_connect.exec"},
+        {"from": "listen_start.c", "to": "listen_connect.self"},
+        {"from": "listen_fn.value", "to": "listen_connect.handler"},
+        {"from": "listen_connect.then", "to": "listen_ret.exec"}
+      ]
+    },
+    {
+      "name": "lend", "params": [{"name": "c", "type": "Counter"}],
+      "nodes": [
+        {"id": "lend_start", "kind": "entry"},
+        {"id": "lend_fn", "kind": "function", "function": "leavingPlusOne"},
+        {"id": "lend_store", "kind": "call", "type": "Counter", "method": "store"},
+        {"id": "lend_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "lend_start.then", "to": "lend_store.exec"},
+        {"from": "lend_start.c", "to": "lend_store.self"},
+        {"from": "lend_fn.value", "to": "lend_store.fn"},
+        {"from": "lend_store.then", "to": "lend_ret.exec"}
+      ]
+    },
+    {
+      "name": "onChangedLate", "export": false, "params": [{"name": "value", "type": "number"}],
+      "nodes": [
+        {"id": "onChangedLate_start", "kind": "entry"},
+        {"id": "onChangedLate_three", "kind": "call", "type": "Gate", "method": "act", "inputs": {"what": 3}},
+        {"id": "onChangedLate_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "onChangedLate_start.then", "to": "onChangedLate_three.exec"},
+        {"from": "onChangedLate_three.then", "to": "onChangedLate_ret.exec"}
+      ]
+    },
+    {
+      "name": "onChanged", "export": false, "params": [{"name": "value", "type": "number"}],
+      "nodes": [
+        {"id": "onChanged_start", "kind": "entry"},
+        {"id": "onChanged_one", "kind": "call", "type": "Gate", "method": "act", "inputs": {"what": 1}},
+        {"id": "onChanged_two", "kind": "call", "type": "Gate", "method": "act", "inputs": {"what": 2}},
+        {"id": "onChanged_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "onChanged_start.then", "to": "onChanged_one.exec"},
+        {"from": "onChanged_one.then", "to": "onChanged_two.exec"},
+        {"from": "onChanged_two.then", "to": "onChanged_ret.exec"}
+      ]
+    },
+    {
+      "name": "plusOne", "export": false, "params": [{"name": "x", "type": "number"}],
+      "nodes": [
+        {"id": "plusOne_start", "kind": "entry"},
+        {"id": "plusOne_op", "kind": "op", "op": "add", "inputs": {"b": 1}},
+        {"id": "plusOne_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "plusOne_start.x", "to": "plusOne_op.a"},
+        {"from": "plusOne_start.then", "to": "plusOne_ret.exec"},
+        {"from": "plusOne_op.value", "to": "plusOne_ret.value"}
+      ]
+    },
+    {
+      "name": "leavingPlusOne", "export": false, "params": [{"name": "x", "type": "number"}],
+      "nodes": [
+        {"id": "leavingPlusOne_start", "kind": "entry"},
+        {"id": "leavingPlusOne_one", "kind": "call", "type": "Gate", "method": "act", "inputs": {"what": 1}},
+        {"id": "leavingPlusOne_two", "kind": "call", "type": "Gate", "method": "act", "inputs": {"what": 2}},
+        {"id": "leavingPlusOne_op", "kind": "op", "op": "add", "inputs": {"b": 1}},
+        {"id": "leavingPlusOne_ret", "kind": "return"}
+      ],
+      "links": [
+        {"from": "leavingPlusOne_start.then", "to": "leavingPlusOne_one.exec"},
+        {"from": "leavingPlusOne_one.then", "to": "leavingPlusOne_two.exec"},
+        {"from": "leavingPlusOne_start.x", "to": "leavingPlusOne_op.a"},
+        {"from": "leavingPlusOne_two.then", "to": "leavingPlusOne_ret.exec"},
+        {"from": "leavingPlusOne_op.value", "to": "leavingPlusOne_ret.value"}
+      ]
+    }
+  ]
+}

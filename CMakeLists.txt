@@ -734,6 +734,11 @@ if(CYBRYD_BUILD_TESTS)
         set_tests_properties(cybryd_hostile_tests PROPERTIES TIMEOUT 300)
         target_compile_definitions(cybryd_hostile_tests PRIVATE
             CYBRYD_TEST_HOSTILE_DIR="${_cybryd_test_src}/tests/hostile")
+        if(CYBRYD_TEST_HOSTILE_WASM_MODULE)
+            add_dependencies(cybryd_hostile_tests cybryd_wasm_guest_modules)
+            target_compile_definitions(cybryd_hostile_tests PRIVATE
+                CYBRYD_TEST_HOSTILE_WASM="$<IF:$<BOOL:${CYBRYD_TEST_DATA_ROOT}>,${CYBRYD_TEST_DATA_ROOT}/wasm/hostile.wasm,${CYBRYD_TEST_HOSTILE_WASM_MODULE}>")
+        endif()
     endif()
 
     # Language plugins (P5): one test plugin per refusal case, plus the runtime plugins of a shared build.

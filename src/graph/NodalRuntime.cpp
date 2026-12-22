@@ -280,7 +280,8 @@ struct GraphScript {
     std::optional<Binder> binder;
     Execution mode = Execution::Interpreted;
     u64 generation = 1;
-    u32 active = 0; ///< calls of this script in progress
+    u32 active = 0; ///< calls of this script in progress (interpreted)
+    std::unique_ptr<GraphScript> dropped; ///< itself, once unloaded while it runs: its last call ends it
 
     // Interpreted
     std::vector<Value> variables;
@@ -366,8 +367,7 @@ public:
         debug_.close(); // a thread parked at a breakpoint holds the lock: release it first
         std::scoped_lock lock(mutex_);
         for (auto& [id, script] : scripts_) {
-            teardownInterpreted(*script, /*keepObjects=*/false);
-            teardownTranspiled(*script);
+            drop(std::move(script));
         }
         scripts_.clear();
         (void)tracker_.invalidateAll();
@@ -440,16 +440,13 @@ public:
         if (it == scripts_.end()) {
             return Status(ErrorCode::NotFound, "Unknown graph");
         }
-        if (it->second->active != 0) {
-            return Status(ErrorCode::InvalidState, "A graph cannot be unloaded while it runs");
-        }
-        teardownInterpreted(*it->second, false);
-        teardownTranspiled(*it->second);
         {
             std::scoped_lock index(indexMutex_);
             nodeIndex_.erase(it->first);
         }
+        std::unique_ptr<GraphScript> script = std::move(it->second);
         scripts_.erase(it);
+        drop(std::move(script));
         return Status::success();
     }
 
@@ -805,6 +802,9 @@ public:
     Result<Variant> callFunction(const FunctionTarget& target, cysokl::Span<const Variant> args) {
         std::scoped_lock lock(mutex_);
         GraphScript* s = find(ScriptModuleHandle(target.script));
+        if (s == nullptr) {
+            s = findRunning(target.script); // unloaded, but its last call is not over
+        }
         if (s == nullptr || s->generation != target.generation || s->mode != Execution::Interpreted ||
             target.function >= s->program->functions.size()) {
             return Status(ErrorCode::InvalidState, "This graph function belongs to a graph that was reloaded or unloaded");
@@ -843,6 +843,9 @@ private:
         const auto it = scripts_.find(handle.value());
         return it != scripts_.end() ? it->second.get() : nullptr;
     }
+
+    /// The script with this handle among those that run, unloaded or not.
+    GraphScript* findRunning(u64 handle) const noexcept;
 
     cysigyr::ScriptLimits limitsFor(ScriptContextId context) const {
         if (const auto it = limits_.find(context); it != limits_.end()) {
@@ -971,6 +974,17 @@ private:
             } else {
                 ++it;
             }
+        }
+    }
+
+    /// Takes a script out of service. What it gave C++ (functions, connections) goes now, and so does the rest unless
+    /// it is running: unloaded by a call it makes, it ends with its last call.
+    void drop(std::unique_ptr<GraphScript> script) noexcept {
+        teardownInterpreted(*script, /*keepObjects=*/script->active != 0);
+        teardownTranspiled(*script);
+        if (script->active != 0) {
+            GraphScript& s = *script;
+            s.dropped = std::move(script);
         }
     }
 
@@ -1763,6 +1777,15 @@ private:
     u32 gen_ = 0;
 };
 
+GraphScript* NodalRuntime::findRunning(u64 handle) const noexcept {
+    for (const Activation* a : activations_) {
+        if (a->s_.handle.value() == handle) {
+            return &a->s_;
+        }
+    }
+    return nullptr;
+}
+
 Result<Variant> NodalRuntime::invoke(GraphScript& s, u32 function, cysokl::Span<const Variant> args) {
     Budget& b = budgets_[s.context];
     if (b.depth == 0) {
@@ -1777,9 +1800,16 @@ Result<Variant> NodalRuntime::invoke(GraphScript& s, u32 function, cysokl::Span<
         GraphScript& script;
         NodalRuntime& rt;
         ~Scope() {
-            --budget.depth;
+            const ScriptContextId context = script.context;
             if (--script.active == 0) {
-                rt.sweep(script);
+                if (script.dropped != nullptr) {
+                    rt.drop(std::move(script.dropped));
+                } else {
+                    rt.sweep(script);
+                }
+            }
+            if (--budget.depth == 0 && context != kDefaultContext && !rt.limits_.contains(context)) {
+                rt.budgets_.erase(context); // released by the call (clearContextLimits)
             }
         }
     };

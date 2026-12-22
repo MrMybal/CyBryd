@@ -93,6 +93,8 @@ struct LuauScript {
     int exportsRef = LUA_NOREF;
     std::vector<Connection> connections;
     bool reloading = false; ///< its next version is starting
+    u32 running = 0;        ///< calls from C++ into it in progress
+    std::unique_ptr<LuauScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
 };
 
 /// One VM per execution context.
@@ -106,9 +108,11 @@ struct ContextVm {
     int objectCacheRef = LUA_NOREF;
     int typeCacheRef = LUA_NOREF;
     std::shared_ptr<Anchor> anchor = std::make_shared<Anchor>();
+    u32 scripts = 0; ///< versions of scripts it holds, those that ended their service but still run included
 
     // State of the current call from C++ (nested calls share it).
     u32 depth = 0;
+    bool settle = false; ///< something to collect or close once no call is in progress
     u64 steps = 0;
     Clock::time_point deadline{};
     bool limitHit = false;
@@ -232,7 +236,7 @@ public:
         debug_.close(); // a thread stopped at a breakpoint holds the lock: release it first
         std::scoped_lock lock(mutex_);
         for (auto& [id, script] : scripts_) {
-            teardown(*script);
+            drop(std::move(script));
         }
         scripts_.clear();
         (void)tracker_.invalidateAll();
@@ -281,13 +285,14 @@ public:
             return fresh.status();
         }
         if (it == scripts_.end()) {
-            teardown(*fresh.value());
+            const ScriptContextId context = vm.context;
+            drop(std::move(fresh).value());
             collect(vm);
+            closeIfReleased(context);
             return Status(ErrorCode::NotFound, "The Luau script was unloaded while its new version started");
         }
-        teardown(*it->second);
         indexPath(it->second->path, -1);
-        it->second = std::move(fresh).value();
+        drop(std::exchange(it->second, std::move(fresh).value()));
         indexPath(it->second->path, +1);
         collect(vm);
         return Status::success();
@@ -301,9 +306,10 @@ public:
         }
         ContextVm& vm = *it->second->vm;
         const ScriptContextId context = vm.context;
-        teardown(*it->second);
         indexPath(it->second->path, -1);
+        std::unique_ptr<LuauScript> script = std::move(it->second);
         scripts_.erase(it);
+        drop(std::move(script));
         collect(vm); // releases the objects the script held, now rather than at some later GC step
         closeIfReleased(context);
         return Status::success();
@@ -428,8 +434,8 @@ private:
     /// One call from C++ into a VM. The outermost one resets the execution budget and refreshes the API surface.
     class Entry {
     public:
-        Entry(LuauRuntime& runtime, ContextVm& vm, LuauScript* script)
-            : runtime_(runtime), vm_(vm), previous_(vm.current) {
+        Entry(LuauRuntime& runtime, ContextVm& vm, LuauScript& script)
+            : runtime_(runtime), vm_(vm), script_(script), previous_(vm.current) {
             if (vm.depth++ == 0) {
                 runtime.dropPendingRefs(vm);
                 (void)vm.binder->refresh();
@@ -439,7 +445,8 @@ private:
                 vm.lastStatus = Status::success();
                 vm.deadline = Clock::now() + std::chrono::microseconds(vm.limits.maxExecutionTimeUs);
             }
-            vm.current = script;
+            ++script.running;
+            vm.current = &script;
         }
         ~Entry() {
             if (--vm_.depth == 0) {
@@ -447,6 +454,7 @@ private:
                 vm_.lastThread = nullptr;
             }
             vm_.current = previous_;
+            runtime_.left(vm_, script_);
         }
         Entry(const Entry&) = delete;
         Entry& operator=(const Entry&) = delete;
@@ -457,6 +465,7 @@ private:
     private:
         LuauRuntime& runtime_;
         ContextVm& vm_;
+        LuauScript& script_;
         LuauScript* previous_;
     };
 
@@ -532,9 +541,12 @@ private:
         script->handle = ScriptModuleHandle(++nextHandle_);
         script->path = std::string(path);
         script->vm = &vm;
+        ++vm.scripts;
         if (Status st = start(vm, *script, bytecode); st.failed()) {
-            teardown(*script);
+            const ScriptContextId context = vm.context;
+            drop(std::move(script));
             collect(vm);
+            closeIfReleased(context);
             return st;
         }
         return script;
@@ -570,7 +582,40 @@ private:
         return Status(ErrorCode::Internal, "Luau script error (see the diagnostics)");
     }
 
-    void teardown(LuauScript& script) noexcept {
+    /// Takes a version of a script out of service. What it gave C++ (functions, connections) goes now, and so does the
+    /// rest unless the script is running: unloaded or reloaded by a call it makes, it ends with its last call.
+    void drop(std::unique_ptr<LuauScript> script) noexcept {
+        if (script->running == 0) {
+            bury(std::move(script));
+            return;
+        }
+        disown(*script);
+        LuauScript& s = *script;
+        s.dropped = std::move(script);
+    }
+
+    /// The end of a version of a script that does not run.
+    void bury(std::unique_ptr<LuauScript> script) noexcept {
+        ContextVm& vm = *script->vm;
+        teardown(*script);
+        script.reset();
+        --vm.scripts;
+    }
+
+    /// The end of a call from C++ into a script (see Entry).
+    void left(ContextVm& vm, LuauScript& script) noexcept {
+        if (--script.running == 0 && script.dropped != nullptr) {
+            bury(std::move(script.dropped));
+            vm.settle = true;
+        }
+        if (vm.depth == 0 && vm.settle) {
+            collect(vm);
+            closeIfReleased(vm.context); // last: the VM may be gone
+        }
+    }
+
+    /// Undoes the connections of a script and invalidates the functions it gave C++.
+    void disown(LuauScript& script) noexcept {
         ContextVm& vm = *script.vm;
         for (const Connection& c : script.connections) {
             if (auto type = vm.binder->typeOf(c.object); type.ok()) {
@@ -580,6 +625,11 @@ private:
         }
         script.connections.clear();
         (void)tracker_.invalidateModule(script.handle);
+    }
+
+    void teardown(LuauScript& script) noexcept {
+        ContextVm& vm = *script.vm;
+        disown(script);
         if (vm.L != nullptr) {
             if (script.exportsRef != LUA_NOREF) {
                 lua_unref(vm.L, script.exportsRef);
@@ -610,6 +660,7 @@ private:
     void collect(ContextVm& vm) noexcept {
         (void)tracker_.prune();
         dropPendingRefs(vm);
+        vm.settle = vm.depth != 0;
         if (vm.L != nullptr && vm.depth == 0) {
             lua_gc(vm.L, LUA_GCCOLLECT, 0);
         }
@@ -626,12 +677,11 @@ private:
             return;
         }
         if (it->second->depth != 0) {
+            it->second->settle = true;
             return;
         }
-        for (const auto& [id, script] : scripts_) {
-            if (script->vm == it->second.get()) {
-                return;
-            }
+        if (it->second->scripts != 0) {
+            return;
         }
         closeVm(*it->second);
         vms_.erase(it);
@@ -1585,7 +1635,7 @@ Result<ContextVm*> LuauRuntime::contextVm(ScriptContextId context) {
 }
 
 Status LuauRuntime::start(ContextVm& vm, LuauScript& script, const std::string& bytecode) {
-    Entry entry(*this, vm, &script);
+    Entry entry(*this, vm, script);
     ThreadMake make{};
     if (const int st = lua_cpcall(vm.L, &makeThreadTrampoline, &make); st != 0) {
         return failure(vm, vm.L, st, script.path);
@@ -1612,7 +1662,7 @@ Result<Variant> LuauRuntime::invokeExport(ScriptModuleHandle handle, std::string
     }
     ContextVm& vm = *script->vm;
     const trace::CallScope traced(trace_.site(exportName, script->path));
-    Entry entry(*this, vm, script);
+    Entry entry(*this, vm, *script);
     invocations_.fetch_add(1, std::memory_order_relaxed);
     ExportCall call{};
     call.script = script;
@@ -1636,7 +1686,7 @@ Result<Variant> LuauRuntime::callFunction(const LuaFunctionTarget& target, cysok
     }
     ContextVm& vm = *target.vm;
     const trace::CallScope traced(trace_.site("function", script.path));
-    Entry entry(*this, vm, &script);
+    Entry entry(*this, vm, script);
     invocations_.fetch_add(1, std::memory_order_relaxed);
     FunctionCall call{};
     call.ref = target.ref;

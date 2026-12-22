@@ -4,8 +4,10 @@
 // (CYBRYD_SANITIZE_ADDRESS) to see the second half.
 //
 // The scripts call Gate.act(n), and each test decides what it does:
-//   start.*  code that runs when the script is loaded: gives C++ a function (Gate.keep), makes a Counter and
-//            connects to its signal (act(3)), then calls act(7)
+//   hostile.*  leave(), leaveAndFail()  act(1), then act(2) or the refused act(9)
+//              cling(c), listen(c), lend(c)  the same with a connection and a function given to C++
+//   start.*    code that runs when the script is loaded: gives C++ a function (Gate.keep), makes a Counter and
+//              connects to its signal (act(3)), then calls act(7)
 //
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "TestFramework.h"
@@ -52,32 +54,70 @@ namespace {
 struct Language {
     std::string label;
     std::string runtime;
-    std::string file;
+    std::string extension; ///< of its scripts
     std::function<Result<std::unique_ptr<IBrydRuntime>>()> make;
     cysigyr::ScriptSourceKind kind = cysigyr::ScriptSourceKind::TextSource;
+    bool starts = true;              ///< a script of it runs code when it is loaded (start.*)
+    bool reloadsWhileRunning = true; ///< an interpreted graph refuses: its variables live on in the new version
+
+    /// The hostile script `name`, empty when the language has none.
+    [[nodiscard]] std::string file(std::string_view name) const {
+#if defined(CYBRYD_TEST_HOSTILE_WASM)
+        if (extension == ".wasm") {
+            return name == "hostile" ? CYBRYD_TEST_HOSTILE_WASM : "";
+        }
+#endif
+        return name == "start" && !starts ? std::string()
+                                          : std::string(CYBRYD_TEST_HOSTILE_DIR) + "/" + std::string(name) + extension;
+    }
 };
 
 std::vector<Language> languages() {
     std::vector<Language> list;
-    const std::string dir = std::string(CYBRYD_TEST_HOSTILE_DIR) + "/start";
 #if defined(CYBRYD_WITH_LUAU) && CYBRYD_WITH_LUAU
-    list.push_back({"luau", std::string(luau::kRuntimeName), dir + ".luau", [] { return luau::createLuauRuntime(); }});
+    list.push_back({"luau", std::string(luau::kRuntimeName), ".luau", [] { return luau::createLuauRuntime(); }});
 #endif
 #if defined(CYBRYD_WITH_LUAJIT) && CYBRYD_WITH_LUAJIT
     list.push_back(
-        {"luajit", std::string(luajit::kRuntimeName), dir + ".lua", [] { return luajit::createLuaJitRuntime(); }});
+        {"luajit", std::string(luajit::kRuntimeName), ".lua", [] { return luajit::createLuaJitRuntime(); }});
 #endif
 #if defined(CYBRYD_WITH_ANGELSCRIPT) && CYBRYD_WITH_ANGELSCRIPT
-    list.push_back({"angelscript", std::string(angelscript::kRuntimeName), dir + ".as",
+    list.push_back({"angelscript", std::string(angelscript::kRuntimeName), ".as",
                     [] { return angelscript::createAngelScriptRuntime(); }});
+#endif
+#if defined(CYBRYD_WITH_WASM) && CYBRYD_WITH_WASM && defined(CYBRYD_TEST_HOSTILE_WASM)
+    for (const std::string_view engine : wasm::availableEngines()) {
+        list.push_back({"wasm " + std::string(engine), std::string(wasm::kRuntimeName), ".wasm",
+                        [name = std::string(engine)] {
+                            wasm::WasmRuntimeOptions options;
+                            options.engine = name;
+                            return wasm::createWasmRuntime(options);
+                        },
+                        cysigyr::ScriptSourceKind::PrecompiledBytecode, false});
+    }
 #endif
 #if defined(CYBRYD_WITH_CSHARP) && CYBRYD_WITH_CSHARP && !defined(__ANDROID__)
     list.push_back(
-        {"csharp", std::string(csharp::kRuntimeName), dir + ".cs", [] { return csharp::createCSharpRuntime(); }});
+        {"csharp", std::string(csharp::kRuntimeName), ".cs", [] { return csharp::createCSharpRuntime(); }});
 #endif
 #if defined(CYBRYD_WITH_PYTHON) && CYBRYD_WITH_PYTHON
     list.push_back(
-        {"python", std::string(python::kRuntimeName), dir + ".py", [] { return python::createPythonRuntime(); }});
+        {"python", std::string(python::kRuntimeName), ".py", [] { return python::createPythonRuntime(); }});
+#endif
+#if defined(CYBRYD_WITH_GRAPH) && CYBRYD_WITH_GRAPH
+    list.push_back({"graph", std::string(graph::kRuntimeName), ".cygraph",
+                    [] { return std::unique_ptr<IBrydRuntime>(graph::createNodalRuntime()); },
+                    cysigyr::ScriptSourceKind::GraphJson, false, false});
+#if defined(CYBRYD_WITH_LUAU) && CYBRYD_WITH_LUAU
+    list.push_back({"graph transpiled", std::string(graph::kRuntimeName), ".cygraph",
+                    [] {
+                        graph::NodalRuntimeOptions options;
+                        options.execution = graph::Execution::Transpiled;
+                        options.liveEditInterprets = false;
+                        return std::unique_ptr<IBrydRuntime>(graph::createNodalRuntime(options));
+                    },
+                    cysigyr::ScriptSourceKind::GraphJson, false});
+#endif
 #endif
     return list;
 }
@@ -103,9 +143,9 @@ struct Stage {
     std::string source;
     bool ok = false;
 
-    explicit Stage(const Language& lang) : language(lang) {
+    Stage(const Language& lang, std::string_view script) : language(lang) {
         std::printf("  -- %s\n", lang.label.c_str());
-        std::ifstream file(lang.file, std::ios::binary);
+        std::ifstream file(lang.file(script), std::ios::binary);
         std::ostringstream bytes;
         bytes << file.rdbuf();
         source = bytes.str();
@@ -172,10 +212,14 @@ i64 asInt(const Result<Variant>& r) {
     return static_cast<i64>(r.value().extract<f64>().valueOr(-998.0));
 }
 
-/// Runs `test` once per language; `test` stops at the first failed CYBRYD_REQUIRE.
-void forEachLanguage(void (*test)(Stage&)) {
+/// Runs `test` once per language that has the hostile script `script`; `test` stops at the first failed
+/// CYBRYD_REQUIRE.
+void forEachLanguage(std::string_view script, void (*test)(Stage&)) {
     for (const Language& lang : languages()) {
-        Stage stage(lang);
+        if (lang.file(script).empty()) {
+            continue;
+        }
+        Stage stage(lang, script);
         CYBRYD_REQUIRE(stage.ok);
         const int before = cybryd::test::failureCount();
         test(stage);
@@ -185,12 +229,14 @@ void forEachLanguage(void (*test)(Stage&)) {
     }
 }
 
+bool gone(const Result<Variant>& r) { return r.failed() && r.status().code() == ErrorCode::NotFound; }
+
 } // namespace
 
 // A new version that fails when its code runs leaves the old one as it was, with its connections and functions; what
 // the failed version gave to C++ goes with it.
 CYBRYD_TEST(Hostile_ReloadThatFailsKeepsTheOldVersion) {
-    forEachLanguage([](Stage& s) {
+    forEachLanguage("start", [](Stage& s) {
         const usize objects = s.host.objects().liveCount();
         int calls = 0;
         gAct = [&](i32 what) {
@@ -243,7 +289,7 @@ CYBRYD_TEST(Hostile_ReloadThatFailsKeepsTheOldVersion) {
 
 // A new version that starts well replaces the old one, and what it gave to C++ while it started keeps working.
 CYBRYD_TEST(Hostile_ReloadKeepsWhatTheNewVersionGave) {
-    forEachLanguage([](Stage& s) {
+    forEachLanguage("start", [](Stage& s) {
         const usize objects = s.host.objects().liveCount();
         int calls = 0;
         gAct = [&](i32 what) {
@@ -264,6 +310,174 @@ CYBRYD_TEST(Hostile_ReloadKeepsWhatTheNewVersionGave) {
         CYBRYD_CHECK(s.host.scriptHost().unloadScript(h).ok());
         s.host.tick(0.0f);
         CYBRYD_CHECK(s.host.objects().liveCount() == objects);
+    });
+}
+
+// A script unloaded by the C++ function it is calling: that call goes on to its end, then nothing of the script is left.
+CYBRYD_TEST(Hostile_UnloadedWhileItRuns) {
+    forEachLanguage("hostile", [](Stage& s) {
+        const usize objects = s.host.objects().liveCount();
+        cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        int after = 0;
+        gAct = [&](i32 what) {
+            after += what == 2 ? 1 : 0;
+            return what == 1 ? s.host.scriptHost().unloadScript(h) : Status::success();
+        };
+        CYBRYD_CHECK(asInt(s.invoke(h, "leave")) == 5);
+        CYBRYD_CHECK(after == 1);
+        CYBRYD_CHECK(gone(s.invoke(h, "leave")));
+
+        // The same, with an error afterwards: it comes back as an error.
+        h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        CYBRYD_CHECK(s.invoke(h, "leaveAndFail").failed());
+        CYBRYD_CHECK(gone(s.invoke(h, "leave")));
+
+        // What the script gives C++ after it was unloaded dies with the call.
+        h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        {
+            Counter c{};
+            c.value = 6;
+            int late = 0;
+            gAct = [&](i32 what) {
+                late += what == 3 ? 1 : 0;
+                return what == 1 ? s.host.scriptHost().unloadScript(h) : Status::success();
+            };
+            CYBRYD_CHECK(asInt(s.invoke(h, "cling", {Variant::fromPtr(&c)})) == 7);
+            (void)c.add(1);
+            CYBRYD_CHECK(late == 0);
+            CYBRYD_CHECK(c.fire() == -1);
+            CYBRYD_CHECK(gone(s.invoke(h, "leave")));
+            s.host.tick(0.0f);
+        }
+        CYBRYD_CHECK(s.host.scriptHost().findRuntime(s.language.runtime)->stats().loadedModules == 0);
+        CYBRYD_CHECK(s.host.objects().liveCount() == objects);
+    });
+}
+
+// The same from a function of the script that C++ calls: a signal callback, then a stored function.
+CYBRYD_TEST(Hostile_UnloadedByItsCallback) {
+    forEachLanguage("hostile", [](Stage& s) {
+        Counter c{};
+        cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        int after = 0;
+        gAct = [&](i32 what) {
+            after += what == 2 ? 1 : 0;
+            return what == 1 ? s.host.scriptHost().unloadScript(h) : Status::success();
+        };
+        CYBRYD_CHECK(s.invoke(h, "listen", {Variant::fromPtr(&c)}).ok());
+        (void)c.add(1);
+        CYBRYD_CHECK(after == 1);
+        (void)c.add(1);
+        CYBRYD_CHECK(after == 1);
+        CYBRYD_CHECK(gone(s.invoke(h, "leave")));
+
+        h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        CYBRYD_CHECK(s.invoke(h, "lend", {Variant::fromPtr(&c)}).ok());
+        CYBRYD_CHECK(c.fire() == c.value + 1);
+        CYBRYD_CHECK(after == 2);
+        CYBRYD_CHECK(c.fire() == -1);
+        CYBRYD_CHECK(gone(s.invoke(h, "leave")));
+        s.host.tick(0.0f);
+    });
+}
+
+// Unloaded by an inner call while an outer one of the same script still runs.
+CYBRYD_TEST(Hostile_UnloadedInANestedCall) {
+    forEachLanguage("hostile", [](Stage& s) {
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        int depth = 0;
+        int after = 0;
+        gAct = [&](i32 what) {
+            if (what == 2) {
+                ++after;
+                return Status::success();
+            }
+            if (++depth < 3) {
+                CYBRYD_CHECK(asInt(s.invoke(h, "leave")) == 5);
+                return Status::success();
+            }
+            return s.host.scriptHost().unloadScript(h);
+        };
+        CYBRYD_CHECK(asInt(s.invoke(h, "leave")) == 5);
+        CYBRYD_CHECK(after == 3);
+        CYBRYD_CHECK(gone(s.invoke(h, "leave")));
+        s.host.tick(0.0f);
+    });
+}
+
+// Unloaded together with its context (what a mod that removes itself does): the VM closes once the call is over.
+CYBRYD_TEST(Hostile_UnloadedWithItsContext) {
+    forEachLanguage("hostile", [](Stage& s) {
+        const ScriptContextId context = s.host.createContext(conformance::kFullProfile).value();
+        cysigyr::ScriptLoadRequest r = s.request();
+        r.context = context;
+        const auto h = s.host.scriptHost().loadScript(s.language.runtime, r);
+        CYBRYD_REQUIRE(h.ok());
+        gAct = [&](i32 what) {
+            if (what != 1) {
+                return Status::success();
+            }
+            CY_TRY(s.host.scriptHost().unloadScript(h.value()));
+            return s.host.releaseContext(context);
+        };
+        Counter c{};
+        CYBRYD_CHECK(s.invoke(h.value(), "lend", {Variant::fromPtr(&c)}).ok());
+        CYBRYD_CHECK(c.fire() == 1);
+        CYBRYD_CHECK(c.fire() == -1);
+        CYBRYD_CHECK(gone(s.invoke(h.value(), "leave")));
+        s.host.tick(0.0f);
+        CYBRYD_CHECK(s.host.scriptHost().findRuntime(s.language.runtime)->stats().loadedModules == 0);
+    });
+}
+
+// Reloaded by the C++ function it is calling: the old version ends its call, the new one is there afterwards.
+CYBRYD_TEST(Hostile_ReloadedWhileItRuns) {
+    forEachLanguage("hostile", [](Stage& s) {
+        Counter c{};
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        int after = 0;
+        int late = 0;
+        gAct = [&](i32 what) {
+            after += what == 2 ? 1 : 0;
+            late += what == 3 ? 1 : 0;
+            return what == 1 ? s.host.scriptHost().hotReloadScript(h, s.request()) : Status::success();
+        };
+        if (!s.language.reloadsWhileRunning) {
+            const Result<Variant> r = s.invoke(h, "leave");
+            CYBRYD_CHECK(r.failed() && r.status().code() == ErrorCode::InvalidState);
+            CYBRYD_CHECK(after == 0);
+            gAct = nullptr;
+            CYBRYD_CHECK(asInt(s.invoke(h, "leave")) == 5);
+            return;
+        }
+        CYBRYD_CHECK(asInt(s.invoke(h, "leave")) == 5);
+        CYBRYD_CHECK(after == 1);
+        CYBRYD_CHECK(s.invoke(h, "leaveAndFail").failed());
+        CYBRYD_CHECK(asInt(s.invoke(h, "cling", {Variant::fromPtr(&c)})) == 1);
+        (void)c.add(1);
+        CYBRYD_CHECK(late == 0); // the old version's connection is gone with it
+        CYBRYD_CHECK(c.fire() == -1);
+
+        CYBRYD_CHECK(s.invoke(h, "listen", {Variant::fromPtr(&c)}).ok());
+        after = 0;
+        (void)c.add(1); // reloads: the listener is the old version's
+        (void)c.add(1);
+        CYBRYD_CHECK(after == 1);
+        CYBRYD_CHECK(s.invoke(h, "lend", {Variant::fromPtr(&c)}).ok());
+        CYBRYD_CHECK(c.fire() == c.value + 1);
+        CYBRYD_CHECK(c.fire() == -1);
+
+        gAct = nullptr;
+        CYBRYD_CHECK(asInt(s.invoke(h, "leave")) == 5);
+        CYBRYD_CHECK(s.host.scriptHost().unloadScript(h).ok());
+        s.host.tick(0.0f);
     });
 }
 

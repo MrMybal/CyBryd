@@ -20,6 +20,14 @@ Library audit of 2026-12-22.
   that fails in a module initializer is reported with its own error instead of .NET's `TypeInitializationException`,
   and the time limit of the profile no longer counts the compilation of the source.
 - New test suite `cybryd_hostile_tests`: the same hostile scripts in every language of the build.
+- **B2 — fixed (every language): a script unloaded or reloaded by a call it is making no longer leaves the runtime on
+  freed memory.** Luau, LuaJIT, AngelScript and Python destroyed the script under the running call. The script is now
+  gone for the host at once, with the functions and connections it gave C++, and the calls in progress go on to their
+  end before the rest is released; its context may be released by the same call. Changed (result): WebAssembly, C# and
+  graphs do the same instead of refusing with `InvalidState` ("cannot be unloaded while it runs"). An interpreted
+  graph still refuses to be reloaded while it runs. See `BrydRuntime.h`.
+- Fixed with it: a load that fails in a context released meanwhile lets the context's VM go; the execution budget of a
+  graph's released context is dropped.
 
 ## 0.2.0 — 2026-12-16
 

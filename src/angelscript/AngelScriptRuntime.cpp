@@ -81,6 +81,8 @@ struct AsScript {
     asIScriptModule* module = nullptr;
     std::vector<Connection> connections;
     bool reloading = false; ///< its next version is starting
+    u32 running = 0;        ///< calls from C++ into it in progress
+    std::unique_ptr<AsScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
 };
 
 /// The AngelScript object of a C++ object: one per ObjectHandle and engine, holding one handle reference.
@@ -139,6 +141,7 @@ struct ContextEngine {
     std::unique_ptr<detail::AsPlan> plan;
     std::unordered_map<u64, Proxy*> proxies;
     std::shared_ptr<Anchor> anchor = std::make_shared<Anchor>();
+    u32 scripts = 0; ///< versions of scripts it holds, those that ended their service but still run included
     int stringType = 0;
     int vec2Type = 0;
     int vec3Type = 0;
@@ -150,6 +153,7 @@ struct ContextEngine {
 
     // State of the current call from C++ (nested calls share it).
     u32 depth = 0;
+    bool settle = false; ///< something to collect or close once no call is in progress
     u64 steps = 0;
     Clock::time_point deadline{};
     bool limitHit = false;
@@ -259,7 +263,7 @@ public:
         debug_.close(); // parked threads abort and release mutex_
         std::scoped_lock lock(mutex_);
         for (auto& [id, script] : scripts_) {
-            teardown(*script);
+            drop(std::move(script));
         }
         scripts_.clear();
         (void)tracker_.invalidateAll();
@@ -309,13 +313,14 @@ public:
             return fresh.status();
         }
         if (it == scripts_.end()) {
-            teardown(*fresh.value());
+            const ScriptContextId context = ce.context;
+            drop(std::move(fresh).value());
             collect(ce);
+            closeIfReleased(context);
             return Status(ErrorCode::NotFound, "The AngelScript script was unloaded while its new version started");
         }
-        teardown(*it->second);
         indexPath(it->second->path, -1);
-        it->second = std::move(fresh).value();
+        drop(std::exchange(it->second, std::move(fresh).value()));
         indexPath(it->second->path, +1);
         collect(ce);
         return Status::success();
@@ -330,8 +335,9 @@ public:
         ContextEngine& ce = *it->second->ce;
         const ScriptContextId context = ce.context;
         indexPath(it->second->path, -1);
-        teardown(*it->second);
+        std::unique_ptr<AsScript> script = std::move(it->second);
         scripts_.erase(it);
+        drop(std::move(script));
         collect(ce);
         closeIfReleased(context);
         return Status::success();
@@ -476,7 +482,8 @@ private:
     /// One call from C++ into an engine. The outermost one resets the execution budget and refreshes the API.
     class Entry {
     public:
-        Entry(AngelScriptRuntime& runtime, ContextEngine& ce, AsScript* script) : ce_(ce), previous_(ce.current) {
+        Entry(AngelScriptRuntime& runtime, ContextEngine& ce, AsScript& script)
+            : runtime_(runtime), ce_(ce), script_(script), previous_(ce.current) {
             if (ce.depth++ == 0) {
                 runtime.dropPendingReleases(ce);
                 (void)ce.binder->refresh();
@@ -486,17 +493,21 @@ private:
                 ce.lastStatus = Status::success();
                 ce.deadline = Clock::now() + std::chrono::microseconds(ce.limits.maxExecutionTimeUs);
             }
-            ce.current = script;
+            ++script.running;
+            ce.current = &script;
         }
         ~Entry() {
             --ce_.depth;
             ce_.current = previous_;
+            runtime_.left(ce_, script_);
         }
         Entry(const Entry&) = delete;
         Entry& operator=(const Entry&) = delete;
 
     private:
+        AngelScriptRuntime& runtime_;
         ContextEngine& ce_;
+        AsScript& script_;
         AsScript* previous_;
     };
 
@@ -530,10 +541,13 @@ private:
         script->handle = ScriptModuleHandle(++nextHandle_);
         script->path = std::string(request.virtualPath);
         script->ce = &ce;
+        ++ce.scripts;
         Result<asIScriptModule*> module = build(ce, *script, request);
         if (module.failed()) {
-            teardown(*script); // what the initializers of its global variables did before one failed
+            const ScriptContextId context = ce.context;
+            drop(std::move(script)); // with what the initializers of its global variables did before one failed
             collect(ce);
+            closeIfReleased(context);
             return module.status();
         }
         script->module = module.value();
@@ -543,7 +557,40 @@ private:
     /// A finished or failed context call, as a Status (the context is still prepared).
     Status failure(ContextEngine& ce, asIScriptContext* ctx, int code, const std::string& path);
 
-    void teardown(AsScript& script) noexcept {
+    /// Takes a version of a script out of service. What it gave C++ (functions, connections) goes now, and so does the
+    /// rest unless the script is running: unloaded or reloaded by a call it makes, it ends with its last call.
+    void drop(std::unique_ptr<AsScript> script) noexcept {
+        if (script->running == 0) {
+            bury(std::move(script));
+            return;
+        }
+        disown(*script);
+        AsScript& s = *script;
+        s.dropped = std::move(script);
+    }
+
+    /// The end of a version of a script that does not run.
+    void bury(std::unique_ptr<AsScript> script) noexcept {
+        ContextEngine& ce = *script->ce;
+        teardown(*script);
+        script.reset();
+        --ce.scripts;
+    }
+
+    /// The end of a call from C++ into a script (see Entry).
+    void left(ContextEngine& ce, AsScript& script) noexcept {
+        if (--script.running == 0 && script.dropped != nullptr) {
+            bury(std::move(script.dropped));
+            ce.settle = true;
+        }
+        if (ce.depth == 0 && ce.settle) {
+            collect(ce);
+            closeIfReleased(ce.context); // last: the engine may be gone
+        }
+    }
+
+    /// Undoes the connections of a script and invalidates the functions it gave C++.
+    void disown(AsScript& script) noexcept {
         ContextEngine& ce = *script.ce;
         for (const Connection& c : script.connections) {
             if (auto type = ce.binder->typeOf(c.object); type.ok()) {
@@ -553,7 +600,11 @@ private:
         }
         script.connections.clear();
         (void)tracker_.invalidateModule(script.handle);
-        dropPendingReleases(ce);
+    }
+
+    void teardown(AsScript& script) noexcept {
+        disown(script);
+        dropPendingReleases(*script.ce);
         if (script.module != nullptr) {
             script.module->Discard(); // releases the module's global variables now
             script.module = nullptr;
@@ -563,6 +614,7 @@ private:
     void collect(ContextEngine& ce) noexcept {
         (void)tracker_.prune();
         dropPendingReleases(ce);
+        ce.settle = ce.depth != 0;
         if (ce.engine != nullptr && ce.depth == 0) {
             ce.engine->GarbageCollect(asGC_FULL_CYCLE);
         }
@@ -579,12 +631,11 @@ private:
             return;
         }
         if (it->second->depth != 0) {
+            it->second->settle = true;
             return;
         }
-        for (const auto& [id, script] : scripts_) {
-            if (script->ce == it->second.get()) {
-                return;
-            }
+        if (it->second->scripts != 0) {
+            return;
         }
         closeEngine(*it->second);
         engines_.erase(it);
@@ -1485,7 +1536,7 @@ Result<asIScriptModule*> AngelScriptRuntime::build(ContextEngine& ce, AsScript& 
     if (module == nullptr) {
         return Status(ErrorCode::Internal, "Could not create an AngelScript module");
     }
-    Entry entry(*this, ce, &script); // global initializers run scripts
+    Entry entry(*this, ce, script); // global initializers run scripts
     int r = 0;
     switch (request.kind) {
     case cysigyr::ScriptSourceKind::TextSource:
@@ -1617,7 +1668,7 @@ Result<Variant> AngelScriptRuntime::invokeExport(ScriptModuleHandle handle, std:
     }
     ContextEngine& ce = *script->ce;
     const trace::CallScope traced(siteOf(*script, function));
-    Entry entry(*this, ce, script);
+    Entry entry(*this, ce, *script);
     return invokeFunction(ce, *script, function, args);
 }
 
@@ -1629,7 +1680,7 @@ Result<Variant> AngelScriptRuntime::callFunction(const FunctionTarget& target, c
     }
     ContextEngine& ce = *target.ce;
     const trace::CallScope traced(siteOf(script, target.function));
-    Entry entry(*this, ce, &script);
+    Entry entry(*this, ce, script);
     return invokeFunction(ce, script, target.function, args);
 }
 

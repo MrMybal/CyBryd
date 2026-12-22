@@ -47,7 +47,8 @@ public:
 
     /// Binds the host to `registry` (which must outlive it), initializes the ScriptHost.
     [[nodiscard]] CYBRYD_CORE_API Status initialize(cysigyr::TypeRegistry& registry);
-    /// Shuts the runtimes down, destroys every script-owned object, detaches from the registry.
+    /// Shuts the runtimes down, destroys every script-owned object, detaches from the registry. Never from a call a
+    /// script is making: the runtimes go with the scripts.
     CYBRYD_CORE_API void shutdown() noexcept;
     [[nodiscard]] bool isInitialized() const noexcept { return registry_ != nullptr; }
 

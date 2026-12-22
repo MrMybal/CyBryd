@@ -55,6 +55,7 @@ struct ContextState {
     ScriptContextId context = kDefaultContext;
     std::optional<Binder> binder;
     cysigyr::ScriptLimits limits{};
+    u32 scripts = 0; ///< versions of scripts it holds, those that ended their service but still run included
 };
 
 /// A reference the script resolved: re-resolved by name when the context's surface was rebuilt.
@@ -108,6 +109,7 @@ struct CsScript {
     ContextState* cx = nullptr;
     std::unique_ptr<InstanceState> state;
     bool reloading = false; ///< its next version is starting
+    std::unique_ptr<CsScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
 };
 
 struct FunctionTarget {
@@ -239,9 +241,7 @@ public:
     void shutdown() noexcept override {
         std::scoped_lock lock(mutex_);
         for (auto& [id, script] : scripts_) {
-            if (script->state) {
-                teardown(*script->state);
-            }
+            drop(std::move(script));
         }
         scripts_.clear();
         (void)tracker_.invalidateAll();
@@ -269,9 +269,6 @@ public:
         if (request.context != script->cx->context) {
             return Status(ErrorCode::InvalidArgument, "A reload keeps the script's context: unload and load instead");
         }
-        if (script->state && script->state->depth != 0) {
-            return Status(ErrorCode::InvalidState, "A C# script cannot be reloaded while it runs");
-        }
         if (script->reloading) {
             return Status(ErrorCode::InvalidState, "This C# script is already being reloaded");
         }
@@ -287,14 +284,10 @@ public:
             return fresh.status();
         }
         if (it == scripts_.end()) {
-            teardown(*fresh.value()->state);
+            drop(std::move(fresh).value());
             return Status(ErrorCode::NotFound, "The C# script was unloaded while its new version started");
         }
-        if (it->second->state) {
-            teardown(*it->second->state);
-        }
-        it->second = std::move(fresh).value();
-        (void)tracker_.prune();
+        drop(std::exchange(it->second, std::move(fresh).value()));
         return Status::success();
     }
 
@@ -304,16 +297,9 @@ public:
         if (it == scripts_.end()) {
             return Status(ErrorCode::NotFound, "Unknown C# script");
         }
-        if (it->second->state && it->second->state->depth != 0) {
-            return Status(ErrorCode::InvalidState, "A C# script cannot be unloaded while it runs");
-        }
-        if (it->second->state) {
-            teardown(*it->second->state);
-        }
-        const ScriptContextId context = it->second->cx != nullptr ? it->second->cx->context : kDefaultContext;
+        std::unique_ptr<CsScript> script = std::move(it->second);
         scripts_.erase(it);
-        (void)tracker_.prune();
-        closeIfReleased(context);
+        drop(std::move(script));
         return Status::success();
     }
 
@@ -424,7 +410,8 @@ public:
     /// and starts the time limit.
     class Entry {
     public:
-        Entry(CSharpRuntime& runtime, CsScript& script, InstanceState& st) : st_(st), previous_(tCurrent) {
+        Entry(CSharpRuntime& runtime, CsScript& script, InstanceState& st)
+            : runtime_(runtime), script_(script), st_(st), previous_(tCurrent) {
             if (st.depth++ == 0) {
                 (void)script.cx->binder->refresh();
                 const cysigyr::ScriptLimits& l = script.cx->limits;
@@ -438,12 +425,17 @@ public:
             tCurrent = previous_;
             if (--st_.depth == 0) {
                 st_.strings.clear();
+                if (script_.dropped != nullptr) {
+                    runtime_.drop(std::move(script_.dropped));
+                }
             }
         }
         Entry(const Entry&) = delete;
         Entry& operator=(const Entry&) = delete;
 
     private:
+        CSharpRuntime& runtime_;
+        CsScript& script_;
         InstanceState& st_;
         InstanceState* previous_;
     };
@@ -480,10 +472,8 @@ private:
         }
         const auto it = contexts_.find(context);
         if (it != contexts_.end()) {
-            for (const auto& [id, script] : scripts_) {
-                if (script->cx == it->second.get()) {
-                    return;
-                }
+            if (it->second->scripts != 0) {
+                return;
             }
             contexts_.erase(it);
         }
@@ -513,12 +503,38 @@ private:
         script->handle = ScriptModuleHandle(++nextHandle_);
         script->path = std::string(request.virtualPath);
         script->cx = &cx;
-        CY_TRY_ASSIGN(script->state, build(*script, request));
+        ++cx.scripts;
+        auto state = build(*script, request);
+        if (state.failed()) {
+            drop(std::move(script));
+            return state.status();
+        }
+        script->state = std::move(state).value();
         return script;
     }
 
-    /// Releases what a version of a script holds, its callables included, and unloads its managed instance.
-    void teardown(InstanceState& st) noexcept {
+    /// Takes a version of a script out of service. What it gave C++ (functions, connections) goes now, and so does the
+    /// rest unless the script is running: unloaded or reloaded by a call it makes, it ends with its last call.
+    void drop(std::unique_ptr<CsScript> script) noexcept {
+        if (script->state && script->state->depth != 0) {
+            disown(*script->state);
+            (void)tracker_.prune();
+            CsScript& s = *script;
+            s.dropped = std::move(script);
+            return;
+        }
+        ContextState& cx = *script->cx;
+        if (script->state) {
+            teardown(*script->state);
+        }
+        script.reset();
+        --cx.scripts;
+        (void)tracker_.prune();
+        closeIfReleased(cx.context); // last: the state of the context may be gone
+    }
+
+    /// Undoes the connections of a script and invalidates the functions it gave C++.
+    void disown(InstanceState& st) noexcept {
         Binder& binder = *st.script->cx->binder;
         for (const Connection& c : st.connections) {
             if (auto type = binder.typeOf(c.object); type.ok()) {
@@ -528,6 +544,11 @@ private:
         }
         st.connections.clear();
         (void)tracker_.invalidateModule(st.script->handle);
+    }
+
+    /// Releases what a version of a script holds, its callables included, and unloads its managed instance.
+    void teardown(InstanceState& st) noexcept {
+        disown(st);
         if (const i32 id = st.managedId->exchange(0, std::memory_order_acq_rel); id != 0) {
             if (const abi::ManagedApi* api = gBridge.load(std::memory_order_acquire)) {
                 (void)api->unload(id);

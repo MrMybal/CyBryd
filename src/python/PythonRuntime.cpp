@@ -52,14 +52,17 @@ struct Connection {
     cysigyr::SignalConnectionId id = cysigyr::kInvalidSignalConnection;
 };
 
+/// One version of a script: a hot reload makes a new one.
 struct PyScript {
-    ScriptModuleHandle handle;
+    ScriptModuleHandle handle; ///< of this version: its callables and connections are made under it
     std::string path;
     ContextState* ctx = nullptr;
     PyObject* module = nullptr; ///< the script's module (strong reference, GIL)
     bool loaded = false;
     std::vector<Connection> connections;
     bool reloading = false; ///< its next version is starting
+    u32 running = 0;        ///< calls from C++ into it in progress
+    std::unique_ptr<PyScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
 };
 
 /// What a runtime keeps per execution context (profile): its binder, limits, and the enum classes built for it.
@@ -69,6 +72,8 @@ struct ContextState {
     cysigyr::ScriptLimits limits{};
     bool warned = false; ///< the "limits are not enforced" warning was given
     u32 depth = 0;
+    bool settle = false; ///< something to collect or drop once no call is in progress
+    u32 scripts = 0;     ///< versions of scripts it holds, those that ended their service but still run included
     std::unordered_map<std::string, std::pair<u64, PyObject*>> enums; ///< script name -> (enum id, IntEnum class)
 };
 
@@ -249,7 +254,7 @@ public:
         }
         Gil gil;
         for (auto& [id, script] : scripts_) {
-            teardown(*script);
+            drop(std::move(script));
         }
         scripts_.clear();
         (void)tracker_.invalidateAll();
@@ -296,6 +301,7 @@ public:
         Gil gil;
         // The new version runs beside the old one, which goes once the new one is there: a version that does not
         // compile, or that fails when its body runs, leaves the old one as it was.
+        const ScriptContextId context = script->ctx->context;
         script->reloading = true;
         Result<std::unique_ptr<PyScript>> fresh = runNew(*script->ctx, request);
         const auto it = scripts_.find(handle.value()); // the body may have unloaded it
@@ -306,12 +312,12 @@ public:
             return fresh.status();
         }
         if (it == scripts_.end()) {
-            teardown(*fresh.value());
+            drop(std::move(fresh).value());
             collect();
+            closeIfReleased(context);
             return Status(ErrorCode::NotFound, "The Python script was unloaded while its new version started");
         }
-        teardown(*it->second);
-        it->second = std::move(fresh).value();
+        drop(std::exchange(it->second, std::move(fresh).value()));
         collect();
         return Status::success();
     }
@@ -324,8 +330,9 @@ public:
         }
         Gil gil;
         const ScriptContextId context = it->second->ctx->context;
-        teardown(*it->second);
+        std::unique_ptr<PyScript> script = std::move(it->second);
         scripts_.erase(it);
+        drop(std::move(script));
         collect(); // releases the objects the script held, cycles included
         closeIfReleased(context);
         return Status::success();
@@ -464,10 +471,10 @@ private:
     /// refreshes its API surface; the outermost call of the thread resets the kept failure.
     class Entry {
     public:
-        Entry(PythonRuntime& runtime, ContextState& ctx, PyScript* script) : ctx_(ctx) {
+        Entry(PythonRuntime& runtime, ContextState& ctx, PyScript& script) : ctx_(ctx) {
             call_.runtime = &runtime;
             call_.ctx = &ctx;
-            call_.script = script;
+            call_.script = &script;
             call_.previous = tCall;
             if (ctx.depth++ == 0) {
                 (void)ctx.binder->refresh();
@@ -475,11 +482,13 @@ private:
             if (tCall == nullptr) {
                 tLastStatus = Status::success();
             }
+            ++script.running;
             tCall = &call_;
         }
         ~Entry() {
             tCall = call_.previous;
             --ctx_.depth;
+            call_.runtime->left(ctx_, *call_.script);
         }
         Entry(const Entry&) = delete;
         Entry& operator=(const Entry&) = delete;
@@ -629,7 +638,7 @@ private:
 
     /// Compiles and runs a script in a new module.
     Status run(PyScript& script, const cysigyr::ScriptLoadRequest& request) {
-        Entry entry(*this, *script.ctx, &script);
+        Entry entry(*this, *script.ctx, script);
         Ref code(codeOf(request, script.path));
         if (!code) {
             return compileFailure(request);
@@ -659,15 +668,52 @@ private:
         script->handle = ScriptModuleHandle(++nextHandle_);
         script->path = std::string(request.virtualPath);
         script->ctx = &ctx;
+        ++ctx.scripts;
         if (Status st = run(*script, request); st.failed()) {
-            teardown(*script);
+            const ScriptContextId context = ctx.context;
+            drop(std::move(script));
             collect();
+            closeIfReleased(context);
             return st;
         }
         return script;
     }
 
-    void teardown(PyScript& script) noexcept {
+    /// Takes a version of a script out of service. What it gave C++ (functions, connections) goes now, and so does the
+    /// rest unless the script is running: unloaded or reloaded by a call it makes, it ends with its last call.
+    void drop(std::unique_ptr<PyScript> script) noexcept {
+        if (script->running == 0) {
+            bury(std::move(script));
+            return;
+        }
+        disown(*script);
+        PyScript& s = *script;
+        s.dropped = std::move(script);
+    }
+
+    /// The end of a version of a script that does not run.
+    void bury(std::unique_ptr<PyScript> script) noexcept {
+        ContextState& ctx = *script->ctx;
+        teardown(*script);
+        script.reset();
+        --ctx.scripts;
+    }
+
+    /// The end of a call from C++ into a script (see Entry).
+    void left(ContextState& ctx, PyScript& script) noexcept {
+        if (--script.running == 0 && script.dropped != nullptr) {
+            bury(std::move(script.dropped));
+            ctx.settle = true;
+        }
+        if (ctx.depth == 0 && ctx.settle) {
+            ctx.settle = false;
+            collect();
+            closeIfReleased(ctx.context); // last: the state may be gone
+        }
+    }
+
+    /// Undoes the connections of a script and invalidates the functions it gave C++.
+    void disown(PyScript& script) noexcept {
         ContextState& ctx = *script.ctx;
         for (const Connection& c : script.connections) {
             if (auto type = ctx.binder->typeOf(c.object); type.ok()) {
@@ -677,6 +723,10 @@ private:
         }
         script.connections.clear();
         (void)tracker_.invalidateModule(script.handle); // drops the script's functions held by C++
+    }
+
+    void teardown(PyScript& script) noexcept {
+        disown(script);
         if (script.module != nullptr) {
             // Clearing the globals breaks the cycles functions <-> globals: what the script held goes now.
             PyDict_Clear(PyModule_GetDict(script.module));
@@ -711,12 +761,11 @@ private:
             return;
         }
         if (it->second->depth != 0) {
+            it->second->settle = true;
             return;
         }
-        for (const auto& [id, script] : scripts_) {
-            if (script->ctx == it->second.get()) {
-                return;
-            }
+        if (it->second->scripts != 0) {
+            return;
         }
         dropEnums(*it->second);
         contexts_.erase(it);
@@ -1700,7 +1749,7 @@ Result<Variant> PythonRuntime::invokeExport(ScriptModuleHandle handle, std::stri
     }
     const trace::CallScope traced(trace_.site(exportName, script->path));
     Gil gil;
-    Entry entry(*this, *script->ctx, script);
+    Entry entry(*this, *script->ctx, *script);
     invocations_.fetch_add(1, std::memory_order_relaxed);
     const std::string name(exportName);
     PyObject* found = PyDict_GetItemString(PyModule_GetDict(script->module), name.c_str()); // borrowed
@@ -1728,7 +1777,7 @@ Result<Variant> PythonRuntime::callFunction(const PyFunctionTarget& target, cyso
     }
     const trace::CallScope traced(trace_.site("function", script.path));
     Gil gil;
-    Entry entry(*this, *script.ctx, &script);
+    Entry entry(*this, *script.ctx, script);
     invocations_.fetch_add(1, std::memory_order_relaxed);
     Ref pyArgs(argsTuple(*tCall, args));
     if (!pyArgs) {
