@@ -110,6 +110,7 @@ struct ContextVm {
     u32 depth = 0;
     bool settle = false; ///< something to collect or close once no call is in progress
     u64 steps = 0;
+    bool clockDue = false; ///< a large block was allocated: read the clock at the next interrupt
     Clock::time_point deadline{};
     bool limitHit = false;
     ErrorCode limitCode = ErrorCode::Timeout; ///< Timeout (instructions, time) or Overflow (call depth).
@@ -157,6 +158,8 @@ Result<Variant> toVariant(lua_State* L, int idx);
 
 // --- Memory and limits --------------------------------------------------------------------------------------------
 
+constexpr usize kLargeBlock = 64 * 1024;
+
 void* vmAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
     auto* vm = static_cast<ContextVm*>(ud);
     const usize old = ptr != nullptr ? osize : 0;
@@ -173,6 +176,12 @@ void* vmAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
     void* block = std::realloc(ptr, nsize);
     if (block != nullptr) {
         vm->memoryUsed = vm->memoryUsed - old + nsize;
+        if (nsize >= kLargeBlock && vm->L != nullptr) {
+            // Filling it takes a time that no instruction counts (a script that reverses a string of 32 MiB again and
+            // again): it counts as that many instructions, and the clock is read soon after.
+            vm->steps += nsize / 64;
+            vm->clockDue = true;
+        }
     }
     return block;
 }
@@ -752,7 +761,8 @@ void vmInterrupt(lua_State* L, int gc) {
     }
     ++vm.steps;
     bool exceeded = vm.limits.maxInstructions != 0 && vm.steps > vm.limits.maxInstructions;
-    if (!exceeded && vm.limits.maxExecutionTimeUs != 0 && (vm.steps & 127u) == 0) {
+    if (!exceeded && vm.limits.maxExecutionTimeUs != 0 && ((vm.steps & 127u) == 0 || vm.clockDue)) {
+        vm.clockDue = false;
         exceeded = Clock::now() > vm.deadline;
     }
     if (exceeded) {

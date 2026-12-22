@@ -21,6 +21,7 @@ set(_lj_tools "${CMAKE_BINARY_DIR}/luajit/tools")
 file(MAKE_DIRECTORY "${_lj_gen}")
 
 # 1. luajit.h (host/genversion.lua).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_lj_src}/luajit_rolling.h")
 file(READ "${_lj_src}/luajit_rolling.h" _lj_header)
 file(STRINGS "${CYBRYD_LUAJIT_DIR}/.relver" _lj_relver LIMIT_COUNT 1 REGEX "^[0-9]+")
 if(NOT _lj_relver)

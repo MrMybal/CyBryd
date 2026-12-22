@@ -26,6 +26,7 @@
 #include "lj_char.h"
 #include "lj_strfmt.h"
 #include "lj_lib.h"
+#include "lj_dispatch.h"
 
 /* ------------------------------------------------------------------------ */
 
@@ -260,6 +261,15 @@ static int singlematch(int c, const char *p, const char *ep)
   }
 }
 
+/* CyBryd: what follows does work that depends on the strings, without any instruction to count: a short pattern can take
+** centuries. It is counted as instructions: one for an item of the pattern or 16 characters looked at.
+*/
+static int countedmatch(MatchState *ms, const char *s, const char *p, const char *ep)
+{
+  if (ep - p > 16) lj_dispatch_work(ms->L, (uint32_t)((ep - p) >> 4));  /* a long [class] */
+  return singlematch(uchar(*s), p, ep);
+}
+
 static const char *match(MatchState *ms, const char *s, const char *p);
 
 static const char *matchbalance(MatchState *ms, const char *s, const char *p)
@@ -272,6 +282,7 @@ static const char *matchbalance(MatchState *ms, const char *s, const char *p)
     int b = *p;
     int e = *(p+1);
     int cont = 1;
+    lj_dispatch_work(ms->L, (uint32_t)((ms->src_end - s) >> 4));  /* CyBryd */
     while (++s < ms->src_end) {
       if (*s == e) {
 	if (--cont == 0) return s+1;
@@ -287,8 +298,9 @@ static const char *max_expand(MatchState *ms, const char *s,
 			      const char *p, const char *ep)
 {
   ptrdiff_t i = 0;  /* counts maximum expand for item */
-  while ((s+i)<ms->src_end && singlematch(uchar(*(s+i)), p, ep))
+  while ((s+i)<ms->src_end && countedmatch(ms, s+i, p, ep))
     i++;
+  lj_dispatch_work(ms->L, (uint32_t)(i >> 4));  /* CyBryd */
   /* keeps trying to match with the maximum repetitions */
   while (i>=0) {
     const char *res = match(ms, (s+i), ep+1);
@@ -305,7 +317,7 @@ static const char *min_expand(MatchState *ms, const char *s,
     const char *res = match(ms, s, ep+1);
     if (res != NULL)
       return res;
-    else if (s<ms->src_end && singlematch(uchar(*s), p, ep))
+    else if (s<ms->src_end && countedmatch(ms, s, p, ep))
       s++;  /* try with one more repetition */
     else
       return NULL;
@@ -342,6 +354,7 @@ static const char *match_capture(MatchState *ms, const char *s, int l)
   size_t len;
   l = check_capture(ms, l);
   len = (size_t)ms->capture[l].len;
+  lj_dispatch_work(ms->L, (uint32_t)(len >> 6));  /* CyBryd */
   if ((size_t)(ms->src_end-s) >= len &&
       memcmp(ms->capture[l].init, s, len) == 0)
     return s+len;
@@ -354,6 +367,7 @@ static const char *match(MatchState *ms, const char *s, const char *p)
   if (++ms->depth > LJ_MAX_XLEVEL)
     lj_err_caller(ms->L, LJ_ERR_STRPATX);
   init: /* using goto's to optimize tail recursion */
+  lj_dispatch_work(ms->L, 1);  /* CyBryd */
   switch (*p) {
   case '(':  /* start capture */
     if (*(p+1) == ')')  /* position capture? */
@@ -378,6 +392,7 @@ static const char *match(MatchState *ms, const char *s, const char *p)
 	lj_err_caller(ms->L, LJ_ERR_STRPATB);
       ep = classend(ms, p);  /* points to what is next */
       previous = (s == ms->src_init) ? '\0' : *(s-1);
+      lj_dispatch_work(ms->L, (uint32_t)((ep - p) >> 3));  /* CyBryd */
       if (matchbracketclass(uchar(previous), p, ep-1) ||
 	 !matchbracketclass(uchar(*s), p, ep-1)) { s = NULL; break; }
       p=ep;
@@ -402,7 +417,7 @@ static const char *match(MatchState *ms, const char *s, const char *p)
     break;
   default: dflt: {  /* it is a pattern item */
     const char *ep = classend(ms, p);  /* points to what is next */
-    int m = s<ms->src_end && singlematch(uchar(*s), p, ep);
+    int m = s<ms->src_end && countedmatch(ms, s, p, ep);
     switch (*ep) {
     case '?': {  /* optional */
       const char *res;
@@ -461,6 +476,39 @@ static int push_captures(MatchState *ms, const char *s, const char *e)
   return nlevels;  /* number of strings pushed */
 }
 
+/* CyBryd: lj_str_find, with its work counted: it compares again from the start of the word at each position. */
+static const char *findcounted(lua_State *L, const char *s, const char *p, MSize slen, MSize plen)
+{
+  MSize left, work = 0;
+  if (plen <= 64 || plen > slen) {
+    lj_dispatch_work(L, (uint32_t)(slen >> 6));
+    return lj_str_find(s, p, slen, plen);
+  }
+  for (left = slen - plen + 1; left; ) {
+    const char *q = (const char *)memchr(s, uchar(*p), left);
+    MSize i = 0;
+    if (!q) {
+      work += left >> 6;
+      break;
+    }
+    while (i < plen && memcmp(q+i, p+i, plen-i < 256 ? plen-i : 256) == 0) {
+      i += 256;
+      work += 4;
+    }
+    if (i >= plen) return q;
+    q++;
+    work += 1 + ((MSize)(q-s) >> 6);
+    left -= (MSize)(q-s);
+    s = q;
+    if (work > 256) {
+      lj_dispatch_work(L, work);
+      work = 0;
+    }
+  }
+  lj_dispatch_work(L, work);
+  return NULL;
+}
+
 static int str_find_aux(lua_State *L, int find)
 {
   GCstr *s = lj_lib_checkstr(L, 1);
@@ -480,7 +528,7 @@ static int str_find_aux(lua_State *L, int find)
   }
   if (find && ((L->base+3 < L->top && tvistruecond(L->base+3)) ||
 	       !lj_str_haspattern(p))) {  /* Search for fixed string. */
-    const char *q = lj_str_find(strdata(s)+st, strdata(p), s->len-st, p->len);
+    const char *q = findcounted(L, strdata(s)+st, strdata(p), s->len-st, p->len);
     if (q) {
       setintV(L->top-2, (int32_t)(q-strdata(s)) + 1);
       setintV(L->top-1, (int32_t)(q-strdata(s)) + (int32_t)p->len);

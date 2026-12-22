@@ -3,7 +3,9 @@
 Upstream: https://github.com/luau-lang/luau, tag `0.748`, commit `3d91c9d5c280c95bfc4be63aac46012cf861d394`
 (2026-11-20). License: MIT (`LICENSE.txt`, `lua_LICENSE.txt`).
 
-Local changes: none to the sources. The `tests`, `bench` and `fuzz` folders and the `.git` metadata were removed
+Local changes: one, marked `CyBryd:` in the source. `VM/src/lstrlib.cpp` calls the interrupt for the work that depends on
+the length of the strings (plain search, `%b`, repetitions, long classes), as upstream does at each step of a pattern:
+two strings of a few MiB kept `string.find` busy for hours without a safepoint. The `tests`, `bench` and `fuzz` folders and the `.git` metadata were removed
 (not needed to build, about 12 MB). Upstream's `CMakeLists.txt` is not used: CyBryd builds Common, Ast, Bytecode,
 Compiler and VM from `cmake/CyBrydLuau.cmake`. CodeGen and Analysis are kept for the planned
 `CYBRYD_LUAU_CODEGEN` and `CYBRYD_LUAU_ANALYSIS` options.

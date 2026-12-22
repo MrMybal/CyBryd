@@ -391,6 +391,43 @@ static void callhook(lua_State *L, int event, BCLine line)
   }
 }
 
+/* CyBryd: counts `n` instructions for work done where no hook can run (the allocator, lj_str_new): the count hook runs at
+** the next instruction, and asks for them with luaJIT_charged.
+*/
+LUA_API void luaJIT_charge(lua_State *L, unsigned int n)
+{
+  global_State *g = G(L);
+  if ((g->hookmask & LUA_MASKCOUNT) && !hook_active(g)) {
+    g->charged = g->charged + n < n ? ~(uint32_t)0 : g->charged + n;
+    g->hookcount = 1;
+  }
+}
+
+LUA_API unsigned int luaJIT_charged(lua_State *L)
+{
+  global_State *g = G(L);
+  uint32_t n = g->charged;
+  g->charged = 0;
+  return n;
+}
+
+/* CyBryd: the same for a library function, where the hook can run at once. It may raise an error, as it may between two
+** instructions.
+*/
+void lj_dispatch_work(lua_State *L, uint32_t n)
+{
+  global_State *g = G(L);
+  if ((g->hookmask & LUA_MASKCOUNT) && !hook_active(g)) {
+    if ((uint32_t)g->hookcount > n) {
+      g->hookcount -= (int32_t)n;
+    } else {
+      luaJIT_charge(L, n);
+      g->hookcount = g->hookcstart;
+      callhook(L, LUA_HOOKCOUNT, -1);
+    }
+  }
+}
+
 /* -- Dispatch callbacks -------------------------------------------------- */
 
 /* Calculate number of used stack slots in the current frame. */

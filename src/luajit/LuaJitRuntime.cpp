@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <climits>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -139,6 +140,8 @@ Result<Variant> toVariant(lua_State* L, int idx);
 
 // --- Memory and limits --------------------------------------------------------------------------------------------
 
+constexpr usize kLargeBlock = 64 * 1024;
+
 /// The VM's allocator: LuaJIT's own (mmap-based: GC64 needs 47-bit addresses, which malloc does not give
 /// everywhere, Android's tagged heap pointers for one), with the context's memory quota on top.
 void* vmAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
@@ -157,6 +160,11 @@ void* vmAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
     void* block = vm->innerAlloc(vm->innerUd, ptr, osize, nsize);
     if (block != nullptr) {
         vm->memoryUsed = vm->memoryUsed - old + nsize;
+        if (nsize >= kLargeBlock && vm->L != nullptr) {
+            // Filling it takes a time that no instruction counts (a script that reverses a string of 32 MiB again and
+            // again): it counts as that many instructions, and the clock is read soon after.
+            luaJIT_charge(vm->L, static_cast<unsigned>(std::min<usize>(nsize / 64, UINT_MAX)));
+        }
     }
     return block;
 }
@@ -668,7 +676,7 @@ void countHook(lua_State* L, lua_Debug* ar) {
         return;
     }
     const char* reason = nullptr;
-    vm.steps += static_cast<u64>(vm.runtime->options().hookInterval);
+    vm.steps += static_cast<u64>(vm.runtime->options().hookInterval) + luaJIT_charged(L);
     if (vm.limits.maxInstructions != 0 && vm.steps > vm.limits.maxInstructions) {
         reason = "instruction budget";
     } else if (vm.limits.maxExecutionTimeUs != 0 && Clock::now() > vm.deadline) {

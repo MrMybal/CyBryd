@@ -50,6 +50,8 @@ void RegisterStdStringUtils(asIScriptEngine *engine);
 // CyBryd: frees the string factory when no string constant is left in it (scriptstdstring.cpp). Only when no script
 // engine that registered the string type is alive.
 void ReleaseStdStringFactory();
+// CyBryd: std::string::find in linear time, whatever the strings.
+size_t StdStringFind(const std::string &str, const std::string &sub, size_t start);
 
 END_AS_NAMESPACE
 

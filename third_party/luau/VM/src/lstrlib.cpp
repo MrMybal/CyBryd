@@ -183,6 +183,7 @@ typedef struct MatchState
     const char* src_init; // init of source string
     const char* src_end;  // end ('\0') of source string
     const char* p_end;    // end ('\0') of pattern
+    size_t work;          // CyBryd: see countwork
     lua_State* L;
     int level; // total number of captures (finished or unfinished)
     struct
@@ -197,6 +198,24 @@ static const char* match(MatchState* ms, const char* s, const char* p);
 
 #define L_ESC '%'
 #define SPECIALS "^$*+?.([%-"
+
+// CyBryd: work that depends on the strings and that no instruction counts, in characters looked at. The interrupt runs
+// once every 256 of them, as in match(): it may raise an error.
+static void countwork(lua_State* L, size_t* work, size_t characters)
+{
+    *work += characters;
+    if (*work < 256)
+        return;
+    void (*interrupt)(lua_State*, int) = L->global->cb.interrupt;
+    for (size_t n = *work / 256; n > 0 && interrupt; --n)
+    {
+        // this interrupt is not yieldable
+        L->nCcalls++;
+        interrupt(L, -1);
+        L->nCcalls--;
+    }
+    *work %= 256;
+}
 
 static int check_capture(MatchState* ms, int l)
 {
@@ -338,6 +357,14 @@ static int singlematch(MatchState* ms, const char* s, const char* p, const char*
     }
 }
 
+// CyBryd: singlematch, counted when it reads a long [class].
+static int countedmatch(MatchState* ms, const char* s, const char* p, const char* ep)
+{
+    if (ep - p > 16)
+        countwork(ms->L, &ms->work, 4 * size_t(ep - p));
+    return singlematch(ms, s, p, ep);
+}
+
 static const char* matchbalance(MatchState* ms, const char* s, const char* p)
 {
     if (p >= ms->p_end - 1)
@@ -349,6 +376,7 @@ static const char* matchbalance(MatchState* ms, const char* s, const char* p)
         int b = *p;
         int e = *(p + 1);
         int cont = 1;
+        countwork(ms->L, &ms->work, ms->src_end - s); // CyBryd
         while (++s < ms->src_end)
         {
             if (*s == e)
@@ -366,8 +394,9 @@ static const char* matchbalance(MatchState* ms, const char* s, const char* p)
 static const char* max_expand(MatchState* ms, const char* s, const char* p, const char* ep)
 {
     ptrdiff_t i = 0; // counts maximum expand for item
-    while (singlematch(ms, s + i, p, ep))
+    while (countedmatch(ms, s + i, p, ep))
         i++;
+    countwork(ms->L, &ms->work, i); // CyBryd
     // keeps trying to match with the maximum repetitions
     while (i >= 0)
     {
@@ -386,7 +415,7 @@ static const char* min_expand(MatchState* ms, const char* s, const char* p, cons
         const char* res = match(ms, s, ep + 1);
         if (res != NULL)
             return res;
-        else if (singlematch(ms, s, p, ep))
+        else if (countedmatch(ms, s, p, ep))
             s++; // try with one more repetition
         else
             return NULL;
@@ -445,6 +474,7 @@ static const char* match(MatchState* ms, const char* s, const char* p)
     }
 
 init: // using goto's to optimize tail recursion
+    countwork(L, &ms->work, 16); // CyBryd
     if (p != ms->p_end)
     { // end of pattern?
         switch (*p)
@@ -529,7 +559,7 @@ init: // using goto's to optimize tail recursion
         {                                     // pattern class plus optional suffix
             const char* ep = classend(ms, p); // points to optional suffix
             // does not match at least once?
-            if (!singlematch(ms, s, p, ep))
+            if (!countedmatch(ms, s, p, ep))
             {
                 if (*ep == '*' || *ep == '?' || *ep == '-')
                 { // accept empty?
@@ -578,7 +608,7 @@ init: // using goto's to optimize tail recursion
     return s;
 }
 
-static const char* lmemfind(const char* s1, size_t l1, const char* s2, size_t l2)
+static const char* lmemfind(lua_State* L, const char* s1, size_t l1, const char* s2, size_t l2)
 {
     if (l2 == 0)
         return s1; // empty strings are everywhere
@@ -587,19 +617,24 @@ static const char* lmemfind(const char* s1, size_t l1, const char* s2, size_t l2
     else
     {
         const char* init; // to search for a `*s2' inside `s1'
+        size_t work = 0;  // CyBryd
         l2--;             // 1st char will be checked by `memchr'
         l1 = l1 - l2;     // `s2' cannot be found after that
         while (l1 > 0 && (init = (const char*)memchr(s1, *s2, l1)) != NULL)
         {
             init++; // 1st char is already checked
-            if (memcmp(init, s2 + 1, l2) == 0)
+            // CyBryd: compared in blocks, to count what was compared
+            size_t same = 0;
+            while (same < l2 && memcmp(init + same, s2 + 1 + same, l2 - same < 256 ? l2 - same : 256) == 0)
+                same += 256;
+            if (same >= l2)
                 return init - 1;
-            else
-            { // correct `l1' and `s1' to try again
-                l1 -= init - s1;
-                s1 = init;
-            }
+            countwork(L, &work, 4 + same + (init - s1) / 4);
+            // correct `l1' and `s1' to try again
+            l1 -= init - s1;
+            s1 = init;
         }
+        countwork(L, &work, l1 / 4);
         return NULL; // not found
     }
 }
@@ -652,6 +687,7 @@ static void prepstate(MatchState* ms, lua_State* L, const char* s, size_t ls, co
 {
     ms->L = L;
     ms->matchdepth = LUAI_MAXCCALLS;
+    ms->work = 0;
     ms->src_init = s;
     ms->src_end = s + ls;
     ms->p_end = p + lp;
@@ -680,7 +716,7 @@ static int str_find_aux(lua_State* L, int find)
     if (find && (lua_toboolean(L, 4) || nospecials(p, lp)))
     {
         // do a plain search
-        const char* s2 = lmemfind(s + init - 1, ls - init + 1, p, lp);
+        const char* s2 = lmemfind(L, s + init - 1, ls - init + 1, p, lp);
         if (s2)
         {
             lua_pushinteger(L, (int)(s2 - s + 1));

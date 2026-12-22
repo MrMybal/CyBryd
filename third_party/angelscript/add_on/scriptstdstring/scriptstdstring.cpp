@@ -8,7 +8,7 @@
 	#include <locale.h> // setlocale()
 #endif
 #ifdef AS_CAN_USE_CPP11
-#include <regex>
+#include <vector>
 #endif
 
 
@@ -380,6 +380,75 @@ static int StringCmp(const string &a, const string &b)
 	return cmp;
 }
 
+// CyBryd: every search of a script takes a time in proportion to its strings. Those of std::string compare again from the
+// start of the word at each position (some of them from the start of the set at each byte), and no line callback runs
+// meanwhile: a script could keep the engine there for hours. The add-on's regexFind is gone for that reason, there is
+// no way to stop std::regex, which also runs out of stack on a long string.
+template <class It, class WordIt>
+static size_t LinearSearch(It text, size_t textLength, WordIt word, size_t wordLength)
+{
+	if( wordLength == 0 )
+		return 0;
+	if( wordLength > textLength )
+		return string::npos;
+	// Knuth, Morris and Pratt: back[i] is the length of the longest start of the word that ends at word[i]
+	std::vector<asUINT> back(wordLength, 0);
+	for( size_t i = 1, same = 0; i < wordLength; ++i )
+	{
+		while( same > 0 && word[i] != word[same] )
+			same = back[same - 1];
+		if( word[i] == word[same] )
+			++same;
+		back[i] = (asUINT)same;
+	}
+	for( size_t i = 0, same = 0; i < textLength; ++i )
+	{
+		while( same > 0 && text[i] != word[same] )
+			same = back[same - 1];
+		if( text[i] == word[same] && ++same == wordLength )
+			return i + 1 - wordLength;
+	}
+	return string::npos;
+}
+
+size_t StdStringFind(const string &str, const string &sub, size_t start)
+{
+	if( start > str.length() )
+		return string::npos;
+	if( sub.length() <= 16 )
+		return str.find(sub, start);
+	const size_t at = LinearSearch(str.begin() + start, str.length() - start, sub.begin(), sub.length());
+	return at == string::npos ? at : start + at;
+}
+
+struct ByteSet
+{
+	explicit ByteSet(const string &bytes)
+	{
+		for( size_t i = 0; i < bytes.length(); ++i )
+			has[(unsigned char)bytes[i]] = true;
+	}
+	bool has[256] = {};
+};
+
+static int FindByte(const string &bytes, size_t start, const string &str, bool wanted)
+{
+	const ByteSet set(bytes);
+	for( size_t i = start; i < str.length(); ++i )
+		if( set.has[(unsigned char)str[i]] == wanted )
+			return (int)i;
+	return -1;
+}
+
+static int FindByteBack(const string &bytes, size_t start, const string &str, bool wanted)
+{
+	const ByteSet set(bytes);
+	for( size_t i = start < str.length() ? start + 1 : str.length(); i > 0; --i )
+		if( set.has[(unsigned char)str[i - 1]] == wanted )
+			return (int)(i - 1);
+	return -1;
+}
+
 // This function returns the index of the first position where the substring
 // exists in the input string. If the substring doesn't exist in the input
 // string -1 is returned.
@@ -388,56 +457,7 @@ static int StringCmp(const string &a, const string &b)
 // int string::findFirst(const string &in sub, uint start = 0) const
 static int StringFindFirst(const string &sub, asUINT start, const string &str)
 {
-	// We don't register the method directly because the argument types change between 32bit and 64bit platforms
-	return (int)str.find(sub, (size_t)(start < 0 ? string::npos : start));
-}
-
-// This function returns the index of the first position that matches the regular expression
-//
-// AngelScript signature:
-// int string::regexFind(const string &in regex, uint start = 0, uint &out lengthOfMatch = void)
-static int StringRegexFind(const string& rex, asUINT start, asUINT& outLengthOfMatch, const string& str)
-{
-	if (start >= str.length())
-	{
-		outLengthOfMatch = 0;
-		return -1;
-	}
-
-	// TODO: If possible add support for matching utf8 characters
-	// However on with MSVC it doesn't seem that std::regex works with utf8
-	// This works with MSVC, but I don't want to have to convert the string to UTF-16 first because the position and length will not work
-	// https://www.regular-expressions.info/stdregex.html
-	// 
-	//  std::wregex pattern(L"[[:alpha:]]+");
-	//  bool result = std::regex_match(std::wstring(L"abcdéfg"), pattern);
-	//
-	// The solution from stack overflow doesn't work with MSVC
-	// https://stackoverflow.com/questions/11254232/do-c11-regular-expressions-work-with-utf-8-strings
-	// 
-	//  std::locale old;
-	//  std::locale::global(std::locale("en_US.UTF-8"));
-	//  std::regex pattern("[[:alpha:]]+", std::regex_constants::extended);
-	//  bool result = std::regex_match(std::string(u8"abcdéfg"), pattern);
-	//
-	// I've tried setting the manifest to use utf8 code page but it also doesn't work with MSVC
-	// https://learn.microsoft.com/en-us/windows/apps/design/globalizing/use-utf8-code-page
-#ifdef AS_CAN_USE_CPP11
-	std::regex pattern(rex, std::regex_constants::ECMAScript | std::regex_constants::collate);
-	std::cmatch match;
-	bool result = std::regex_search(str.c_str() + start, str.c_str()+str.length(), match, pattern);
-
-	if (!result)
-	{
-		outLengthOfMatch = 0;
-		return -1;
-	}
-
-	outLengthOfMatch = (asUINT)match[0].length();
-	return (int)match.prefix().length();
-#else 
-	return -1;
-#endif
+	return (int)StdStringFind(str, sub, start); // CyBryd: see LinearSearch
 }
 
 // This function returns the index of the first position where the one of the bytes in substring
@@ -449,7 +469,7 @@ static int StringRegexFind(const string& rex, asUINT start, asUINT& outLengthOfM
 static int StringFindFirstOf(const string &sub, asUINT start, const string &str)
 {
 	// We don't register the method directly because the argument types change between 32bit and 64bit platforms
-	return (int)str.find_first_of(sub, (size_t)(start < 0 ? string::npos : start));
+	return FindByte(sub, start, str, true); // CyBryd
 }
 
 // This function returns the index of the last position where the one of the bytes in substring
@@ -461,7 +481,7 @@ static int StringFindFirstOf(const string &sub, asUINT start, const string &str)
 static int StringFindLastOf(const string &sub, asUINT start, const string &str)
 {
 	// We don't register the method directly because the argument types change between 32bit and 64bit platforms
-	return (int)str.find_last_of(sub, (size_t)(start < 0 ? string::npos : start));
+	return FindByteBack(sub, start, str, true); // CyBryd
 }
 
 // This function returns the index of the first position where a byte other than those in substring
@@ -472,7 +492,7 @@ static int StringFindLastOf(const string &sub, asUINT start, const string &str)
 static int StringFindFirstNotOf(const string &sub, asUINT start, const string &str)
 {
 	// We don't register the method directly because the argument types change between 32bit and 64bit platforms
-	return (int)str.find_first_not_of(sub, (size_t)(start < 0 ? string::npos : start));
+	return FindByte(sub, start, str, false); // CyBryd
 }
 
 // This function returns the index of the last position where a byte other than those in substring
@@ -483,7 +503,7 @@ static int StringFindFirstNotOf(const string &sub, asUINT start, const string &s
 static int StringFindLastNotOf(const string &sub, asUINT start, const string &str)
 {
 	// We don't register the method directly because the argument types change between 32bit and 64bit platforms
-	return (int)str.find_last_not_of(sub, (size_t)(start < 0 ? string::npos : start));
+	return FindByteBack(sub, start, str, false); // CyBryd
 }
 
 // This function returns the index of the last position where the substring
@@ -495,7 +515,15 @@ static int StringFindLastNotOf(const string &sub, asUINT start, const string &st
 static int StringFindLast(const string &sub, int start, const string &str)
 {
 	// We don't register the method directly because the argument types change between 32bit and 64bit platforms
-	return (int)str.rfind(sub, (size_t)(start < 0 ? string::npos : start));
+	// CyBryd: the same search from the end, on what comes before the last place allowed
+	if( sub.length() > str.length() )
+		return -1;
+	size_t end = str.length() - sub.length();
+	if( start >= 0 && (size_t)start < end )
+		end = (size_t)start;
+	end += sub.length();
+	const size_t at = LinearSearch(string::const_reverse_iterator(str.begin() + end), end, sub.rbegin(), sub.length());
+	return at == string::npos ? -1 : (int)(end - at - sub.length());
 }
 
 // AngelScript signature:
@@ -1101,7 +1129,6 @@ void RegisterStdString_Native(asIScriptEngine *engine)
 	r = engine->RegisterObjectMethod("string", "int findLastNotOf(const string &in, int start = -1) const", asFUNCTION(StringFindLastNotOf), asCALL_CDECL_OBJLAST); assert(r >= 0);
 	r = engine->RegisterObjectMethod("string", "void insert(uint pos, const string &in other)", asFUNCTION(StringInsert), asCALL_CDECL_OBJLAST); assert(r >= 0);
 	r = engine->RegisterObjectMethod("string", "void erase(uint pos, int count = -1)", asFUNCTION(StringErase), asCALL_CDECL_OBJLAST); assert(r >= 0);
-	r = engine->RegisterObjectMethod("string", "int regexFind(const string  &in regex, uint start = 0, uint &out lengthOfMatch = void) const", asFUNCTION(StringRegexFind), asCALL_CDECL_OBJLAST); assert(r >= 0);
 
 	r = engine->RegisterGlobalFunction("uint scan(const string&in str, ?&out ...)", asFUNCTION(StringScan), asCALL_GENERIC); assert(r >= 0);
 	r = engine->RegisterGlobalFunction("string format(const string&in fmt, const ?&in ...)", asFUNCTION(StringFormat), asCALL_GENERIC); assert(r >= 0);
@@ -1551,18 +1578,6 @@ static void StringSubString_Generic(asIScriptGeneric *gen)
 	new(gen->GetAddressOfReturnLocation()) string(StringSubString(start, count, *str));
 }
 
-// static int StringRegexFind(const string& rex, asUINT start, asUINT& outLengthOfMatch, const string& str)
-static void StringRegexFind_Generic(asIScriptGeneric* gen)
-{
-	// Get the arguments
-	string* str = (string*)gen->GetObject();
-	string *rex = *(string**)gen->GetAddressOfArg(0);
-	asUINT start = *(asUINT*)gen->GetAddressOfArg(1);
-	asUINT* outLen = *(asUINT**)gen->GetAddressOfArg(2);
-
-	*(int*)(gen->GetAddressOfReturnLocation()) = StringRegexFind(*rex, start, *outLen, *str);
-}
-
 void RegisterStdString_Generic(asIScriptEngine *engine)
 {
 	int r = 0;
@@ -1636,7 +1651,6 @@ void RegisterStdString_Generic(asIScriptEngine *engine)
 	r = engine->RegisterObjectMethod("string", "int findLastNotOf(const string &in, int start = -1) const", asFUNCTION(StringFindLastNotOf_Generic), asCALL_GENERIC); assert(r >= 0);
 	r = engine->RegisterObjectMethod("string", "void insert(uint pos, const string &in other)", asFUNCTION(StringInsert_Generic), asCALL_GENERIC); assert(r >= 0);
 	r = engine->RegisterObjectMethod("string", "void erase(uint pos, int count = -1)", asFUNCTION(StringErase_Generic), asCALL_GENERIC); assert(r >= 0);
-	r = engine->RegisterObjectMethod("string", "int regexFind(const string  &in regex, uint start = 0, uint &out lengthOfMatch = void) const", asFUNCTION(StringRegexFind_Generic), asCALL_GENERIC); assert(r >= 0);
 
 	r = engine->RegisterGlobalFunction("uint scan(const string&in str, ?&out ...)", asFUNCTION(StringScan), asCALL_GENERIC); assert(r >= 0);
 	r = engine->RegisterGlobalFunction("string format(const string&in fmt, const ?&in ...)", asFUNCTION(StringFormat), asCALL_GENERIC); assert(r >= 0);

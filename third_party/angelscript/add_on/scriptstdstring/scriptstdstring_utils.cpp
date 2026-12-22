@@ -33,13 +33,29 @@ static CScriptArray *StringSplit(const string &delim, const string &str)
 	// Create the array object
 	CScriptArray *array = CScriptArray::Create(arrayType);
 
-	// Find the existence of the delimiter in the input string
+	// CyBryd: an empty delimiter is found everywhere, without end
+	if( delim.empty() )
+	{
+		ctx->SetException("split: empty delimiter");
+		return array;
+	}
+
+	// CyBryd: the parts are counted first, the array makes room once
 	size_t pos = 0, prev = 0;
-	asUINT count = 0;
-	while( (pos = str.find(delim, prev)) != string::npos )
+	asUINT count = 1;
+	while( (pos = StdStringFind(str, delim, prev)) != string::npos )
+	{
+		count++;
+		prev = pos + delim.length();
+	}
+	array->Resize(count);
+
+	// Find the existence of the delimiter in the input string
+	pos = prev = 0;
+	count = 0;
+	while( (pos = StdStringFind(str, delim, prev)) != string::npos )
 	{
 		// Add the part to the array
-		array->Resize(array->GetSize()+1);
 		((string*)array->At(count))->assign(&str[prev], pos-prev);
 
 		// Find the next part
@@ -48,7 +64,6 @@ static CScriptArray *StringSplit(const string &delim, const string &str)
 	}
 
 	// Add the remaining part
-	array->Resize(array->GetSize()+1);
 	((string*)array->At(count))->assign(&str[prev]);
 
 	return array;

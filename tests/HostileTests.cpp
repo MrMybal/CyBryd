@@ -21,11 +21,13 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -81,6 +83,9 @@ struct Language {
             return name == "hostile" ? CYBRYD_TEST_HOSTILE_WASM : "";
         }
 #endif
+        if (name == "escape" && extension != ".luau" && extension != ".lua" && extension != ".as") {
+            return {};
+        }
         return name == "start" && !starts ? std::string()
                                           : std::string(CYBRYD_TEST_HOSTILE_DIR) + "/" + std::string(name) + extension;
     }
@@ -255,6 +260,34 @@ void forEachLanguage(std::string_view script, void (*test)(Stage&)) {
         }
     }
 }
+
+/// Ends the process when a script held it for too long: a limit that does not work must not hang the tests.
+class Watchdog {
+public:
+    explicit Watchdog(std::string what, std::chrono::seconds limit = std::chrono::seconds(20))
+        : thread_([this, what = std::move(what), limit] {
+              std::unique_lock lock(mutex_);
+              if (!done_.wait_for(lock, limit, [this] { return over_; })) {
+                  std::printf("  STUCK: %s\n", what.c_str());
+                  std::fflush(stdout);
+                  std::_Exit(3);
+              }
+          }) {}
+    ~Watchdog() {
+        {
+            std::scoped_lock lock(mutex_);
+            over_ = true;
+        }
+        done_.notify_all();
+        thread_.join();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable done_;
+    bool over_ = false;
+    std::thread thread_;
+};
 
 bool gone(const Result<Variant>& r) { return r.failed() && r.status().code() == ErrorCode::NotFound; }
 
@@ -559,6 +592,91 @@ CYBRYD_TEST(Hostile_SurvivesErrorsInARow) {
         s.host.objects().onObjectDestroying(&c);
         s.host.tick(0.0f);
         CYBRYD_CHECK(s.host.objects().liveCount() == objects);
+    });
+}
+
+// No script escapes its limits: neither by catching their error, nor inside a function of its standard library.
+CYBRYD_TEST(Hostile_CannotEscapeTheLimits) {
+    forEachLanguage("escape", [](Stage& s) {
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        const ScriptContextId context = s.host.contextOf(conformance::kFullProfile).value();
+        bool endless = true;
+        for (const std::string_view name :
+             {"loop", "sort", "reverse", "pattern", "patternMatch", "patternGmatch", "patternGsub", "patternScan", "patternBalance", "patternCapture",
+              "patternLong", "patternClass", "plainFind", "plainLoop",
+              "finite", // from here, attacks that may end by themselves when nothing is quadratic any more
+              "plainFindLast", "findOf", "findNotOf", "findLastOf", "findLastNotOf", "splitEmpty", "splitLong",
+              "splitMany", "move"}) {
+            endless = endless && name != "finite" && !(name == "plainFind" && s.language.runtime == "angelscript");
+            for (const bool timed : {true, false}) { // by the clock alone, then by the instructions alone
+                cysigyr::ScriptLimits limits = cysigyr::ScriptLimits::trustedGameplay();
+                limits.maxExecutionTimeUs = timed ? 50'000 : 0;
+                limits.maxInstructions = timed ? 0 : 2'000'000;
+                s.host.scriptHost().setContextLimits(context, limits);
+                const Watchdog watchdog(s.language.label + " " + std::string(name) + (timed ? ", timed" : ", counted"));
+                const auto start = std::chrono::steady_clock::now();
+                const Result<Variant> r = s.invoke(h, "attack", {Variant::fromOwnedString(name)});
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - start).count();
+                if (r.ok() && asInt(r) == -1) {
+                    break; // not in this language
+                }
+                std::printf("  %.*s: %lld ms\n", static_cast<int>(name.size()), name.data(), static_cast<long long>(ms));
+                CYBRYD_CHECK(!endless || (r.failed() && r.status().code() == ErrorCode::Timeout));
+                CYBRYD_CHECK(ms < 5000); // far above the limit: a slow machine is no failure, a lost limit is
+                CYBRYD_CHECK(asInt(s.invoke(h, "fine")) == 7);
+            }
+        }
+    });
+}
+
+// The searches made linear or counted for the test above find what std::string finds.
+CYBRYD_TEST(Hostile_SearchesFindTheSame) {
+    forEachLanguage("escape", [](Stage& s) {
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        u32 seed = 1;
+        const auto next = [&](u32 below) {
+            seed = seed * 1664525u + 1013904223u;
+            return (seed >> 8) % below;
+        };
+        const auto text = [&](u32 length, u32 rare) { // long repetitions, where a wrong search goes wrong
+            std::string out;
+            while (out.size() < length) {
+                out += next(rare) == 0 ? 'b' : 'a';
+            }
+            return out;
+        };
+        const auto place = [](usize at) { return at == std::string::npos ? i64{-1} : static_cast<i64>(at); };
+        int wrong = 0;
+        for (int i = 0; i < 400; ++i) {
+            const std::string in = text(next(900), 1 + next(200));
+            std::string word = text(next(300), 1 + next(200));
+            if (next(2) == 0 && !in.empty()) {
+                word = in.substr(next(static_cast<u32>(in.size())), next(300)); // one that is there
+            }
+            const usize from = next(static_cast<u32>(in.size() + 1));
+            const auto search = [&](i64 how) {
+                return asInt(s.invoke(h, "search", {Variant(how), Variant::fromOwnedString(in), Variant::fromOwnedString(word),
+                                                    Variant(static_cast<i64>(from))}));
+            };
+            wrong += search(0) != place(in.find(word, from)) ? 1 : 0;
+            if (s.language.runtime == "angelscript") {
+                wrong += search(1) != place(in.rfind(word, from)) ? 1 : 0;
+                wrong += search(2) != place(in.find_first_of(word, from)) ? 1 : 0;
+                wrong += search(3) != place(in.find_first_not_of(word, from)) ? 1 : 0;
+                wrong += search(4) != place(in.find_last_of(word, from)) ? 1 : 0;
+                wrong += search(5) != place(in.find_last_not_of(word, from)) ? 1 : 0;
+                i64 parts = 1;
+                for (usize at = word.empty() ? std::string::npos : in.find(word); at != std::string::npos;
+                     at = in.find(word, at + word.size())) {
+                    ++parts;
+                }
+                wrong += !word.empty() && search(6) != parts ? 1 : 0;
+            }
+        }
+        CYBRYD_CHECK(wrong == 0);
     });
 }
 

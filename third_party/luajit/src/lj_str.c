@@ -12,6 +12,7 @@
 #include "lj_str.h"
 #include "lj_char.h"
 #include "lj_prng.h"
+#include "luajit.h"
 
 /* -- String helpers ------------------------------------------------------ */
 
@@ -319,6 +320,7 @@ GCstr *lj_str_new(lua_State *L, const char *str, size_t lenx)
     StrHash hash = hash_sparse(g->str.seed, str, len);
     MSize coll = 0;
     int hashalg = 0;
+    if (LJ_UNLIKELY(len >= 65536)) luaJIT_charge(L, len >> 6);  /* CyBryd: the time it took to make it. */
     /* Check if the string has already been interned. */
     GCobj *o = gcref(g->str.tab[hash & g->str.mask]);
 #if LUAJIT_SECURITY_STRHASH

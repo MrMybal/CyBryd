@@ -4,10 +4,16 @@ Upstream: https://luajit.org/ (https://github.com/LuaJIT/LuaJIT), branch `v2.1`,
 `b82d612fe6d4d9901e63cb9fb9d7ddd201b03180`: rolling release `2.1.1795877850` (`.relver` holds the release number,
 the commit's time stamp). License: MIT (`COPYRIGHT`), with the Lua 5.1/5.2 license for the code derived from Lua.
 
-Kept: `src` (with `src/host` and the `vm_*.dasc` files), `dynasm`, `COPYRIGHT`, `README`, `.relver`. Local changes:
-one, marked `CyBryd:` in the source. `src/lj_err.c` gives Android's unwinder (LLVM's libunwind, as on macOS) the FDE
-of the JIT-compiled code instead of the CIE: otherwise an error raised from a trace ends the process. To report
-upstream. Upstream's top-level `Makefile`, `doc/` and `etc/` and the `.git` metadata are not included.
+Kept: `src` (with `src/host` and the `vm_*.dasc` files), `dynasm`, `COPYRIGHT`, `README`, `.relver`. Upstream's
+top-level `Makefile`, `doc/` and `etc/` and the `.git` metadata are not included. Local changes, marked `CyBryd:` in the
+source:
+
+- `src/lj_err.c` gives Android's unwinder (LLVM's libunwind, as on macOS) the FDE of the JIT-compiled code instead of
+  the CIE: otherwise an error raised from a trace ends the process. To report upstream.
+- `src/lib_string.c` counts the work of `string.find`, `match`, `gmatch` and `gsub` as instructions and runs the count
+  hook meanwhile (`lj_dispatch_work` in `src/lj_dispatch.c`): `string.find(("a"):rep(60), "a*a*a*a*a*a*a*b")` ran for
+  hours, out of reach of the limits. The strings of 64 KiB and more that a script makes are counted too (`lj_str_new` in
+  `src/lj_str.c`). `luaJIT_charge` and `luaJIT_charged` (`src/luajit_rolling.h`) let the host count its own work.
 
 CyBryd does not use upstream's `Makefile` or `msvcbuild.bat`: `cmake/CyBrydLuaJIT.cmake` does the same steps (host
 tools minilua and buildvm through `cmake/luajit-host`, DynASM, the generated headers, `luajit.h` from

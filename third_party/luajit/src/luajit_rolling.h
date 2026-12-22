@@ -73,6 +73,12 @@ LUA_API void luaJIT_profile_stop(lua_State *L);
 LUA_API const char *luaJIT_profile_dumpstack(lua_State *L, const char *fmt,
 					     int depth, size_t *len);
 
+/* CyBryd: counts work that no instruction counts as `n` instructions, and runs the count hook at the next one. The hook
+** gets what was counted since its last run from luaJIT_charged.
+*/
+LUA_API void luaJIT_charge(lua_State *L, unsigned int n);
+LUA_API unsigned int luaJIT_charged(lua_State *L);
+
 /* Enforce (dynamic) linker error for version mismatches. Call from main. */
 LUA_API void LUAJIT_VERSION_SYM(void);
 

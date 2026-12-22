@@ -74,6 +74,14 @@ Library audit of 2026-12-22.
   fails with `Timeout`; a start function may call the host with every engine (WAMR refused, Wasmtime could not read its
   memory); `__post_instantiate` and `__wasm_call_ctors`, when exported, are run at load by every engine (WAMR only, so
   far) and must not be called by the host as well.
+- **B10 — fixed (LuaJIT, and the same in Luau and AngelScript): no function of a script library escapes the limits.**
+  LuaJIT matched its patterns in C with nothing counted: `string.find(("a"):rep(60), "a*a*a*a*a*a*a*b")` ran for hours.
+  Its matcher now counts its work as instructions and runs the limit hook meanwhile. Found with it: plain searches, `%b`
+  and long classes in Luau, large strings made in a loop in both, and in AngelScript `find`, `findLast`, `findFirstOf`...
+  (now in linear time), `split` with an empty delimiter (never returned, now an exception) and `regexFind`.
+  Changed (scripts): AngelScript's `string.regexFind` is gone, nothing can stop `std::regex` (and it runs out of stack
+  on a long string). Vendored sources changed: `lib_string.c`, `lj_dispatch.c`, `lj_str.c`, `lj_obj.h`,
+  `luajit_rolling.h` (LuaJIT), `lstrlib.cpp` (Luau), `scriptstdstring` (AngelScript); see their `CYBRYD.md`.
 
 ## 0.2.0 — 2026-12-16
 
