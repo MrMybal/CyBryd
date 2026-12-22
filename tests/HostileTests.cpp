@@ -931,6 +931,7 @@ CYBRYD_TEST(Hostile_ReloadedWhileItRuns) {
         Counter c{};
         const cysigyr::HostScriptHandle h = s.load();
         CYBRYD_REQUIRE(h.isValid());
+        s.withoutTimeLimit(); // the call waits for the new version, which C# compiles
         int after = 0;
         int late = 0;
         gAct = [&](i32 what) {
