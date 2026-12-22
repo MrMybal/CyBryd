@@ -28,6 +28,10 @@ Library audit of 2026-12-22.
   graph still refuses to be reloaded while it runs. See `BrydRuntime.h`.
 - Fixed with it: a load that fails in a context released meanwhile lets the context's VM go; the execution budget of a
   graph's released context is dropped.
+- **B3 — fixed (core): unregistering a C++ module destroys the objects of it that scripts had released but that were
+  still queued.** `ObjectTable::onModuleUnregistered` forgot the queue of `collect()`: the next tick called the destroy
+  function of a module that may be unloaded. Such an object the engine frees itself (`onObjectDestroying`) is no longer
+  destroyed a second time either. `onModuleUnregistered` counts the queued objects.
 
 ## 0.2.0 — 2026-12-16
 

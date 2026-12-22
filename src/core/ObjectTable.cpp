@@ -59,6 +59,7 @@ ObjectTable::PendingDestroy ObjectTable::killLocked(u32 slotIndex) noexcept {
     if (slot.ownership == Ownership::Script) {
         out.object = slot.object;
         out.destroy = slot.destroy;
+        out.module = slot.module;
     } else {
         engineIndex_.erase(AddressKey{slot.object, slot.type.value()});
     }
@@ -215,6 +216,7 @@ void ObjectTable::onObjectDestroying(const void* object) noexcept {
         // second time. Forget it without calling the factory.
         (void)killLocked(index);
     }
+    std::erase_if(pending_, [object](const PendingDestroy& p) { return p.object == object; });
 }
 
 usize ObjectTable::onModuleUnregistered(ModuleId moduleId) noexcept {
@@ -231,6 +233,14 @@ usize ObjectTable::onModuleUnregistered(ModuleId moduleId) noexcept {
                 ++count;
             }
         }
+        std::erase_if(pending_, [&](const PendingDestroy& p) {
+            if (p.module != moduleId) {
+                return false;
+            }
+            destroyNow.push_back(p);
+            ++count;
+            return true;
+        });
     }
     // The module's code is still loaded during the notification: destroy its objects now.
     for (const PendingDestroy& p : destroyNow) {

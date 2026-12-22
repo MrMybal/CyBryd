@@ -81,9 +81,11 @@ public:
     /// Script -> engine: the engine takes ownership (no destruction by collect()); references are kept.
     [[nodiscard]] CYBRYD_CORE_API Status transferToEngine(ObjectHandle handle) noexcept;
 
-    /// Called by the owner before it frees `object`: every entry at this address dies (any type).
+    /// Called by the owner before it frees `object`: every entry at this address dies (any type), and an object queued
+    /// for destruction is forgotten.
     CYBRYD_CORE_API void onObjectDestroying(const void* object) noexcept;
-    /// Invalidates entries of types owned by `moduleId`; destroys its script-owned objects now. Returns the count.
+    /// Invalidates entries of types owned by `moduleId`; destroys its script-owned objects now, those already released
+    /// and queued for collect() included: the module's code may be gone afterwards. Returns the count.
     CYBRYD_CORE_API usize onModuleUnregistered(ModuleId moduleId) noexcept;
 
     /// Destroys the script objects whose last reference was released. Call on the owner thread (BrydHost::tick).
@@ -110,6 +112,7 @@ private:
     struct PendingDestroy {
         void* object = nullptr;
         DestroyFn destroy = nullptr;
+        ModuleId module{};
     };
 
     struct AddressKey {
@@ -134,7 +137,7 @@ private:
     std::vector<u32> freeSlots_;
     std::unordered_map<AddressKey, u32, AddressKeyHash> engineIndex_; ///< (address, type) -> slot index
     std::unordered_multimap<const void*, u32> byAddress_;            ///< every live slot by address
-    std::vector<PendingDestroy> pending_;
+    std::vector<PendingDestroy> pending_; ///< released script objects, destroyed by collect()
     usize live_ = 0;
 };
 

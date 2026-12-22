@@ -146,3 +146,36 @@ CYBRYD_TEST(ObjectTable_ModuleUnregisteredDestroysScriptObjects) {
     CYBRYD_CHECK(f.table.liveCount() == 0);
     CYBRYD_CHECK(f.table.pendingDestroyCount() == 0);
 }
+
+// Objects released but not destroyed yet (collect() runs on the next tick) are the module's too: afterwards its code
+// may be gone.
+CYBRYD_TEST(ObjectTable_ModuleUnregisteredDestroysQueuedObjects) {
+    Fixture f;
+    CYBRYD_REQUIRE(f.ok);
+    const auto a = f.table.create(kCounter);
+    const auto b = f.table.create(kCounter);
+    CYBRYD_REQUIRE(a.ok() && b.ok());
+    CYBRYD_CHECK(f.table.release(a.value()).ok());
+    CYBRYD_CHECK(f.table.release(b.value()).ok());
+    CYBRYD_CHECK(f.table.pendingDestroyCount() == 2);
+    CYBRYD_CHECK(f.table.onModuleUnregistered(ModuleId::fromName("some.other.module")) == 0);
+    CYBRYD_CHECK(f.table.pendingDestroyCount() == 2); // not that module's
+    CYBRYD_CHECK(f.table.onModuleUnregistered(conformance::fixtureModule()) == 2);
+    CYBRYD_CHECK(f.table.pendingDestroyCount() == 0);
+    CYBRYD_CHECK(f.table.collect() == 0);
+}
+
+// The engine frees an object the scripts had released: it is not destroyed a second time.
+CYBRYD_TEST(ObjectTable_DestroyedByTheEngineWhileQueued) {
+    Fixture f;
+    CYBRYD_REQUIRE(f.ok);
+    const auto h = f.table.create(kCounter);
+    CYBRYD_REQUIRE(h.ok());
+    void* object = f.table.resolve(h.value()).value().rawPtr();
+    CYBRYD_CHECK(f.table.release(h.value()).ok());
+    CYBRYD_CHECK(f.table.pendingDestroyCount() == 1);
+    f.table.onObjectDestroying(object);
+    f.reg.findType(kCounter)->factory.destroy(object);
+    CYBRYD_CHECK(f.table.pendingDestroyCount() == 0);
+    CYBRYD_CHECK(f.table.collect() == 0);
+}
