@@ -10,6 +10,7 @@
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
+#include "cybryd/sdk/MemberCache.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/Trace.h"
 
@@ -85,6 +86,7 @@ struct ContextVm {
     ScriptContextId context = kDefaultContext;
     lua_State* L = nullptr;
     std::optional<Binder> binder;
+    MemberCache members;
     cysigyr::ScriptLimits limits{};
     bool budgeted = false; ///< a count hook checks the budgets
     usize memoryUsed = 0;
@@ -761,6 +763,20 @@ const ExposedType& typeOfObject(lua_State* L, ContextVm& vm, ObjectHandle self) 
     return *type.value();
 }
 
+cysigyr::AnyMutView liveObject(lua_State* L, ContextVm& vm, ObjectHandle self) {
+    const auto object = vm.binder->object(self);
+    if (object.failed()) {
+        raise(L, object.status());
+    }
+    return object.value();
+}
+
+/// `self` has no member of this name for the profile (or the profile does not have its type at all).
+[[noreturn]] void refuseMember(lua_State* L, ContextVm& vm, ObjectHandle self, const char* why) {
+    (void)typeOfObject(L, vm, self);
+    raise(L, Status(ErrorCode::PermissionDenied, why));
+}
+
 struct CollectedArgs {
     std::array<Variant, kMaxArgs> values{};
     usize count = 0;
@@ -861,7 +877,7 @@ void pushStatic(lua_State* L, StaticKind k, const StaticValue& v) {
 
 /// Calls `method` through its static binding when every argument has the simple form; false otherwise (nothing
 /// was called).
-bool callFast(lua_State* L, ContextVm& vm, const ExposedMethod& method, ObjectHandle self, int firstArg) {
+bool callFast(lua_State* L, ContextVm& vm, const ExposedMethod& method, const cysigyr::AnyMutView& self, int firstArg) {
     const StaticBinding& b = *method.fast;
     const int n = lua_gettop(L) - firstArg + 1;
     if (n < b.requiredCount || n > b.paramCount) {
@@ -882,14 +898,14 @@ bool callFast(lua_State* L, ContextVm& vm, const ExposedMethod& method, ObjectHa
     return true;
 }
 
-int invokeMethod(lua_State* L, ContextVm& vm, const ExposedType& type, const ExposedMethod& method, ObjectHandle self,
-                 int firstArg) {
+/// `self`: the object, seen as the type that declares the method. What the arguments convert to destroys nothing.
+int invokeMethod(lua_State* L, ContextVm& vm, const ExposedMethod& method, const cysigyr::AnyMutView& self, int firstArg) {
     if (method.fast != nullptr && callFast(L, vm, method, self, firstArg)) {
         return 1;
     }
     CollectedArgs args;
     collectArgs(L, firstArg, args);
-    Result<Variant> result = vm.binder->call(type, method, self, args.span());
+    Result<Variant> result = vm.binder->call(method, self, args.span());
     if (result.failed()) {
         raise(L, result.status());
     }
@@ -903,12 +919,12 @@ int boundMethod(lua_State* L) {
     size_t len = 0;
     const char* name = lua_tolstring(L, lua_upvalueindex(1), &len);
     const ObjectHandle self = checkObject(L, 1);
-    const ExposedType& type = typeOfObject(L, vm, self);
-    const ExposedMethod* method = vm.binder->surface().findMethod(type, std::string_view(name, len));
-    if (method == nullptr) {
-        raise(L, Status(ErrorCode::PermissionDenied, "Method is not available to this script profile"));
+    const cysigyr::AnyMutView object = liveObject(L, vm, self);
+    const MemberCache::Member* member = vm.members.find(*vm.binder, object, std::string_view(name, len));
+    if (member == nullptr || member->method == nullptr) {
+        refuseMember(L, vm, self, "Method is not available to this script profile");
     }
-    return invokeMethod(L, vm, type, *method, self, 2);
+    return invokeMethod(L, vm, *member->method, member->methodSelf(object), 2);
 }
 
 /// Pushes the function calling the method `name` (index 2) of its first argument, cached per name.
@@ -941,44 +957,50 @@ int objectIndex(lua_State* L) {
     ContextVm& vm = vmOf(L);
     const ObjectHandle self = checkObject(L, 1);
     const std::string_view name = detail::checkString(L, 2);
-    const ExposedType& type = typeOfObject(L, vm, self);
-    const ApiSurface& surface = vm.binder->surface();
-    if (const ExposedField* field = surface.findField(type, name)) {
+    const cysigyr::AnyMutView object = liveObject(L, vm, self);
+    const MemberCache::Member* member = vm.members.find(*vm.binder, object, name);
+    if (member == nullptr) {
+        refuseMember(L, vm, self, "Member is not available to this script profile");
+    }
+    if (const ExposedField* field = member->field) {
+        const cysigyr::AnyMutView part = member->fieldSelf(object);
         if (field->fastGet != nullptr) {
             StaticValue result;
-            if (Status st = vm.binder->getFast(*field, self, result); st.failed()) {
+            if (Status st = vm.binder->getFast(*field, part, result); st.failed()) {
                 raise(L, st);
             }
             pushStatic(L, field->fastGet->result, result);
             return 1;
         }
-        Result<Variant> value = vm.binder->get(type, name, self);
+        Result<Variant> value = vm.binder->get(*field, part);
         if (value.failed()) {
             raise(L, value.status());
         }
         pushVariant(L, value.value());
         return 1;
     }
-    if (surface.findMethod(type, name) != nullptr) {
+    if (member->method != nullptr) {
         pushBoundMethod(L, vm);
         return 1;
     }
-    if (surface.findSignal(type, name) != nullptr) {
-        pushSignal(L, self, name);
-        return 1;
-    }
-    raise(L, Status(ErrorCode::PermissionDenied, "Member is not available to this script profile"));
+    pushSignal(L, self, name);
+    return 1;
 }
 
 int objectNewIndex(lua_State* L) {
     ContextVm& vm = vmOf(L);
     const ObjectHandle self = checkObject(L, 1);
     const std::string_view name = detail::checkString(L, 2);
-    const ExposedType& type = typeOfObject(L, vm, self);
-    const ExposedField* field = vm.binder->surface().findField(type, name);
+    const cysigyr::AnyMutView object = liveObject(L, vm, self);
+    const MemberCache::Member* member = vm.members.find(*vm.binder, object, name);
+    if (member == nullptr || member->field == nullptr) {
+        refuseMember(L, vm, self, "Field is not available to this script profile");
+    }
+    const ExposedField* field = member->field;
+    const cysigyr::AnyMutView part = member->fieldSelf(object);
     StaticValue fast;
-    if (field != nullptr && field->fastSet != nullptr && readStatic(L, 3, field->fastSet->params[0], fast)) {
-        if (Status st = vm.binder->setFast(*field, self, fast); st.failed()) {
+    if (field->fastSet != nullptr && readStatic(L, 3, field->fastSet->params[0], fast)) {
+        if (Status st = vm.binder->setFast(*field, part, fast); st.failed()) {
             raise(L, st);
         }
         return 0;
@@ -987,7 +1009,7 @@ int objectNewIndex(lua_State* L) {
     if (value.failed()) {
         raise(L, value.status());
     }
-    if (Status st = vm.binder->set(type, name, self, value.value()); st.failed()) {
+    if (Status st = vm.binder->set(*field, part, value.value()); st.failed()) {
         raise(L, st);
     }
     return 0;
@@ -1115,8 +1137,14 @@ int staticTrampoline(lua_State* L) {
         raise(L, Status(ErrorCode::PermissionDenied, "Method is not available to this script profile"));
     }
     // Type.method(obj, ...) also calls an instance method.
-    const ObjectHandle self = method->isStatic ? ObjectHandle{} : checkObject(L, 1);
-    return invokeMethod(L, vm, type, *method, self, method->isStatic ? 1 : 2);
+    if (method->isStatic) {
+        return invokeMethod(L, vm, *method, cysigyr::AnyMutView{}, 1);
+    }
+    const auto self = vm.binder->objectFor(*method, checkObject(L, 1));
+    if (self.failed()) {
+        raise(L, self.status());
+    }
+    return invokeMethod(L, vm, *method, self.value(), 2);
 }
 
 int typeIndex(lua_State* L) {

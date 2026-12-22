@@ -20,6 +20,7 @@
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/CallingScript.h"
 #include "cybryd/sdk/ConnectionList.h"
+#include "cybryd/sdk/MemberCache.h"
 #include "cybryd/sdk/ScriptLink.h"
 
 #if defined(CYBRYD_WITH_LUAU) && CYBRYD_WITH_LUAU

@@ -105,6 +105,15 @@ Library audit of 2026-12-22.
   200 nodes whose `and` nodes read each other twice wrote Luau text without end when it was loaded; both are errors of
   the graph now (`nodal:transpile`, over 128 blocks inside one another or 200 000 lines). In Luau, memory is collected
   after a call that ran out of it, as LuaJIT did, instead of failing the calls that follow.
+- **O1 — members of objects are reached about twice as fast from Lua.** Each `o.value` searched the member twice by name,
+  its declaring type by id, and locked the object table twice. A member now knows its declaring type, the object is
+  looked up once, and each VM remembers its members by (type of the object, address of the name) in a table of 256
+  entries, without hashing a string (Luau's atoms would only serve Luau, with a table of names to keep for the life of
+  the VM). Measured on `Counter` (read, write, method that emits a signal): Luau 78, 78, 98 ns → 41, 41, 74 ns; LuaJIT
+  93, 105, 172 ns → 52, 55, 133 ns; an inherited member (up to 130 ns, 205 for the method) now costs the same.
+  Added (API): `owner` in `ExposedField`, `ExposedMethod` and `ExposedSignal`, `ApiSurface::declaring` and `serial`,
+  `Binder::object` and `objectFor`, the forms of `Binder::call`, `get`, `set`, `callFast`, `getFast` and `setFast` that
+  take an object already found, and `MemberCache` (`cybryd/sdk/MemberCache.h`) for other runtimes.
 
 ## 0.2.0 — 2026-12-16
 

@@ -35,12 +35,15 @@
 
 namespace cybryd {
 
+inline constexpr u32 kNoExposedType = ~0u;
+
 struct ExposedField {
     const cysigyr::FieldMeta* meta = nullptr;
     std::string_view scriptName;
     bool writable = false;
     const StaticBinding* fastGet = nullptr; ///< Static getter, when one matches.
     const StaticBinding* fastSet = nullptr; ///< Static setter, when one matches and the field is writable.
+    u32 owner = kNoExposedType;             ///< The type that declares it: its index in ApiSurface::types().
 };
 
 struct ExposedMethod {
@@ -49,11 +52,13 @@ struct ExposedMethod {
     bool isStatic = false;
     bool editorOnly = false; ///< Visible only through ProfileRights::EditorApi.
     const StaticBinding* fast = nullptr; ///< Static binding, when one matches.
+    u32 owner = kNoExposedType;          ///< The type that declares it: its index in ApiSurface::types().
 };
 
 struct ExposedSignal {
     const cysigyr::SignalMeta* meta = nullptr;
     std::string_view scriptName;
+    u32 owner = kNoExposedType; ///< The type that declares it: its index in ApiSurface::types().
 };
 
 struct ExposedType {
@@ -95,6 +100,12 @@ public:
     [[nodiscard]] CYBRYD_CORE_API const ExposedType* findTypeOrBase(TypeId id,
                                                                     const cysigyr::TypeRegistry& registry) const;
 
+    /// The type that declares a member (an ExposedField, ExposedMethod or ExposedSignal of this surface).
+    template <typename Member>
+    [[nodiscard]] const ExposedType* declaring(const Member& member) const noexcept {
+        return member.owner < types_.size() ? &types_[member.owner] : nullptr;
+    }
+
     /// Member lookups by script name, own members first, then exposed bases depth-first.
     [[nodiscard]] CYBRYD_CORE_API const ExposedField* findField(const ExposedType& type, std::string_view name) const noexcept;
     [[nodiscard]] CYBRYD_CORE_API const ExposedMethod* findMethod(const ExposedType& type, std::string_view name) const noexcept;
@@ -108,6 +119,10 @@ public:
     /// Number of methods and field accessors that use a static binding.
     [[nodiscard]] usize staticBindingCount() const noexcept { return staticCount_; }
 
+    /// Another number for each surface of the process: what a runtime found in one (types, members) is of use as long as
+    /// the number is the same. An address says nothing, a new surface may get the one of an old one.
+    [[nodiscard]] u64 serial() const noexcept { return serial_.value; }
+
     /// Revisions the surface was built from.
     [[nodiscard]] u64 registryGeneration() const noexcept { return registryGeneration_; }
     [[nodiscard]] u64 librariesRevision() const noexcept { return librariesRevision_; }
@@ -120,6 +135,21 @@ public:
     }
 
 private:
+    struct Serial {
+        u64 value = next();
+        Serial() = default;
+        ~Serial() = default;
+        Serial(const Serial&) noexcept {} // a copy is another surface: its members are elsewhere
+        Serial(Serial&&) noexcept = default;
+        Serial& operator=(const Serial&) noexcept {
+            value = next();
+            return *this;
+        }
+        Serial& operator=(Serial&&) noexcept = default;
+        CYBRYD_CORE_API static u64 next() noexcept;
+    };
+
+    Serial serial_;
     ScriptContextId context_ = kDefaultContext;
     ApiProfile profile_{};
     std::vector<ExposedType> types_;

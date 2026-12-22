@@ -62,6 +62,19 @@ public:
     /// Exposed type of a live object (its own type or its nearest exposed base).
     [[nodiscard]] CYBRYD_SDK_API Result<const ExposedType*> typeOf(ObjectHandle handle) const;
 
+    /// The object of a live handle, for the members below that take a view. It holds nothing: use it before any code runs
+    /// that may destroy the object (a script, C++).
+    [[nodiscard]] CYBRYD_SDK_API Result<cysigyr::AnyMutView> object(ObjectHandle handle) const;
+    /// The object of a live handle seen as the type that declares `member` (of this surface), when it is one.
+    template <typename Member>
+    [[nodiscard]] Result<cysigyr::AnyMutView> objectFor(const Member& member, ObjectHandle self) const {
+        const ExposedType* declaring = surface_->declaring(member);
+        if (declaring == nullptr) {
+            return Status(ErrorCode::Internal, "Exposed member without its exposed declaring type");
+        }
+        return selfView(*declaring, self);
+    }
+
     /// New script-owned object (one reference). NotSupported when the type cannot be constructed by scripts.
     [[nodiscard]] CYBRYD_SDK_API Result<ObjectHandle> construct(const ExposedType& type);
 
@@ -85,6 +98,14 @@ public:
     [[nodiscard]] CYBRYD_SDK_API Status disconnect(const ExposedType& type, std::string_view signal, ObjectHandle self,
                                                    cysigyr::SignalConnectionId connection) const;
 
+    /// The same on an object already found: `self` is seen as the type that declares the member (objectFor, or
+    /// MemberCache), and ignored by a static method.
+    [[nodiscard]] CYBRYD_SDK_API Result<Variant> call(const ExposedMethod& method, const cysigyr::AnyMutView& self,
+                                                      std::span<const Variant> args) const;
+    [[nodiscard]] CYBRYD_SDK_API Result<Variant> get(const ExposedField& field, const cysigyr::AnyMutView& self) const;
+    [[nodiscard]] CYBRYD_SDK_API Status set(const ExposedField& field, const cysigyr::AnyMutView& self,
+                                            const Variant& value) const;
+
     // --- Static bindings ----------------------------------------------------------------------------------------
     /// Calls `method.fast` (which must be set). `args` holds between requiredCount and paramCount values, of the
     /// binding's parameter kinds; the missing trailing ones take their default values.
@@ -94,10 +115,17 @@ public:
     [[nodiscard]] CYBRYD_SDK_API Status getFast(const ExposedField& field, ObjectHandle self, StaticValue& result) const;
     /// Writes a field through `field.fastSet` (which must be set: the field is writable).
     [[nodiscard]] CYBRYD_SDK_API Status setFast(const ExposedField& field, ObjectHandle self, const StaticValue& value) const;
+    /// The same on an object already found (see call).
+    [[nodiscard]] CYBRYD_SDK_API Status callFast(const ExposedMethod& method, const cysigyr::AnyMutView& self,
+                                                 std::span<const StaticValue> args, StaticValue& result) const;
+    [[nodiscard]] CYBRYD_SDK_API Status getFast(const ExposedField& field, const cysigyr::AnyMutView& self,
+                                                StaticValue& result) const;
+    [[nodiscard]] CYBRYD_SDK_API Status setFast(const ExposedField& field, const cysigyr::AnyMutView& self,
+                                                const StaticValue& value) const;
 
 private:
     /// Live object of `self`, checked against `type` and cast to it.
-    Result<cysigyr::AnyMutView> selfView(const ExposedType& type, ObjectHandle self) const;
+    [[nodiscard]] CYBRYD_SDK_API Result<cysigyr::AnyMutView> selfView(const ExposedType& type, ObjectHandle self) const;
 
     BrydHost* host_ = nullptr;
     std::shared_ptr<const ApiSurface> surface_;

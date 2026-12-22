@@ -116,6 +116,8 @@ Result<ObjectHandle> Binder::construct(const ExposedType& type) {
     return host_->objects().create(type.typeId());
 }
 
+Result<cysigyr::AnyMutView> Binder::object(ObjectHandle handle) const { return host_->objects().resolve(handle); }
+
 Result<cysigyr::AnyMutView> Binder::selfView(const ExposedType& type, ObjectHandle self) const {
     if (!self.isValid()) {
         return Status(ErrorCode::InvalidArgument, "Instance member used without an object");
@@ -124,13 +126,12 @@ Result<cysigyr::AnyMutView> Binder::selfView(const ExposedType& type, ObjectHand
     if (view.typeId() == type.typeId()) {
         return view;
     }
-    cysigyr::TypeRegistry& registry = host_->registry();
-    if (!registry.isDerivedFrom(view.typeId(), type.typeId())) {
-        return Status(ErrorCode::InvalidArgument, "Object is not of the member's type");
-    }
+    const cysigyr::TypeRegistry& registry = host_->registry();
     const cysigyr::AnyMutView cast = registry.castToBase(view, type.typeId());
     if (!cast.isValid()) {
-        return Status(ErrorCode::InvalidArgument, "Object cannot be viewed as the member's type");
+        return Status(ErrorCode::InvalidArgument, registry.isDerivedFrom(view.typeId(), type.typeId())
+                                                      ? "Object cannot be viewed as the member's type"
+                                                      : "Object is not of the member's type");
     }
     return cast;
 }
@@ -147,19 +148,18 @@ Result<Variant> Binder::call(const ExposedType& type, std::string_view method, O
 Result<Variant> Binder::call(const ExposedType& type, const ExposedMethod& method, ObjectHandle self,
                              std::span<const Variant> args) const {
     (void)type;
-    const cysigyr::MethodMeta& meta = *method.meta;
-    const cysokl::Span<const Variant> argSpan(args.data(), args.size());
-    const CallingScriptScope calling(*host_, surface_->context());
     if (method.isStatic) {
-        return meta.invoke(cysigyr::AnyMutView{}, argSpan);
+        return call(method, cysigyr::AnyMutView{}, args);
     }
     // Dispatch on the declaring type: the method may come from an exposed base of `type`.
-    const ExposedType* declaring = surface_->findType(meta.ownerTypeId);
-    if (declaring == nullptr) {
-        return Status(ErrorCode::Internal, "Exposed method without its exposed declaring type");
-    }
-    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, selfView(*declaring, self));
-    return meta.invoke(view, argSpan);
+    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, objectFor(method, self));
+    return call(method, view, args);
+}
+
+Result<Variant> Binder::call(const ExposedMethod& method, const cysigyr::AnyMutView& self,
+                             std::span<const Variant> args) const {
+    const CallingScriptScope calling(*host_, surface_->context());
+    return method.meta->invoke(self, cysokl::Span<const Variant>(args.data(), args.size()));
 }
 
 Result<Variant> Binder::get(const ExposedType& type, std::string_view field, ObjectHandle self) const {
@@ -167,12 +167,15 @@ Result<Variant> Binder::get(const ExposedType& type, std::string_view field, Obj
     if (f == nullptr) {
         return Status(ErrorCode::PermissionDenied, "Field is not available to this script profile");
     }
-    const ExposedType* declaring = surface_->findType(f->meta->ownerTypeId);
-    if (declaring == nullptr || f->meta->getter == nullptr) {
-        return Status(ErrorCode::Internal, "Exposed field without getter or declaring type");
+    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, objectFor(*f, self));
+    return get(*f, view);
+}
+
+Result<Variant> Binder::get(const ExposedField& field, const cysigyr::AnyMutView& self) const {
+    if (field.meta->getter == nullptr) {
+        return Status(ErrorCode::Internal, "Exposed field without getter");
     }
-    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, selfView(*declaring, self));
-    return f->meta->getter(cysigyr::AnyView::fromRaw(view.rawPtr(), view.typeId()));
+    return field.meta->getter(cysigyr::AnyView::fromRaw(self.rawPtr(), self.typeId()));
 }
 
 Status Binder::set(const ExposedType& type, std::string_view field, ObjectHandle self, const Variant& value) const {
@@ -183,12 +186,15 @@ Status Binder::set(const ExposedType& type, std::string_view field, ObjectHandle
     if (!f->writable) {
         return Status(ErrorCode::PermissionDenied, "Field is read-only for scripts");
     }
-    const ExposedType* declaring = surface_->findType(f->meta->ownerTypeId);
-    if (declaring == nullptr) {
-        return Status(ErrorCode::Internal, "Exposed field without declaring type");
+    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, objectFor(*f, self));
+    return set(*f, view, value);
+}
+
+Status Binder::set(const ExposedField& field, const cysigyr::AnyMutView& self, const Variant& value) const {
+    if (!field.writable) {
+        return Status(ErrorCode::PermissionDenied, "Field is read-only for scripts");
     }
-    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, selfView(*declaring, self));
-    return f->meta->setter(view, value);
+    return field.meta->setter(self, value);
 }
 
 Result<cysigyr::SignalConnectionId> Binder::connect(const ExposedType& type, std::string_view signal, ObjectHandle self,
@@ -200,11 +206,10 @@ Result<cysigyr::SignalConnectionId> Binder::connect(const ExposedType& type, std
     if (callback.isNull()) {
         return Status(ErrorCode::InvalidArgument, "Null callback");
     }
-    const ExposedType* declaring = surface_->findType(s->meta->ownerTypeId);
-    if (declaring == nullptr || s->meta->connectFn == nullptr) {
-        return Status(ErrorCode::Internal, "Exposed signal without connect function or declaring type");
+    if (s->meta->connectFn == nullptr) {
+        return Status(ErrorCode::Internal, "Exposed signal without connect function");
     }
-    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, selfView(*declaring, self));
+    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, objectFor(*s, self));
     auto holder = std::make_unique<cysigyr::ScriptCallable>(std::move(callback));
     auto connection = s->meta->connectFn(view, &signalTrampoline, holder.get(), owner, &deleteCallable);
     if (connection.ok()) {
@@ -219,30 +224,30 @@ Status Binder::disconnect(const ExposedType& type, std::string_view signal, Obje
     if (s == nullptr) {
         return Status(ErrorCode::PermissionDenied, "Signal is not available to this script profile");
     }
-    const ExposedType* declaring = surface_->findType(s->meta->ownerTypeId);
-    if (declaring == nullptr || s->meta->disconnectFn == nullptr) {
-        return Status(ErrorCode::Internal, "Exposed signal without disconnect function or declaring type");
+    if (s->meta->disconnectFn == nullptr) {
+        return Status(ErrorCode::Internal, "Exposed signal without disconnect function");
     }
-    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, selfView(*declaring, self));
+    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, objectFor(*s, self));
     return s->meta->disconnectFn(view, connection);
 }
 
 Status Binder::callFast(const ExposedMethod& method, ObjectHandle self, std::span<const StaticValue> args,
+                        StaticValue& result) const {
+    if (method.isStatic) {
+        return callFast(method, cysigyr::AnyMutView{}, args, result);
+    }
+    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, objectFor(method, self));
+    return callFast(method, view, args, result);
+}
+
+Status Binder::callFast(const ExposedMethod& method, const cysigyr::AnyMutView& self, std::span<const StaticValue> args,
                         StaticValue& result) const {
     const StaticBinding& b = *method.fast;
     if (args.size() < b.requiredCount || args.size() > b.paramCount) {
         return Status(ErrorCode::InvalidArgument, "Wrong number of arguments");
     }
     const CallingScriptScope calling(*host_, surface_->context());
-    void* object = nullptr;
-    if (!method.isStatic) {
-        const ExposedType* declaring = surface_->findType(method.meta->ownerTypeId);
-        if (declaring == nullptr) {
-            return Status(ErrorCode::Internal, "Exposed method without its exposed declaring type");
-        }
-        CY_TRY_ASSIGN(const cysigyr::AnyMutView view, selfView(*declaring, self));
-        object = view.rawPtr();
-    }
+    void* object = method.isStatic ? nullptr : self.rawPtr();
     if (args.size() == b.paramCount) {
         return b.fn(object, args.data(), &result); // a member that refuses fails the call
     }
@@ -254,21 +259,21 @@ Status Binder::callFast(const ExposedMethod& method, ObjectHandle self, std::spa
 }
 
 Status Binder::getFast(const ExposedField& field, ObjectHandle self, StaticValue& result) const {
-    const ExposedType* declaring = surface_->findType(field.meta->ownerTypeId);
-    if (declaring == nullptr) {
-        return Status(ErrorCode::Internal, "Exposed field without declaring type");
-    }
-    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, selfView(*declaring, self));
-    return field.fastGet->fn(view.rawPtr(), nullptr, &result);
+    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, objectFor(field, self));
+    return getFast(field, view, result);
+}
+
+Status Binder::getFast(const ExposedField& field, const cysigyr::AnyMutView& self, StaticValue& result) const {
+    return field.fastGet->fn(self.rawPtr(), nullptr, &result);
 }
 
 Status Binder::setFast(const ExposedField& field, ObjectHandle self, const StaticValue& value) const {
-    const ExposedType* declaring = surface_->findType(field.meta->ownerTypeId);
-    if (declaring == nullptr) {
-        return Status(ErrorCode::Internal, "Exposed field without declaring type");
-    }
-    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, selfView(*declaring, self));
-    return field.fastSet->fn(view.rawPtr(), &value, nullptr);
+    CY_TRY_ASSIGN(const cysigyr::AnyMutView view, objectFor(field, self));
+    return setFast(field, view, value);
+}
+
+Status Binder::setFast(const ExposedField& field, const cysigyr::AnyMutView& self, const StaticValue& value) const {
+    return field.fastSet->fn(self.rawPtr(), &value, nullptr);
 }
 
 } // namespace cybryd

@@ -197,6 +197,133 @@ CYBRYD_TEST(Binder_MembersAndPolicy) {
     CYBRYD_CHECK(f.host.objects().release(dh.value()).ok());
 }
 
+namespace sides {
+
+struct Left {
+    i32 a = 1;
+};
+struct Right {
+    i32 b = 2;
+    i32 twice() const { return b * 2; }
+};
+struct Both : Left, Right {
+    i32 c = 3;
+};
+
+} // namespace sides
+
+CYSIGYR_DECLARE_TYPE_NAME(sides::Left, "cybryd.tests.Left");
+CYSIGYR_DECLARE_TYPE_NAME(sides::Right, "cybryd.tests.Right");
+CYSIGYR_DECLARE_TYPE_NAME(sides::Both, "cybryd.tests.Both");
+
+namespace {
+
+using sides::Both;
+using sides::Left;
+using sides::Right;
+
+Status registerSides(cysigyr::TypeRegistry& registry) {
+    using namespace cysigyr;
+    ModuleRegistrationScope scope(registry, ModuleId::fromName("cybryd.tests.sides"), /*autoUnregisterOnDestroy=*/false);
+    CY_TRY(scope.reflect<Left>("cybryd.tests.Left", [](auto& type) {
+        type.flags(TypeFlags::Scriptable).scriptAttribute(cysigyr::script_attr::kName, "Left");
+        type.template field<&Left::a>("a", 1).flags(FieldFlags::ScriptReadWrite);
+    }));
+    CY_TRY(scope.reflect<Right>("cybryd.tests.Right", [](auto& type) {
+        type.flags(TypeFlags::Scriptable).scriptAttribute(cysigyr::script_attr::kName, "Right");
+        type.template field<&Right::b>("b", 1).flags(FieldFlags::ScriptReadWrite);
+        type.template method<&Right::twice>("twice").flags(MethodFlags::ScriptCallable);
+    }));
+    CY_TRY(scope.reflect<Both>("cybryd.tests.Both", [](auto& type) {
+        type.flags(TypeFlags::Scriptable).scriptAttribute(cysigyr::script_attr::kName, "Both");
+        type.template base<Left>();
+        type.template base<Right>();
+        type.template field<&Both::c>("c", 1).flags(FieldFlags::ScriptReadWrite);
+    }));
+    return Status::success();
+}
+
+} // namespace
+
+CYBRYD_TEST(MemberCache_FindsWhatTheSurfaceHas) {
+    HostFixture f;
+    CYBRYD_REQUIRE(f.ok);
+    CYBRYD_REQUIRE(registerSides(f.reg).ok());
+    auto made = Binder::forContext(f.host, kDefaultContext);
+    CYBRYD_REQUIRE(made.ok());
+    Binder& b = made.value();
+    MemberCache cache;
+
+    Both both{};
+    Right right{};
+    Counter counter{};
+    const auto bh = b.wrap(Variant::fromPtr(&both));
+    const auto rh = b.wrap(Variant::fromPtr(&right));
+    const auto ch = b.wrap(Variant::fromPtr(&counter));
+    CYBRYD_REQUIRE(bh.ok() && rh.ok() && ch.ok());
+
+    // Every name on every object, several times over, as the surface answers it.
+    const std::array<std::string_view, 9> names{"a", "b", "c", "twice", "value", "add", "changed", "secret", "nope"};
+    for (int pass = 0; pass < 3; ++pass) {
+        for (const ObjectHandle h : {bh.value(), rh.value(), ch.value()}) {
+            const auto object = b.object(h);
+            const auto type = b.typeOf(h);
+            CYBRYD_REQUIRE(object.ok() && type.ok());
+            for (const std::string_view name : names) {
+                const MemberCache::Member* m = cache.find(b, object.value(), name);
+                const ExposedField* field = b.surface().findField(*type.value(), name);
+                const ExposedMethod* method = b.surface().findMethod(*type.value(), name);
+                const ExposedSignal* signal = b.surface().findSignal(*type.value(), name);
+                CYBRYD_CHECK((m != nullptr) == (field != nullptr || method != nullptr || signal != nullptr));
+                if (m != nullptr) {
+                    CYBRYD_CHECK(m->field == field && m->method == method && m->signal == signal);
+                }
+            }
+        }
+    }
+
+    // A member of the second base is reached at its place in the object.
+    const auto object = b.object(bh.value());
+    CYBRYD_REQUIRE(object.ok());
+    const MemberCache::Member* m = cache.find(b, object.value(), "b");
+    CYBRYD_REQUIRE(m != nullptr && m->field != nullptr);
+    CYBRYD_CHECK(m->fieldSelf(object.value()).rawPtr() == static_cast<Right*>(&both));
+    CYBRYD_CHECK(b.set(*m->field, m->fieldSelf(object.value()), Variant(i32{21})).ok());
+    CYBRYD_CHECK(both.a == 1 && both.b == 21 && both.c == 3);
+    m = cache.find(b, object.value(), "twice");
+    CYBRYD_REQUIRE(m != nullptr && m->method != nullptr);
+    CYBRYD_CHECK(b.call(*m->method, m->methodSelf(object.value()), {}).value().extract<i32>().value() == 42);
+
+    // The address of a name may be the one of another name later on.
+    std::array<char, 2> reused{'a', '\0'};
+    const std::string_view name(reused.data(), 1);
+    m = cache.find(b, object.value(), name);
+    CYBRYD_CHECK(m != nullptr && m->field != nullptr && m->field->scriptName == "a");
+    reused[0] = 'c';
+    m = cache.find(b, object.value(), name);
+    CYBRYD_CHECK(m != nullptr && m->field != nullptr && m->field->scriptName == "c");
+    reused[0] = 'z';
+    CYBRYD_CHECK(cache.find(b, object.value(), name) == nullptr);
+
+    // Another surface: nothing of the old one is used, even at the same address.
+    const u64 before = b.surface().serial();
+    const ApiSurface copy = b.surface();
+    CYBRYD_CHECK(copy.serial() != before);
+    CYBRYD_CHECK(f.host.declareLibrary({"tools", {1, 0, 0}, ""}).ok());
+    CYBRYD_CHECK(b.refresh().ok());
+    CYBRYD_CHECK(b.surface().serial() != before);
+    m = cache.find(b, object.value(), "a");
+    CYBRYD_REQUIRE(m != nullptr);
+    CYBRYD_CHECK(m->field == b.surface().findField(*b.typeOf(bh.value()).value(), "a"));
+
+    // A destroyed object has no view to look a member up with.
+    CYBRYD_CHECK(f.host.objects().release(bh.value()).ok());
+    CYBRYD_CHECK(b.object(bh.value()).failed());
+    CYBRYD_CHECK(b.object(ObjectHandle{}).failed());
+    CYBRYD_CHECK(f.host.objects().release(rh.value()).ok());
+    CYBRYD_CHECK(f.host.objects().release(ch.value()).ok());
+}
+
 CYBRYD_TEST(BrydHost_Runtimes) {
     HostFixture f;
     CYBRYD_REQUIRE(f.ok);

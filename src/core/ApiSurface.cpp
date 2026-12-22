@@ -3,6 +3,7 @@
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "cybryd/core/ApiSurface.h"
 
+#include <atomic>
 #include <functional>
 
 namespace cybryd {
@@ -125,6 +126,11 @@ void attachStaticBindings(std::vector<ExposedType>& types, const StaticBindingRe
 
 } // namespace
 
+u64 ApiSurface::Serial::next() noexcept {
+    static std::atomic<u64> last{0};
+    return last.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 ApiSurface ApiSurface::build(const cysigyr::TypeRegistry& registry, const ApiLibraryRegistry& libraries,
                              const ApiProfile& profile, const StaticBindingRegistry* staticBindings) {
     ApiSurface s;
@@ -166,8 +172,21 @@ ApiSurface ApiSurface::build(const cysigyr::TypeRegistry& registry, const ApiLib
         s.typesByName_.emplace(s.types_.back().scriptName, index);
         s.typesById_.emplace(s.types_.back().meta->id.value(), index);
     }
-    // Bases are linked once every exposed type is known (a base may sort after its derived type).
+    // Bases and declaring types are linked once every exposed type is known (a base may sort after its derived type).
+    const auto indexOf = [&s](TypeId id) {
+        const auto it = s.typesById_.find(id.value());
+        return it != s.typesById_.end() ? it->second : kNoExposedType;
+    };
     for (ExposedType& et : s.types_) {
+        for (ExposedField& f : et.fields) {
+            f.owner = indexOf(f.meta->ownerTypeId);
+        }
+        for (ExposedMethod& m : et.methods) {
+            m.owner = indexOf(m.meta->ownerTypeId);
+        }
+        for (ExposedSignal& sig : et.signals) {
+            sig.owner = indexOf(sig.meta->ownerTypeId);
+        }
         for (const cysigyr::BaseClassMeta& b : et.meta->bases) {
             const auto it = s.typesById_.find(b.baseTypeId.value());
             if (it != s.typesById_.end()) {
