@@ -20,6 +20,31 @@ int attack(const string &in name) {
             } catch {
             }
         }
+    } else if (name == "insertFront" || name == "removeFront" || name == "sortBig" || name == "findInTable" ||
+               name == "copyArray" || name == "reverseArray") {
+        array<int> a(4194304), b;
+        while (true) {
+            if (name == "insertFront") {
+                a.insertAt(0, 1);
+                a.removeLast();
+            } else if (name == "removeFront") {
+                a.removeAt(0);
+                a.insertLast(1);
+            } else if (name == "sortBig") {
+                a.sortAsc();
+            } else if (name == "findInTable") {
+                a.find(1);
+            } else if (name == "copyArray") {
+                b = a;
+            } else {
+                a.reverse();
+            }
+        }
+    } else if (name == "copyString" || name == "joinString") {
+        string a = zeros(16777216), b;
+        while (true) {
+            b = name == "copyString" ? a : a + "x";
+        }
     } else if (name == "plainFind") {
         zeros(4194304).findFirst(zeros(2097152) + "b");
     } else if (name == "plainFindLast") {

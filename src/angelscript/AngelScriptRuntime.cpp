@@ -22,6 +22,7 @@
 #include "cybryd/sdk/Trace.h"
 
 #include <angelscript.h>
+#include <nativework.h>
 #include <scriptarray/scriptarray.h>
 #include <scriptstdstring/scriptstdstring.h>
 
@@ -826,6 +827,26 @@ void lineCallback(void* ctxArg, void* param) {
     }
 }
 
+/// The add-ons went through that many bytes (a copy, a search, a sort), which no line callback counts. False once the
+/// script is over its limits: they stop there, and the script with them.
+bool countNativeWork(std::size_t bytes) {
+    asIScriptContext* ctx = asGetActiveContext();
+    auto* ce = ctx != nullptr ? static_cast<ContextEngine*>(ctx->GetEngine()->GetUserData()) : nullptr;
+    if (ce == nullptr || ce->depth == 0) {
+        return true;
+    }
+    if (!ce->limitHit) {
+        ce->steps += bytes / 64;
+        if ((ce->limits.maxInstructions == 0 || ce->steps <= ce->limits.maxInstructions) &&
+            (ce->limits.maxExecutionTimeUs == 0 || !ce->clock.read())) {
+            return true;
+        }
+        ce->runtime->limitExceeded(*ce, "instruction or time budget");
+    }
+    ctx->Abort();
+    return false;
+}
+
 /// The script engines alive in the process, whatever the runtime that made them. When the last one is released nothing
 /// refers to the string factory of the std::string add-on any more, and it is freed: otherwise it lives until the
 /// process ends, and an application that counts what is left allocated when it stops finds it.
@@ -1571,6 +1592,7 @@ Result<ContextEngine*> AngelScriptRuntime::contextEngine(ScriptContextId context
     }
     gLiveEngines.fetch_add(1, std::memory_order_relaxed);
     ce->engine->SetUserData(ce.get());
+    cybryd_as::gNativeWork.store(&countNativeWork, std::memory_order_relaxed);
     (void)ce->engine->SetMessageCallback(asFUNCTION(messageCallback), ce.get(), asCALL_CDECL);
     (void)ce->engine->SetContextCallbacks(&requestContext, &returnContext, ce.get());
     (void)ce->engine->SetEngineProperty(asEP_GENERIC_CALL_MODE, 0); // generic functions borrow handle arguments

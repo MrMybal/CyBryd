@@ -112,6 +112,7 @@ protected:
 	SArrayBuffer   *buffer;
 	int             elementSize;
 	int             subTypeId;
+	mutable int     useCount = 0; // CyBryd: see InUse
 
 	// Constructors
 	CScriptArray(asITypeInfo *ot, void *initBuf); // Called from script when initialized with list
@@ -136,7 +137,14 @@ protected:
 	bool  Equals(const void *a, const void *b, asIScriptContext *ctx, SArrayCache *cache) const;
 
 private:
-	struct customLess;
+	// CyBryd
+	class InUse;
+	class Alive;
+	class HeldHandles;
+	bool RefusesChange() const;
+	bool HoldsObjects() const;
+	void Remove(asUINT start, asUINT count);
+	template <typename Less> void SortElements(asUINT start, asUINT count, Less less);
 };
 
 void RegisterScriptArray(asIScriptEngine *engine, bool defaultArray);

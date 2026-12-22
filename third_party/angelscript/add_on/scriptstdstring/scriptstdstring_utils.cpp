@@ -1,6 +1,7 @@
 #include <assert.h>
 #include "scriptstdstring.h"
 #include "../scriptarray/scriptarray.h"
+#include "../nativework.h" // CyBryd
 #include <stdio.h>
 #include <string.h>
 
@@ -49,6 +50,8 @@ static CScriptArray *StringSplit(const string &delim, const string &str)
 		prev = pos + delim.length();
 	}
 	array->Resize(count);
+	if( array->GetSize() != count ) // CyBryd: too many, or the script is over its limits
+		return array;
 
 	// Find the existence of the delimiter in the input string
 	pos = prev = 0;
@@ -103,6 +106,9 @@ static string StringJoin(const CScriptArray &array, const string &delim)
 		int n;
 		for( n = 0; n < (int)array.GetSize() - 1; n++ )
 		{
+			// CyBryd
+			if( !cybryd_as::countNativeWork(16 + ((const string*)array.At(n))->length() + delim.length()) )
+				return str;
 			str += *(const string*)array.At(n);
 			str += delim;
 		}

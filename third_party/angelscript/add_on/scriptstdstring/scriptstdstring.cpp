@@ -1,4 +1,5 @@
 #include "scriptstdstring.h"
+#include "../nativework.h" // CyBryd
 #include <assert.h> // assert()
 #include <sstream>  // std::stringstream
 #include <string.h> // strstr()
@@ -167,6 +168,13 @@ void ReleaseStdStringFactory()
 }
 
 
+// CyBryd: a string that is about to be copied, compared or searched: that counts against the limits of the script
+static const string &Counted(const string &str)
+{
+	cybryd_as::countNativeWork(str.length());
+	return str;
+}
+
 static void ConstructString(string *thisPointer)
 {
 	new(thisPointer) string();
@@ -174,7 +182,7 @@ static void ConstructString(string *thisPointer)
 
 static void CopyConstructString(const string &other, string *thisPointer)
 {
-	new(thisPointer) string(other);
+	new(thisPointer) string(Counted(other));
 }
 
 static void DestructString(string *thisPointer)
@@ -188,7 +196,7 @@ static string &AddAssignStringToString(const string &str, string &dest)
 	// and standard libraries inline the definition, resulting in the
 	// linker being unable to find the declaration.
 	// Example: CLang/LLVM with XCode 4.3 on OSX 10.7
-	dest += str;
+	dest += Counted(str);
 	return dest;
 }
 
@@ -224,14 +232,14 @@ static string AddStringUInt64(const string &str, asQWORD i)
 {
 	ostringstream stream;
 	stream << i;
-	return str + stream.str();
+	return Counted(str) + stream.str();
 }
 
 static string AddInt64String(asINT64 i, const string &str)
 {
 	ostringstream stream;
 	stream << i;
-	return stream.str() + str;
+	return stream.str() + Counted(str);
 }
 
 static string &AssignInt64ToString(asINT64 i, string &dest)
@@ -254,14 +262,14 @@ static string AddStringInt64(const string &str, asINT64 i)
 {
 	ostringstream stream;
 	stream << i;
-	return str + stream.str();
+	return Counted(str) + stream.str();
 }
 
 static string AddUInt64String(asQWORD i, const string &str)
 {
 	ostringstream stream;
 	stream << i;
-	return stream.str() + str;
+	return stream.str() + Counted(str);
 }
 
 static string &AssignDoubleToString(double f, string &dest)
@@ -316,42 +324,42 @@ static string AddStringDouble(const string &str, double f)
 {
 	ostringstream stream;
 	stream << f;
-	return str + stream.str();
+	return Counted(str) + stream.str();
 }
 
 static string AddDoubleString(double f, const string &str)
 {
 	ostringstream stream;
 	stream << f;
-	return stream.str() + str;
+	return stream.str() + Counted(str);
 }
 
 static string AddStringFloat(const string &str, float f)
 {
 	ostringstream stream;
 	stream << f;
-	return str + stream.str();
+	return Counted(str) + stream.str();
 }
 
 static string AddFloatString(float f, const string &str)
 {
 	ostringstream stream;
 	stream << f;
-	return stream.str() + str;
+	return stream.str() + Counted(str);
 }
 
 static string AddStringBool(const string &str, bool b)
 {
 	ostringstream stream;
 	stream << (b ? "true" : "false");
-	return str + stream.str();
+	return Counted(str) + stream.str();
 }
 
 static string AddBoolString(bool b, const string &str)
 {
 	ostringstream stream;
 	stream << (b ? "true" : "false");
-	return stream.str() + str;
+	return stream.str() + Counted(str);
 }
 #endif
 
@@ -375,6 +383,7 @@ static char *StringCharAt(unsigned int i, string &str)
 static int StringCmp(const string &a, const string &b)
 {
 	int cmp = 0;
+	Counted(a.length() < b.length() ? a : b);
 	if( a < b ) cmp = -1;
 	else if( a > b ) cmp = 1;
 	return cmp;
@@ -413,6 +422,8 @@ static size_t LinearSearch(It text, size_t textLength, WordIt word, size_t wordL
 
 size_t StdStringFind(const string &str, const string &sub, size_t start)
 {
+	if( start < str.length() )
+		cybryd_as::countNativeWork(str.length() - start + sub.length());
 	if( start > str.length() )
 		return string::npos;
 	if( sub.length() <= 16 )
@@ -433,7 +444,8 @@ struct ByteSet
 
 static int FindByte(const string &bytes, size_t start, const string &str, bool wanted)
 {
-	const ByteSet set(bytes);
+	const ByteSet set(Counted(bytes));
+	Counted(str);
 	for( size_t i = start; i < str.length(); ++i )
 		if( set.has[(unsigned char)str[i]] == wanted )
 			return (int)i;
@@ -442,7 +454,8 @@ static int FindByte(const string &bytes, size_t start, const string &str, bool w
 
 static int FindByteBack(const string &bytes, size_t start, const string &str, bool wanted)
 {
-	const ByteSet set(bytes);
+	const ByteSet set(Counted(bytes));
+	Counted(str);
 	for( size_t i = start < str.length() ? start + 1 : str.length(); i > 0; --i )
 		if( set.has[(unsigned char)str[i - 1]] == wanted )
 			return (int)(i - 1);
@@ -518,6 +531,7 @@ static int StringFindLast(const string &sub, int start, const string &str)
 	// CyBryd: the same search from the end, on what comes before the last place allowed
 	if( sub.length() > str.length() )
 		return -1;
+	Counted(str);
 	size_t end = str.length() - sub.length();
 	if( start >= 0 && (size_t)start < end )
 		end = (size_t)start;
@@ -531,7 +545,8 @@ static int StringFindLast(const string &sub, int start, const string &str)
 static void StringInsert(unsigned int pos, const string &other, string &str)
 {
 	// We don't register the method directly because the argument types change between 32bit and 64bit platforms
-	str.insert(pos, other);
+	Counted(str); // CyBryd
+	str.insert(pos, Counted(other));
 }
 
 // AngelScript signature:
@@ -539,6 +554,7 @@ static void StringInsert(unsigned int pos, const string &other, string &str)
 static void StringErase(unsigned int pos, int count, string &str)
 {
 	// We don't register the method directly because the argument types change between 32bit and 64bit platforms
+	Counted(str); // CyBryd
 	str.erase(pos, (size_t)(count < 0 ? string::npos : count));
 }
 
@@ -557,7 +573,32 @@ static asUINT StringLength(const string &str)
 static void StringResize(asUINT l, string &str)
 {
 	// We don't register the method directly because the argument types change between 32bit and 64bit platforms
+	cybryd_as::countNativeWork(l); // CyBryd
 	str.resize(l);
+}
+
+// CyBryd: formats a number, whatever its length. The room upstream made for it was a guess: 1e300 did not fit, and the
+// functions of Microsoft's C library end the process then.
+template <class T, class... Sizes>
+static string Format(const string &fmt, T value, Sizes... sizes)
+{
+	const asUINT given[] = {sizes...};
+	for( asUINT size : given )
+	{
+		if( size > 65535 )
+		{
+			asIScriptContext *ctx = asGetActiveContext();
+			if( ctx ) ctx->SetException("Width or precision too large");
+			return string();
+		}
+	}
+	const int length = snprintf(0, 0, fmt.c_str(), int(sizes)..., value);
+	if( length < 0 )
+		return string();
+	string buf(size_t(length) + 1, '\0');
+	snprintf(&buf[0], buf.size(), fmt.c_str(), int(sizes)..., value);
+	buf.resize(size_t(length));
+	return Counted(buf);
 }
 
 // AngelScript signature:
@@ -591,17 +632,7 @@ static string formatInt(asINT64 value, const string &options, asUINT width)
 	else if( hexLarge ) fmt += "X";
 	else fmt += "d";
 
-	string buf;
-	buf.resize(width+30);
-#if _MSC_VER >= 1400 && !defined(__S3E__)
-	// MSVC 8.0 / 2005 or newer
-	sprintf_s(&buf[0], buf.size(), fmt.c_str(), width, value);
-#else
-	snprintf(&buf[0], buf.size(), fmt.c_str(), width, value);
-#endif
-	buf.resize(strlen(&buf[0]));
-
-	return buf;
+	return Format(fmt, value, width); // CyBryd
 }
 
 // AngelScript signature:
@@ -635,17 +666,7 @@ static string formatUInt(asQWORD value, const string &options, asUINT width)
 	else if( hexLarge ) fmt += "X";
 	else fmt += "u";
 
-	string buf;
-	buf.resize(width+30);
-#if _MSC_VER >= 1400 && !defined(__S3E__)
-	// MSVC 8.0 / 2005 or newer
-	sprintf_s(&buf[0], buf.size(), fmt.c_str(), width, value);
-#else
-	snprintf(&buf[0], buf.size(), fmt.c_str(), width, value);
-#endif
-	buf.resize(strlen(&buf[0]));
-
-	return buf;
+	return Format(fmt, value, width); // CyBryd
 }
 
 // AngelScript signature:
@@ -671,17 +692,7 @@ static string formatFloat(double value, const string &options, asUINT width, asU
 	else if( expLarge ) fmt += "E";
 	else fmt += "f";
 
-	string buf;
-	buf.resize(width+precision+50);
-#if _MSC_VER >= 1400 && !defined(__S3E__)
-	// MSVC 8.0 / 2005 or newer
-	sprintf_s(&buf[0], buf.size(), fmt.c_str(), width, precision, value);
-#else
-	snprintf(&buf[0], buf.size(), fmt.c_str(), width, precision, value);
-#endif
-	buf.resize(strlen(&buf[0]));
-
-	return buf;
+	return Format(fmt, value, width, precision); // CyBryd
 }
 
 #if defined(AS_CAN_USE_CPP11)
@@ -877,7 +888,8 @@ static asINT64 parseInt(const string &val, asUINT base, asUINT *byteCount)
 		return 0;
 	}
 
-	const char *end = &val[0];
+	Counted(val);
+	const char *end = val.c_str();
 
 	// Determine the sign
 	bool sign = false;
@@ -889,7 +901,7 @@ static asINT64 parseInt(const string &val, asUINT base, asUINT *byteCount)
 	else if( *end == '+' )
 		end++;
 
-	asINT64 res = 0;
+	asQWORD res = 0; // CyBryd: unsigned, it wraps for a number that does not fit
 	if( base == 10 )
 	{
 		while( *end >= '0' && *end <= '9' )
@@ -918,9 +930,9 @@ static asINT64 parseInt(const string &val, asUINT base, asUINT *byteCount)
 		*byteCount = asUINT(size_t(end - val.c_str()));
 
 	if( sign )
-		res = -res;
+		res = 0 - res;
 
-	return res;
+	return asINT64(res);
 }
 
 // AngelScript signature:
@@ -1025,6 +1037,8 @@ static string StringSubString(asUINT start, int count, const string &str)
 {
 	// Check for out-of-bounds
 	string ret;
+	if( start < str.length() )
+		cybryd_as::countNativeWork(str.length() - start < (asUINT)count ? str.length() - start : (asUINT)count);
 	if( start < str.length() && count != 0 )
 		ret = str.substr(start, (size_t)(count < 0 ? string::npos : count));
 
@@ -1164,7 +1178,7 @@ static void ConstructStringGeneric(asIScriptGeneric * gen)
 static void CopyConstructStringGeneric(asIScriptGeneric * gen)
 {
 	string * a = static_cast<string *>(gen->GetArgObject(0));
-	new (gen->GetObject()) string(*a);
+	new (gen->GetObject()) string(Counted(*a));
 }
 
 static void DestructStringGeneric(asIScriptGeneric * gen)
@@ -1177,7 +1191,7 @@ static void AssignStringGeneric(asIScriptGeneric *gen)
 {
 	string * a = static_cast<string *>(gen->GetArgObject(0));
 	string * self = static_cast<string *>(gen->GetObject());
-	*self = *a;
+	*self = Counted(*a);
 	gen->SetReturnAddress(self);
 }
 
@@ -1185,7 +1199,7 @@ static void AddAssignStringGeneric(asIScriptGeneric *gen)
 {
 	string * a = static_cast<string *>(gen->GetArgObject(0));
 	string * self = static_cast<string *>(gen->GetObject());
-	*self += *a;
+	*self += Counted(*a);
 	gen->SetReturnAddress(self);
 }
 
@@ -1193,7 +1207,7 @@ static void StringEqualsGeneric(asIScriptGeneric * gen)
 {
 	string * a = static_cast<string *>(gen->GetObject());
 	string * b = static_cast<string *>(gen->GetArgAddress(0));
-	*(bool*)gen->GetAddressOfReturnLocation() = (*a == *b);
+	*(bool*)gen->GetAddressOfReturnLocation() = (a->length() == b->length() && Counted(*a) == *b);
 }
 
 static void StringCmpGeneric(asIScriptGeneric * gen)
@@ -1201,18 +1215,14 @@ static void StringCmpGeneric(asIScriptGeneric * gen)
 	string * a = static_cast<string *>(gen->GetObject());
 	string * b = static_cast<string *>(gen->GetArgAddress(0));
 
-	int cmp = 0;
-	if( *a < *b ) cmp = -1;
-	else if( *a > *b ) cmp = 1;
-
-	*(int*)gen->GetAddressOfReturnLocation() = cmp;
+	*(int*)gen->GetAddressOfReturnLocation() = StringCmp(*a, *b);
 }
 
 static void StringAddGeneric(asIScriptGeneric * gen)
 {
 	string * a = static_cast<string *>(gen->GetObject());
 	string * b = static_cast<string *>(gen->GetArgAddress(0));
-	string ret_val = *a + *b;
+	string ret_val = Counted(*a) + Counted(*b);
 	gen->SetReturnObject(&ret_val);
 }
 
@@ -1231,7 +1241,7 @@ static void StringIsEmptyGeneric(asIScriptGeneric * gen)
 static void StringResizeGeneric(asIScriptGeneric * gen)
 {
 	string * self = static_cast<string *>(gen->GetObject());
-	self->resize(*static_cast<asUINT *>(gen->GetAddressOfArg(0)));
+	StringResize(*static_cast<asUINT *>(gen->GetAddressOfArg(0)), *self); // CyBryd
 }
 
 static void StringInsert_Generic(asIScriptGeneric *gen)

@@ -122,6 +122,15 @@ Library audit of 2026-12-22.
   `cybryd/sdk/BudgetClock.h`): these scripts stop within about 20 ms of a limit of 50 ms. Left: in LuaJIT, the holes that
   `next` and `pairs` skip count for one instruction, only `maxExecutionTimeUs` stops a loop of them. Changed (result): a
   script that makes heavy use of large tables reaches `maxInstructions` sooner.
+- **Fixed (AngelScript, found while testing): a script can no longer corrupt the memory of the host with an array, nor
+  end the process with `formatFloat`.** `removeRange(1, 0xFFFFFFFF)` moved memory outside of the array. The methods of
+  the elements that an array calls (`opCmp`, `opEquals`, `opAssign`, constructor, destructor) could change the size of
+  that same array: the sort, the search or the copy went on with freed memory; an `opCmp` that contradicts itself drove
+  the sort out of the array. `formatFloat(1e300)` did not fit where it was written, and Windows ended the process. The
+  work of the functions of arrays and strings (copy, sort, search, `join`...) also counts against the limits now, as in
+  the other languages. Changed (result): an array in use refuses to change size, a script exception; equal elements
+  keep their order in a sort, not-a-numbers come last; `formatInt`, `formatUInt` and `formatFloat` refuse a width or a
+  precision over 65535.
 
 ## 0.2.0 — 2026-12-16
 

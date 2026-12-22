@@ -671,6 +671,38 @@ CYBRYD_TEST(Hostile_LoadsUnderTheLimits) {
 }
 
 #if defined(CYBRYD_WITH_ANGELSCRIPT) && CYBRYD_WITH_ANGELSCRIPT
+// The arrays of AngelScript call the script back: to compare, copy, create or destroy an element. One that changes the
+// array from there is refused or works, and never makes the array point outside of itself.
+CYBRYD_TEST(Hostile_ChangesAnArrayInUse) {
+    static const Language language{"angelscript", std::string(angelscript::kRuntimeName), ".as",
+                                   [] { return angelscript::createAngelScriptRuntime(); }};
+    const Watchdog watchdog("angelscript arrays");
+    Stage s(language, "reenter");
+    CYBRYD_REQUIRE(s.ok);
+    const cysigyr::HostScriptHandle h = s.load();
+    CYBRYD_REQUIRE(h.isValid());
+    cysigyr::ScriptLimits limits = cysigyr::ScriptLimits::trustedGameplay();
+    limits.maxExecutionTimeUs = 0; // slow with a sanitizer
+    limits.maxInstructions = 0;
+    s.host.scriptHost().setContextLimits(s.host.contextOf(conformance::kFullProfile).value(), limits);
+    CYBRYD_CHECK(asInt(s.invoke(h, "sorts")) == 1);
+    s.hook.quiet = true;
+    int attacks = 0;
+    for (;; ++attacks) {
+        const Result<Variant> r = s.invoke(h, "attack", {Variant(static_cast<i64>(attacks))});
+        if (r.ok() && asInt(r) == -1) {
+            break;
+        }
+        const Result<Variant> whole = s.invoke(h, "whole");
+        if (whole.failed() || asInt(whole) != 1) {
+            std::printf("  attack %d: %s\n", attacks, whole.failed() ? whole.status().message() : "not whole");
+            CYBRYD_CHECK(false);
+        }
+    }
+    s.hook.quiet = false;
+    CYBRYD_CHECK(attacks == 120);
+}
+
 // The destructors of script classes run where the script is not called: when it is unloaded, when what C++ held is
 // released, when the garbage is collected, when the engine closes.
 CYBRYD_TEST(Hostile_DestructorsRunUnderTheLimits) {

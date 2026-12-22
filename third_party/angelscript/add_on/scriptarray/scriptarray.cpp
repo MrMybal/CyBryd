@@ -5,8 +5,11 @@
 #include <stdio.h> // snprintf
 #include <string>
 #include <algorithm> // std::sort
+#include <type_traits>
+#include <vector>
 
 #include "scriptarray.h"
+#include "../nativework.h" // CyBryd
 
 using namespace std;
 
@@ -59,6 +62,51 @@ static void CleanupTypeInfoArrayCache(asITypeInfo *type)
 		cache->~SArrayCache();
 		userFree(cache);
 	}
+}
+
+// CyBryd: what the functions below call back (constructors, destructors, opAssign, opEquals and opCmp of script classes)
+// may use the same array. As long as one of these exists the array is there and does not change size.
+class CScriptArray::InUse
+{
+public:
+	explicit InUse(const CScriptArray &array) : a(array) { a.AddRef(); a.useCount++; }
+	~InUse() { a.useCount--; a.Release(); }
+	InUse(const InUse &) = delete;
+	InUse &operator=(const InUse &) = delete;
+
+private:
+	const CScriptArray &a;
+};
+
+// CyBryd: keeps the array until the end of a function, whatever its callbacks release
+class CScriptArray::Alive
+{
+public:
+	explicit Alive(const CScriptArray &array) : a(array) { a.AddRef(); }
+	~Alive() { a.Release(); }
+	Alive(const Alive &) = delete;
+	Alive &operator=(const Alive &) = delete;
+
+private:
+	const CScriptArray &a;
+};
+
+// CyBryd: true, with a script exception, when the array cannot change size
+bool CScriptArray::RefusesChange() const
+{
+	if( useCount == 0 )
+		return false;
+
+	asIScriptContext *ctx = asGetActiveContext();
+	if( ctx )
+		ctx->SetException("The array is in use, its size cannot change");
+	return true;
+}
+
+// CyBryd: whether elements are objects, held by pointer and made by their constructor
+bool CScriptArray::HoldsObjects() const
+{
+	return (subTypeId & asTYPEID_MASK_OBJECT) && !(subTypeId & asTYPEID_OBJHANDLE);
 }
 
 CScriptArray* CScriptArray::Create(asITypeInfo *ti, asUINT length)
@@ -392,8 +440,17 @@ CScriptArray &CScriptArray::operator=(const CScriptArray &other)
 	if( &other != this &&
 		other.GetArrayObjectType() == GetArrayObjectType() )
 	{
+		const Alive alive(*this); // CyBryd
+		if( RefusesChange() )
+			return *this;
+
 		// Make sure the arrays are of the same size
 		Resize(other.buffer->numElements);
+
+		// CyBryd
+		if( !cybryd_as::countNativeWork(size_t(other.buffer->numElements) * (HoldsObjects() ? 64 : elementSize)) )
+			return *this;
+		const InUse to(*this), from(other);
 
 		// Copy the value of each element
 		CopyBuffer(buffer, other.buffer);
@@ -595,6 +652,7 @@ void CScriptArray::SetValue(asUINT index, void *value)
 
 	if ((subTypeId & ~asTYPEID_MASK_SEQNBR) && !(subTypeId & asTYPEID_OBJHANDLE))
 	{
+		const InUse inUse(*this); // CyBryd
 		asITypeInfo *subType = objType->GetSubType();
 		if (subType->GetFlags() & asOBJ_ASHANDLE)
 		{
@@ -654,7 +712,13 @@ CScriptArray::~CScriptArray()
 {
 	if( buffer )
 	{
-		DeleteBuffer(buffer);
+		// CyBryd: for the destructors of its elements, the array is empty, stays so, and is not released again
+		SArrayBuffer empty = {};
+		SArrayBuffer *gone = buffer;
+		buffer = &empty;
+		useCount++;
+		refCount = 0x40000000;
+		DeleteBuffer(gone);
 		buffer = 0;
 	}
 	if( objType ) objType->Release();
@@ -667,16 +731,21 @@ asUINT CScriptArray::GetSize() const
 
 bool CScriptArray::IsEmpty() const
 {
-	return buffer->numElements == 0;
+	return GetSize() == 0; // CyBryd
 }
 
 void CScriptArray::Reserve(asUINT maxElements)
 {
+	if( RefusesChange() ) // CyBryd
+		return;
+
 	if( maxElements <= buffer->maxElements )
 		return;
 
 	if( !CheckMaxSize(maxElements) )
 		return;
+
+	cybryd_as::countNativeWork(size_t(buffer->numElements)*elementSize); // CyBryd
 
 	// Allocate memory for the buffer
 	SArrayBuffer *newBuffer = reinterpret_cast<SArrayBuffer*>(userAlloc(sizeof(SArrayBuffer)-1 + size_t(elementSize)*maxElements));
@@ -706,7 +775,7 @@ void CScriptArray::Reserve(asUINT maxElements)
 
 void CScriptArray::Resize(asUINT numElements)
 {
-	if( !CheckMaxSize(numElements) )
+	if( RefusesChange() || !CheckMaxSize(numElements) )
 		return;
 
 	Resize((int)numElements - (int)buffer->numElements, (asUINT)-1);
@@ -714,7 +783,7 @@ void CScriptArray::Resize(asUINT numElements)
 
 void CScriptArray::RemoveRange(asUINT start, asUINT count)
 {
-	if (count == 0)
+	if (count == 0 || RefusesChange())
 		return;
 
 	if( buffer == 0 || start > buffer->numElements )
@@ -727,22 +796,63 @@ void CScriptArray::RemoveRange(asUINT start, asUINT count)
 	}
 
 	// Cap count to the end of the array
-	if (start + count > buffer->numElements)
+	// CyBryd: start + count could go past the largest number and end up small
+	if (count > buffer->numElements - start)
 		count = buffer->numElements - start;
 
-	// Destroy the elements that are being removed
-	Destruct(buffer, start, start + count);
+	Remove(start, count);
+}
+
+// internal
+// CyBryd: takes elements out of the array, then destroys them: their destructors may look at the array
+void CScriptArray::Remove(asUINT start, asUINT count)
+{
+	if( count == 0 )
+		return;
+
+	void *few[16];
+	std::vector<void*> many;
+	void **gone = few;
+	const bool objects = (subTypeId & asTYPEID_MASK_OBJECT) != 0;
+	if( objects )
+	{
+		if( count > 16 )
+		{
+			many.resize(count);
+			gone = many.data();
+		}
+		memcpy(gone, buffer->data + size_t(start)*elementSize, size_t(count)*elementSize);
+	}
 
 	// Compact the elements
 	// As objects in arrays of objects are not stored inline, it is safe to use memmove here
 	// since we're just copying the pointers to objects and not the actual objects.
-	memmove(buffer->data + size_t(start)*elementSize, buffer->data + size_t(start + count)*elementSize, size_t(buffer->numElements - start - count)*elementSize);
+	const size_t after = size_t(buffer->numElements - start - count)*elementSize;
+	memmove(buffer->data + size_t(start)*elementSize, buffer->data + size_t(start + count)*elementSize, after);
 	buffer->numElements -= count;
+
+	if( objects )
+	{
+		// The type outlives the array, that a destructor may release
+		asIScriptEngine *engine = objType->GetEngine();
+		asITypeInfo *subType = objType->GetSubType();
+		for( asUINT n = 0; n < count; n++ )
+		{
+			if( gone[n] )
+				engine->ReleaseScriptObject(gone[n], subType);
+		}
+	}
+	cybryd_as::countNativeWork(after + size_t(count)*elementSize);
 }
 
 // Internal
 void CScriptArray::Resize(int delta, asUINT at)
 {
+	// CyBryd
+	if( RefusesChange() )
+		return;
+	const Alive alive(*this);
+
 	if( delta < 0 )
 	{
 		if( -delta > (int)buffer->numElements )
@@ -762,6 +872,29 @@ void CScriptArray::Resize(int delta, asUINT at)
 
 	if( delta == 0 ) return;
 
+	if( delta < 0 )
+	{
+		Remove(at, asUINT(-delta)); // CyBryd
+		return;
+	}
+
+	// CyBryd: the new objects are made first, on their own: their constructors may look at the array
+	SArrayBuffer *fresh = 0;
+	if( HoldsObjects() )
+	{
+		const InUse inUse(*this);
+		CreateBuffer(&fresh, asUINT(delta));
+		if( fresh == 0 )
+			return;
+		if( ((void**)fresh->data)[delta-1] == 0 )
+		{
+			// A constructor failed, the array stays as it was
+			DeleteBuffer(fresh);
+			return;
+		}
+	}
+	cybryd_as::countNativeWork(size_t(delta)*elementSize + size_t(buffer->numElements - at)*elementSize);
+
 	if( buffer->maxElements < buffer->numElements + delta )
 	{
 		// Allocate memory for the buffer
@@ -774,6 +907,8 @@ void CScriptArray::Resize(int delta, asUINT at)
 		else
 		{
 			// Out of memory
+			if( fresh )
+				DeleteBuffer(fresh);
 			asIScriptContext *ctx = asGetActiveContext();
 			if( ctx )
 				ctx->SetException("Out of memory");
@@ -785,31 +920,29 @@ void CScriptArray::Resize(int delta, asUINT at)
 		memcpy(newBuffer->data, buffer->data, size_t(at)*elementSize);
 		if( at < buffer->numElements )
 			memcpy(newBuffer->data + size_t(at+delta)*elementSize, buffer->data + size_t(at)*elementSize, size_t(buffer->numElements-at)*elementSize);
-
-		// Initialize the new elements with default values
-		Construct(newBuffer, at, at+delta);
+		cybryd_as::countNativeWork(size_t(at)*elementSize);
 
 		// Release the old buffer
 		userFree(buffer);
 
 		buffer = newBuffer;
 	}
-	else if( delta < 0 )
-	{
-		Destruct(buffer, at, at-delta);
-		// As objects in arrays of objects are not stored inline, it is safe to use memmove here
-		// since we're just copying the pointers to objects and not the actual objects.
-		memmove(buffer->data + size_t(at)*elementSize, buffer->data + size_t(at-delta)*elementSize, size_t(buffer->numElements - (at-delta))*elementSize);
-		buffer->numElements += delta;
-	}
 	else
 	{
 		// As objects in arrays of objects are not stored inline, it is safe to use memmove here
 		// since we're just copying the pointers to objects and not the actual objects.
 		memmove(buffer->data + size_t(at+delta)*elementSize, buffer->data + size_t(at)*elementSize, size_t(buffer->numElements - at)*elementSize);
-		Construct(buffer, at, at+delta);
 		buffer->numElements += delta;
 	}
+
+	// Initialize the new elements with default values
+	if( fresh )
+	{
+		memcpy(buffer->data + size_t(at)*elementSize, fresh->data, size_t(delta)*elementSize);
+		userFree(fresh);
+	}
+	else
+		Construct(buffer, at, at+delta); // zeros
 }
 
 // internal
@@ -821,6 +954,10 @@ bool CScriptArray::CheckMaxSize(asUINT numElements)
 	asUINT maxSize = 0xFFFFFFFFul - sizeof(SArrayBuffer) + 1;
 	if( elementSize > 0 )
 		maxSize /= elementSize;
+
+	// CyBryd: indices and differences of sizes are ints
+	if( maxSize > 0x7FFFFFFF )
+		maxSize = 0x7FFFFFFF;
 
 	if( numElements > maxSize )
 	{
@@ -862,6 +999,7 @@ void CScriptArray::InsertAt(asUINT index, void *value)
 	}
 
 	// Make room for the new element
+	const Alive alive(*this); // CyBryd
 	Resize(1, index);
 
 	// Set the value of the new element
@@ -888,8 +1026,20 @@ void CScriptArray::InsertAt(asUINT index, const CScriptArray &arr)
 		return;
 	}
 
+	// CyBryd
+	if (RefusesChange())
+		return;
+	const Alive alive(*this);
+	if (arr.GetSize() == 0)
+		return;
+
 	asUINT elements = arr.GetSize();
+	const asUINT before = GetSize();
 	Resize(elements, index);
+	if (GetSize() != before + elements) // CyBryd: too large, or out of memory
+		return;
+	cybryd_as::countNativeWork(size_t(elements) * 64);
+	const InUse to(*this), from(arr);
 	if (&arr != this)
 	{
 		for (asUINT n = 0; n < arr.GetSize(); n++)
@@ -961,9 +1111,9 @@ const void *CScriptArray::At(asUINT index) const
 	}
 
 	if( (subTypeId & asTYPEID_MASK_OBJECT) && !(subTypeId & asTYPEID_OBJHANDLE) )
-		return *(void**)(buffer->data + elementSize*index);
+		return *(void**)(buffer->data + size_t(elementSize)*index);
 	else
-		return buffer->data + elementSize*index;
+		return buffer->data + size_t(elementSize)*index;
 }
 void *CScriptArray::At(asUINT index)
 {
@@ -985,6 +1135,8 @@ void CScriptArray::CreateBuffer(SArrayBuffer **buf, asUINT numElements)
 	{
 		(*buf)->numElements = numElements;
 		(*buf)->maxElements = numElements;
+		if( !HoldsObjects() ) // CyBryd
+			cybryd_as::countNativeWork(size_t(numElements) * elementSize);
 		Construct(*buf, 0, numElements);
 	}
 	else
@@ -1019,7 +1171,8 @@ void CScriptArray::Construct(SArrayBuffer *buf, asUINT start, asUINT end)
 
 		for( ; d < max; d++ )
 		{
-			*d = (void*)engine->CreateScriptObject(subType);
+			// CyBryd: stops with the script, that may ask for a billion of them
+			*d = cybryd_as::countNativeWork(64) ? (void*)engine->CreateScriptObject(subType) : 0;
 			if( *d == 0 )
 			{
 				// Set the remaining entries to null so the destructor
@@ -1035,7 +1188,7 @@ void CScriptArray::Construct(SArrayBuffer *buf, asUINT start, asUINT end)
 	else
 	{
 		// Set all elements to zero whether they are handles or primitives
-		void *d = (void*)(buf->data + start * elementSize);
+		void *d = (void*)(buf->data + size_t(start) * elementSize);
 		memset(d, 0, size_t(end-start)*elementSize);
 	}
 }
@@ -1103,6 +1256,7 @@ void CScriptArray::Reverse()
 	{
 		asBYTE TEMP[16];
 
+		cybryd_as::countNativeWork(size_t(size) * 8); // CyBryd
 		for( asUINT i = 0; i < size / 2; i++ )
 		{
 			Copy(TEMP, GetArrayItemPointer(i));
@@ -1119,6 +1273,8 @@ bool CScriptArray::operator==(const CScriptArray &other) const
 
 	if( GetSize() != other.GetSize() )
 		return false;
+
+	const InUse left(*this), right(other); // CyBryd
 
 	asIScriptContext *cmpContext = 0;
 	bool isNested = false;
@@ -1147,7 +1303,7 @@ bool CScriptArray::operator==(const CScriptArray &other) const
 	bool isEqual = true;
 	SArrayCache *cache = reinterpret_cast<SArrayCache*>(objType->GetUserData(ARRAY_CACHE));
 	for( asUINT n = 0; n < GetSize(); n++ )
-		if( !Equals(At(n), other.At(n), cmpContext, cache) )
+		if( !cybryd_as::countNativeWork(cmpContext ? 512 : 8) || !Equals(At(n), other.At(n), cmpContext, cache) ) // CyBryd
 		{
 			isEqual = false;
 			break;
@@ -1170,6 +1326,33 @@ bool CScriptArray::operator==(const CScriptArray &other) const
 }
 
 // internal
+// CyBryd: keeps the objects of two handles while they are compared, a script may set the elements to null meanwhile
+class CScriptArray::HeldHandles
+{
+public:
+	HeldHandles(const CScriptArray &array, const void *a, const void *b)
+		: engine(array.objType->GetEngine()), type(array.objType->GetSubType())
+	{
+		const bool handles = (array.subTypeId & asTYPEID_OBJHANDLE) != 0;
+		objects[0] = handles ? *(void*const*)a : 0;
+		objects[1] = handles ? *(void*const*)b : 0;
+		for( int n = 0; n < 2; n++ )
+			if( objects[n] ) engine->AddRefScriptObject(objects[n], type);
+	}
+	~HeldHandles()
+	{
+		for( int n = 0; n < 2; n++ )
+			if( objects[n] ) engine->ReleaseScriptObject(objects[n], type);
+	}
+	HeldHandles(const HeldHandles &) = delete;
+	HeldHandles &operator=(const HeldHandles &) = delete;
+
+private:
+	asIScriptEngine *engine;
+	asITypeInfo *type;
+	void *objects[2];
+};
+
 bool CScriptArray::Equals(const void *a, const void *b, asIScriptContext *ctx, SArrayCache *cache) const
 {
 	if( !(subTypeId & ~asTYPEID_MASK_SEQNBR) )
@@ -1207,6 +1390,7 @@ bool CScriptArray::Equals(const void *a, const void *b, asIScriptContext *ctx, S
 		if( cache && cache->eqFunc )
 		{
 			// TODO: Add proper error handling
+			const HeldHandles held(*this, a, b); // CyBryd
 			r = ctx->Prepare(cache->eqFunc); assert(r >= 0);
 
 			if( subTypeId & asTYPEID_OBJHANDLE )
@@ -1232,6 +1416,7 @@ bool CScriptArray::Equals(const void *a, const void *b, asIScriptContext *ctx, S
 		if( cache && cache->cmpFunc )
 		{
 			// TODO: Add proper error handling
+			const HeldHandles held(*this, a, b); // CyBryd
 			r = ctx->Prepare(cache->cmpFunc); assert(r >= 0);
 
 			if( subTypeId & asTYPEID_OBJHANDLE )
@@ -1266,6 +1451,7 @@ int CScriptArray::FindByRef(asUINT startAt, const void *ref) const
 {
 	// Find the matching element by its reference
 	asUINT size = GetSize();
+	cybryd_as::countNativeWork(size_t(size) * 4); // CyBryd
 	if( subTypeId & asTYPEID_OBJHANDLE )
 	{
 		// Dereference the pointer
@@ -1357,9 +1543,13 @@ int CScriptArray::Find(asUINT startAt, const void *value) const
 	// Find the matching element
 	int ret = -1;
 	asUINT size = GetSize();
+	const InUse inUse(*this); // CyBryd
 
 	for( asUINT i = startAt; i < size; i++ )
 	{
+		if( !cybryd_as::countNativeWork(cmpContext ? 512 : 8) ) // CyBryd
+			break;
+
 		// value passed by reference
 		if( Equals(At(i), value, cmpContext, cache) )
 		{
@@ -1413,7 +1603,7 @@ void CScriptArray::Swap(void* a, void* b)
 // Return pointer to array item (object handle or primitive value)
 void *CScriptArray::GetArrayItemPointer(int index)
 {
-	return buffer->data + index * elementSize;
+	return buffer->data + size_t(index) * elementSize; // CyBryd: size_t
 }
 
 // internal
@@ -1457,162 +1647,219 @@ void CScriptArray::SortDesc(asUINT startAt, asUINT count)
 	Sort(startAt, count, false);
 }
 
-struct CScriptArray::customLess
+// CyBryd: the sorts are written anew. Upstream's took a time in n^2 for numbers, out of reach of any limit, and gave
+// std::sort a comparison made by a script: one that contradicts itself drives it out of the array. A script that
+// changed the array from its comparison did the same.
+
+namespace {
+
+// Sorts numbers, not-a-numbers last, equal ones in the order they had. Can be stopped between two steps.
+template <typename T>
+bool SortNumbers(T *values, asUINT count, bool asc)
 {
-	bool               asc;
-	asIScriptContext* cmpContext;
-	asIScriptFunction* cmpFunc;
-	bool operator()(void* a, void* b) const
+	const auto before = [asc](T a, T b)
 	{
-		if (!asc)
+		if( !asc )
+			std::swap(a, b);
+		if constexpr( std::is_floating_point<T>::value )
+			return a < b || (b != b && a == a);
+		else
+			return a < b;
+	};
+
+	const size_t run = 16384;
+	for( size_t n = 0; n < count; n += run )
+	{
+		const size_t end = std::min<size_t>(n + run, count);
+		std::stable_sort(values + n, values + end, before);
+		if( !cybryd_as::countNativeWork((end - n) * 256) )
+			return false;
+	}
+	if( count <= run )
+		return true;
+
+	std::vector<T> other(count);
+	T *from = values;
+	T *to = other.data();
+	for( size_t width = run; width < count; width *= 2 )
+	{
+		for( size_t n = 0; n < count; n += 2 * width )
 		{
-			// Swap items
-			void* TEMP = a;
-			a = b;
-			b = TEMP;
-		}
-
-		int r = 0;
-
-		// Allow sort to work even if the array contains null handles
-		if (a == 0) return true;
-		if (b == 0) return false;
-
-		// Execute object opCmp
-		if (cmpFunc)
-		{
-			// TODO: Add proper error handling
-			r = cmpContext->Prepare(cmpFunc); assert(r >= 0);
-			r = cmpContext->SetObject(a); assert(r >= 0);
-			r = cmpContext->SetArgObject(0, b); assert(r >= 0);
-			r = cmpContext->Execute();
-
-			if (r == asEXECUTION_FINISHED)
+			const size_t middle = std::min<size_t>(n + width, count);
+			const size_t end = std::min<size_t>(n + 2 * width, count);
+			std::merge(from + n, from + middle, from + middle, from + end, to + n, before);
+			if( !cybryd_as::countNativeWork((end - n) * 32) )
 			{
-				return (int)cmpContext->GetReturnDWord() < 0;
+				if( from != values )
+					memcpy(values, from, size_t(count) * sizeof(T));
+				return false;
 			}
 		}
-
-		return false;
+		std::swap(from, to);
 	}
+	if( from != values )
+		memcpy(values, from, size_t(count) * sizeof(T));
+	return true;
+}
+
+// The context that compares elements: the active one when there is one, set aside for that time.
+class CompareContext
+{
+public:
+	explicit CompareContext(asIScriptEngine *e) : engine(e), ctx(asGetActiveContext()), isNested(false)
+	{
+		if( ctx && ctx->GetEngine() == engine && ctx->PushState() >= 0 )
+			isNested = true;
+		else
+			ctx = engine->RequestContext();
+	}
+	~CompareContext()
+	{
+		if( ctx == 0 )
+			return;
+		if( !isNested )
+		{
+			engine->ReturnContext(ctx);
+			return;
+		}
+		const asEContextState state = ctx->GetState();
+		const string error = state == asEXECUTION_EXCEPTION ? ctx->GetExceptionString() : "";
+		ctx->PopState();
+		if( state == asEXECUTION_ABORTED )
+			ctx->Abort();
+		else if( state == asEXECUTION_EXCEPTION )
+			ctx->SetException(error.c_str());
+	}
+	CompareContext(const CompareContext &) = delete;
+	CompareContext &operator=(const CompareContext &) = delete;
+
+	asIScriptContext *Get() const { return ctx; }
+
+private:
+	asIScriptEngine *engine;
+	asIScriptContext *ctx;
+	bool isNested;
 };
+
+} // namespace
+
+// internal
+// Sorts elements by what less(i, j) says of their indices: 1 when i goes before j, 0 when not, -1 to give up. The
+// order is found first, the elements then change places at once: whatever the comparison does or says, the array is
+// whole at any time. Equal elements keep their order.
+template <typename Less>
+void CScriptArray::SortElements(asUINT start, asUINT count, Less less)
+{
+	const InUse inUse(*this);
+	std::vector<asUINT> order(count), other(count);
+	for( asUINT n = 0; n < count; n++ )
+		order[n] = start + n;
+
+	for( size_t width = 1; width < count; width *= 2 )
+	{
+		for( size_t n = 0; n < count; n += 2 * width )
+		{
+			const size_t middle = std::min<size_t>(n + width, count);
+			const size_t end = std::min<size_t>(n + 2 * width, count);
+			size_t left = n, right = middle, to = n;
+			while( left < middle && right < end )
+			{
+				const int before = cybryd_as::countNativeWork(512) ? less(order[right], order[left]) : -1;
+				if( before < 0 )
+					return;
+				other[to++] = before ? order[right++] : order[left++];
+			}
+			while( left < middle ) other[to++] = order[left++];
+			while( right < end ) other[to++] = order[right++];
+		}
+		order.swap(other);
+	}
+
+	std::vector<asBYTE> old(size_t(count) * elementSize);
+	memcpy(old.data(), GetArrayItemPointer(start), old.size());
+	for( asUINT n = 0; n < count; n++ )
+		memcpy(GetArrayItemPointer(start + n), old.data() + size_t(order[n] - start) * elementSize, elementSize);
+}
 
 // internal
 void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 {
 	// Subtype isn't primitive and doesn't have opCmp
 	SArrayCache *cache = reinterpret_cast<SArrayCache*>(objType->GetUserData(ARRAY_CACHE));
-	if( subTypeId & ~asTYPEID_MASK_SEQNBR )
+	asIScriptEngine *engine = objType->GetEngine();
+	asIScriptContext *active = asGetActiveContext();
+	const bool isPrimitive = !(subTypeId & ~asTYPEID_MASK_SEQNBR);
+	if( !isPrimitive && (!cache || cache->cmpFunc == 0) )
 	{
-		if( !cache || cache->cmpFunc == 0 )
+		// Throw an exception
+		if( active )
 		{
-			asIScriptContext *ctx = asGetActiveContext();
-			asITypeInfo* subType = objType->GetEngine()->GetTypeInfoById(subTypeId);
-
-			// Throw an exception
-			if( ctx )
-			{
-				char tmp[512];
-
-				if( cache && cache->cmpFuncReturnCode == asMULTIPLE_FUNCTIONS )
-#if defined(_MSC_VER) && _MSC_VER >= 1500 && !defined(__S3E__)
-					sprintf_s(tmp, 512, "Type '%s' has multiple matching opCmp methods", subType->GetName());
-#else
-					snprintf(tmp, sizeof(tmp), "Type '%s' has multiple matching opCmp methods", subType->GetName());
-#endif
-				else
-#if defined(_MSC_VER) && _MSC_VER >= 1500 && !defined(__S3E__)
-					sprintf_s(tmp, 512, "Type '%s' does not have a matching opCmp method", subType->GetName());
-#else
-					snprintf(tmp, sizeof(tmp), "Type '%s' does not have a matching opCmp method", subType->GetName());
-#endif
-
-				ctx->SetException(tmp);
-			}
-
-			return;
+			const string name = engine->GetTypeInfoById(subTypeId)->GetName();
+			active->SetException(("Type '" + name + (cache && cache->cmpFuncReturnCode == asMULTIPLE_FUNCTIONS ?
+				"' has multiple matching opCmp methods" : "' does not have a matching opCmp method")).c_str());
 		}
+		return;
 	}
 
 	// No need to sort
 	if( count < 2 )
-	{
 		return;
-	}
-
-	int start = startAt;
-	int end = startAt + count;
 
 	// Check if we could access invalid item while sorting
-	if( start >= (int)buffer->numElements || end > (int)buffer->numElements )
+	if( startAt >= GetSize() || count > GetSize() - startAt )
 	{
-		asIScriptContext *ctx = asGetActiveContext();
-
 		// Throw an exception
-		if( ctx )
-		{
-			ctx->SetException("Index out of bounds");
-		}
-
+		if( active )
+			active->SetException("Index out of bounds");
 		return;
 	}
 
-	if( subTypeId & ~asTYPEID_MASK_SEQNBR )
+	if( isPrimitive )
 	{
-		asIScriptContext *cmpContext = 0;
-		bool isNested = false;
-
-		// Try to reuse the active context
-		cmpContext = asGetActiveContext();
-		if( cmpContext )
+		void *first = GetArrayItemPointer(startAt);
+		switch( subTypeId )
 		{
-			if( cmpContext->GetEngine() == objType->GetEngine() && cmpContext->PushState() >= 0 )
-				isNested = true;
-			else
-				cmpContext = 0;
+			case asTYPEID_BOOL:
+			case asTYPEID_UINT8:  SortNumbers((asBYTE*)first, count, asc); break;
+			case asTYPEID_INT8:   SortNumbers((asINT8*)first, count, asc); break;
+			case asTYPEID_INT16:  SortNumbers((asINT16*)first, count, asc); break;
+			case asTYPEID_INT32:  SortNumbers((asINT32*)first, count, asc); break;
+			case asTYPEID_INT64:  SortNumbers((asINT64*)first, count, asc); break;
+			case asTYPEID_UINT16: SortNumbers((asWORD*)first, count, asc); break;
+			case asTYPEID_UINT32: SortNumbers((asDWORD*)first, count, asc); break;
+			case asTYPEID_UINT64: SortNumbers((asQWORD*)first, count, asc); break;
+			case asTYPEID_FLOAT:  SortNumbers((float*)first, count, asc); break;
+			case asTYPEID_DOUBLE: SortNumbers((double*)first, count, asc); break;
+			default: SortNumbers((signed int*)first, count, asc); break; // All enums fall in this case. TODO: update this when enums can have different sizes and types
 		}
-		if( cmpContext == 0 )
-			cmpContext = objType->GetEngine()->RequestContext();
-
-		// Do the sorting
-		CScriptArray::customLess customLess = { asc, cmpContext, cache ? cache->cmpFunc : 0 };
-		std::sort((void**)GetArrayItemPointer(start), (void**)GetArrayItemPointer(end), customLess);
-
-		// Clean up
-		if( cmpContext )
-		{
-			if( isNested )
-			{
-				asEContextState state = cmpContext->GetState();
-				cmpContext->PopState();
-				if( state == asEXECUTION_ABORTED )
-					cmpContext->Abort();
-			}
-			else
-				objType->GetEngine()->ReturnContext(cmpContext);
-		}
+		return;
 	}
-	else
+
+	const CompareContext compare(engine);
+	asIScriptContext *ctx = compare.Get();
+	const bool handles = (subTypeId & asTYPEID_OBJHANDLE) != 0;
+	SortElements(startAt, count, [&](asUINT i, asUINT j)
 	{
-		// TODO: Use std::sort for primitive types too
-
-		// Insertion sort
-		asBYTE tmp[16];
-		for( int i = start + 1; i < end; i++ )
+		const HeldHandles held(*this, At(asc ? i : j), At(asc ? j : i));
+		void *a = GetDataPointer(GetArrayItemPointer(asc ? i : j));
+		void *b = GetDataPointer(GetArrayItemPointer(asc ? j : i));
+		if( handles )
 		{
-			Copy(tmp, GetArrayItemPointer(i));
-
-			int j = i - 1;
-
-			while( j >= start && Less(GetDataPointer(tmp), At(j), asc) )
-			{
-				Copy(GetArrayItemPointer(j + 1), GetArrayItemPointer(j));
-				j--;
-			}
-
-			Copy(GetArrayItemPointer(j + 1), tmp);
+			a = *(void**)a;
+			b = *(void**)b;
 		}
-	}
+
+		// Null handles come first
+		if( a == 0 || b == 0 )
+			return b != 0 ? 1 : 0;
+
+		ctx->Prepare(cache->cmpFunc);
+		ctx->SetObject(a);
+		ctx->SetArgObject(0, b);
+		if( ctx->Execute() != asEXECUTION_FINISHED )
+			return -1;
+		return (int)ctx->GetReturnDWord() < 0 ? 1 : 0;
+	});
 }
 
 // Sort with script callback for comparing elements
@@ -1623,12 +1870,7 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 		return;
 
 	// Check if we could access invalid item while sorting
-	asUINT start = startAt;
-	asUINT end = asQWORD(startAt) + asQWORD(count) >= (asQWORD(1)<<32) ? 0xFFFFFFFF : startAt + count;
-	if (end > buffer->numElements)
-		end = buffer->numElements;
-
-	if (start >= buffer->numElements)
+	if (startAt >= GetSize())
 	{
 		asIScriptContext *ctx = asGetActiveContext();
 
@@ -1638,61 +1880,22 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 
 		return;
 	}
+	if (count > GetSize() - startAt)
+		count = GetSize() - startAt;
 
-	asIScriptContext *cmpContext = 0;
-	bool isNested = false;
-
-	// Try to reuse the active context
-	cmpContext = asGetActiveContext();
-	if (cmpContext)
+	const CompareContext compare(objType->GetEngine());
+	asIScriptContext *ctx = compare.Get();
+	SortElements(startAt, count, [&](asUINT i, asUINT j)
 	{
-		if (cmpContext->GetEngine() == objType->GetEngine() && cmpContext->PushState() >= 0)
-			isNested = true;
-		else
-			cmpContext = 0;
-	}
-	if (cmpContext == 0)
-		cmpContext = objType->GetEngine()->RequestContext();
-
-	// TODO: Security issue: If the array is accessed from the callback while the sort is going on the result may be unpredictable
-	//       For example, the callback resizes the array in the middle of the sort
-	//       Possible solution: set a lock flag on the array, and prohibit modifications while the lock flag is set
-
-	// Bubble sort
-	// TODO: optimize: Use an efficient sort algorithm
-	for (asUINT i = start; i+1 < end; i++)
-	{
-		asUINT best = i;
-		for (asUINT j = i + 1; j < end; j++)
-		{
-			cmpContext->Prepare(func);
-			cmpContext->SetArgAddress(0, At(j));
-			cmpContext->SetArgAddress(1, At(best));
-			int r = cmpContext->Execute();
-			if (r != asEXECUTION_FINISHED)
-				break;
-			if (*(bool*)(cmpContext->GetAddressOfReturnValue()))
-				best = j;
-		}
-
-		// With Swap we guarantee that the array always sees all references
-		// if the GC calls the EnumReferences in the middle of the sorting
-		if( best != i )
-			Swap(GetArrayItemPointer(i), GetArrayItemPointer(best));
-	}
-
-	if (cmpContext)
-	{
-		if (isNested)
-		{
-			asEContextState state = cmpContext->GetState();
-			cmpContext->PopState();
-			if (state == asEXECUTION_ABORTED)
-				cmpContext->Abort();
-		}
-		else
-			objType->GetEngine()->ReturnContext(cmpContext);
-	}
+		const HeldHandles held(*this, At(i), At(j));
+		if (func == 0 || ctx->Prepare(func) < 0)
+			return -1;
+		ctx->SetArgAddress(0, At(i));
+		ctx->SetArgAddress(1, At(j));
+		if (ctx->Execute() != asEXECUTION_FINISHED)
+			return -1;
+		return *(bool*)(ctx->GetAddressOfReturnValue()) ? 1 : 0;
+	});
 }
 
 // internal
