@@ -36,3 +36,12 @@ def lend(c):
         return x + 1
 
     c.store(stored)
+
+
+def tie(c):
+    return c.changed.connect(lambda value: Gate.act(3))
+
+
+def cut(c, id):
+    c.changed.disconnect(id)
+    return 1

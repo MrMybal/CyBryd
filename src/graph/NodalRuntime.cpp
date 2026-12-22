@@ -16,6 +16,7 @@
 #include "cybryd/graph/Palette.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/DebugAdapter.h"
 #include "cybryd/sdk/Trace.h"
@@ -260,12 +261,6 @@ std::optional<f64> component(const Value& v, u32 index) {
 
 // --- Scripts --------------------------------------------------------------------------------------------------------
 
-struct Connection {
-    ObjectHandle object;
-    std::string signal;
-    cysigyr::SignalConnectionId id{};
-};
-
 struct InnerScript {
     std::string path; ///< the graph's path
     std::shared_ptr<const TranspiledGraph> code;
@@ -287,7 +282,7 @@ struct GraphScript {
     // Interpreted
     std::vector<Value> variables;
     std::unordered_set<u64> held;
-    std::vector<Connection> connections;
+    ConnectionList connections;
     std::vector<ScriptCallable> callables; ///< per function, made on first use
 
     // Transpiled
@@ -798,10 +793,7 @@ public:
     Status connect(GraphScript& s, const ExposedType& type, std::string_view signal, ObjectHandle self,
                    ScriptCallable handler) {
         const ModuleId owner = CallableTracker::ownerOf(kRuntimeName, s.handle);
-        CY_TRY_ASSIGN(const cysigyr::SignalConnectionId id, s.binder->connect(type, signal, self, std::move(handler), owner));
-        CY_TRY(host_->objects().retain(self)); // the connection keeps its own reference
-        s.connections.push_back(Connection{self, std::string(signal), id});
-        return Status::success();
+        return s.connections.connect(*s.binder, type, signal, self, std::move(handler), owner).status();
     }
 
     /// Under the lock (see callTarget).
@@ -995,13 +987,7 @@ private:
 
     /// Releases connections and callables, and the object references unless `keepObjects`.
     void teardownInterpreted(GraphScript& s, bool keepObjects) noexcept {
-        for (const Connection& c : s.connections) {
-            if (auto type = s.binder->typeOf(c.object); type.ok()) {
-                (void)s.binder->disconnect(*type.value(), c.signal, c.object, c.id);
-            }
-            (void)host_->objects().release(c.object);
-        }
-        s.connections.clear();
+        s.connections.clear(*s.binder);
         (void)tracker_.invalidateModule(s.handle);
         s.callables.clear();
         if (!keepObjects) {

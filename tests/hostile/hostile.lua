@@ -36,3 +36,14 @@ function lend(c)
         return x + 1
     end)
 end
+
+function tie(c)
+    return c.changed:connect(function(value)
+        Gate.act(3)
+    end)
+end
+
+function cut(c, id)
+    c.changed:disconnect(id)
+    return 1
+end

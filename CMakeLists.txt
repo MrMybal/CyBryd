@@ -213,6 +213,7 @@ cybryd_add_library(cybryd_sdk SDK
     SOURCES
         src/sdk/Binder.cpp
         src/sdk/CallableTracker.cpp
+        src/sdk/ConnectionList.cpp
         src/sdk/DebugAdapter.cpp
         src/sdk/Trace.cpp
     DEPS cybryd_core)

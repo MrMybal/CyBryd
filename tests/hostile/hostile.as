@@ -25,3 +25,12 @@ void listen(Counter@ c) {
 void lend(Counter@ c) {
     c.store(function(x) { Gate::act(1); Gate::act(2); return x + 1; });
 }
+
+uint64 tie(Counter@ c) {
+    return c.changed.connect(function(value) { Gate::act(3); });
+}
+
+int cut(Counter@ c, uint64 id) {
+    c.changed.disconnect(id);
+    return 1;
+}

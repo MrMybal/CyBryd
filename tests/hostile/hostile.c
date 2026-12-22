@@ -60,3 +60,12 @@ CY_EXPORT("cling") int32_t cling(cy_object c) {
 CY_EXPORT("listen") void listen(cy_object c) { connect(c, onChanged); }
 
 CY_EXPORT("lend") void lend(cy_object c) { store(c, leavingPlusOne); }
+
+CY_EXPORT("tie") uint64_t tie(cy_object c) {
+    return cy_connect(cy_signal(cy_type("Counter"), "changed"), c, (uint32_t)(uintptr_t)onChangedLate, 0);
+}
+
+CY_EXPORT("cut") int32_t cut(cy_object c, uint64_t id) {
+    cy_disconnect(cy_signal(cy_type("Counter"), "changed"), c, id);
+    return 1;
+}

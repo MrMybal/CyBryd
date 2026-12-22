@@ -44,4 +44,14 @@ public static class Script
         Act(2);
         return x + 1;
     });
+
+    private static readonly Action<long> Late = value => Act(3);
+
+    public static long tie(CyObject c) => Cy.Connect(Cy.Signal(Cy.Type("Counter"), "changed"), c, Late);
+
+    public static long cut(CyObject c, long id)
+    {
+        Cy.Disconnect(Cy.Signal(Cy.Type("Counter"), "changed"), c, id);
+        return 1;
+    }
 }

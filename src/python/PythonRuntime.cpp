@@ -14,6 +14,7 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/Trace.h"
 
@@ -46,13 +47,6 @@ class PythonRuntime;
 struct ContextState;
 struct PyScript;
 
-/// A signal connection a script made, holding one reference on the object's handle (see the Luau runtime).
-struct Connection {
-    ObjectHandle object;
-    std::string signal;
-    cysigyr::SignalConnectionId id = cysigyr::kInvalidSignalConnection;
-};
-
 /// One version of a script: a hot reload makes a new one.
 struct PyScript {
     explicit PyScript(ScriptMutex mutex) : link(std::move(mutex), *this) {}
@@ -62,7 +56,7 @@ struct PyScript {
     ContextState* ctx = nullptr;
     PyObject* module = nullptr; ///< the script's module (strong reference, GIL)
     bool loaded = false;
-    std::vector<Connection> connections;
+    ConnectionList connections;
     bool reloading = false; ///< its next version is starting
     u32 running = 0;        ///< calls from C++ into it in progress
     std::unique_ptr<PyScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
@@ -721,14 +715,7 @@ private:
 
     /// Undoes the connections of a script and invalidates the functions it gave C++.
     void disown(PyScript& script) noexcept {
-        ContextState& ctx = *script.ctx;
-        for (const Connection& c : script.connections) {
-            if (auto type = ctx.binder->typeOf(c.object); type.ok()) {
-                (void)ctx.binder->disconnect(*type.value(), c.signal, c.object, c.id);
-            }
-            (void)host_->objects().release(c.object);
-        }
-        script.connections.clear();
+        script.connections.clear(*script.ctx->binder);
         (void)tracker_.invalidateModule(script.handle); // drops the script's functions held by C++
     }
 
@@ -1473,17 +1460,10 @@ PyObject* pyConnect(PyObject*, PyObject* args) {
         return raiseStatus(callable.status());
     }
     const ModuleId owner = CallableTracker::ownerOf(kRuntimeName, call->script->handle);
-    auto id = call->ctx->binder->connect(*type, *signal, self, std::move(callable).value(), owner);
+    auto id = call->script->connections.connect(*call->ctx->binder, *type, *signal, self, std::move(callable).value(),
+                                                owner);
     if (id.failed()) {
         return raiseStatus(id.status());
-    }
-    if (call->runtime->host().objects().retain(self).ok()) {
-        try {
-            call->script->connections.push_back({self, std::string(*signal), id.value()});
-        } catch (const std::bad_alloc&) {
-            (void)call->runtime->host().objects().release(self);
-            throw;
-        }
     }
     return PyLong_FromUnsignedLongLong(static_cast<unsigned long long>(id.value()));
 }
@@ -1506,18 +1486,12 @@ PyObject* pyDisconnect(PyObject*, PyObject* args) {
         return nullptr;
     }
     const auto connection = static_cast<cysigyr::SignalConnectionId>(id);
-    if (Status st = call->ctx->binder->disconnect(*type, *signal, self, connection); st.failed()) {
-        return raiseStatus(st);
+    if (call->script == nullptr) {
+        return raiseError("No script owns this connection");
     }
-    if (call->script != nullptr) {
-        auto& list = call->script->connections;
-        for (auto it = list.begin(); it != list.end(); ++it) {
-            if (it->id == connection && it->object == self) {
-                (void)call->runtime->host().objects().release(it->object);
-                list.erase(it);
-                break;
-            }
-        }
+    if (Status st = call->script->connections.disconnect(*call->ctx->binder, *type, *signal, self, connection);
+        st.failed()) {
+        return raiseStatus(st);
     }
     Py_RETURN_NONE;
 }

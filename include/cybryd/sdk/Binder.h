@@ -81,6 +81,7 @@ public:
     [[nodiscard]] CYBRYD_SDK_API Result<cysigyr::SignalConnectionId> connect(const ExposedType& type, std::string_view signal,
                                                                             ObjectHandle self, cysigyr::ScriptCallable callback,
                                                                             ModuleId owner) const;
+    /// Undoes any connection of the signal, whoever made it: never with an id from a script (see ConnectionList).
     [[nodiscard]] CYBRYD_SDK_API Status disconnect(const ExposedType& type, std::string_view signal, ObjectHandle self,
                                                    cysigyr::SignalConnectionId connection) const;
 

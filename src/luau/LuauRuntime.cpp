@@ -16,6 +16,7 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/DebugAdapter.h"
 #include "cybryd/sdk/Trace.h"
@@ -75,14 +76,6 @@ struct LuaFunctionTarget {
     int ref = LUA_NOREF;
 };
 
-/// A signal connection a script made. It holds one reference on the object's handle, so the connection can be
-/// undone when the script goes away even if nothing else refers to the object any more.
-struct Connection {
-    ObjectHandle object;
-    std::string signal;
-    cysigyr::SignalConnectionId id = cysigyr::kInvalidSignalConnection;
-};
-
 /// One version of a script: a hot reload makes a new one.
 struct LuauScript {
     explicit LuauScript(ScriptMutex mutex) : link(std::move(mutex), *this) {}
@@ -93,7 +86,7 @@ struct LuauScript {
     lua_State* thread = nullptr;
     int threadRef = LUA_NOREF;
     int exportsRef = LUA_NOREF;
-    std::vector<Connection> connections;
+    ConnectionList connections;
     bool reloading = false; ///< its next version is starting
     u32 running = 0;        ///< calls from C++ into it in progress
     std::unique_ptr<LuauScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
@@ -623,14 +616,7 @@ private:
 
     /// Undoes the connections of a script and invalidates the functions it gave C++.
     void disown(LuauScript& script) noexcept {
-        ContextVm& vm = *script.vm;
-        for (const Connection& c : script.connections) {
-            if (auto type = vm.binder->typeOf(c.object); type.ok()) {
-                (void)vm.binder->disconnect(*type.value(), c.signal, c.object, c.id);
-            }
-            (void)host_->objects().release(c.object);
-        }
-        script.connections.clear();
+        script.connections.clear(*script.vm->binder);
         (void)tracker_.invalidateModule(script.handle);
     }
 
@@ -1116,35 +1102,20 @@ int signalNamecall(lua_State* L) {
             raise(L, callable.status());
         }
         const ModuleId owner = CallableTracker::ownerOf(vm.runtime->runtimeName(), vm.current->handle);
-        auto id = vm.binder->connect(type, signal, self, std::move(callable).value(), owner);
+        auto id = vm.current->connections.connect(*vm.binder, type, signal, self, std::move(callable).value(), owner);
         if (id.failed()) {
             raise(L, id.status());
-        }
-        if (vm.runtime->host().objects().retain(self).ok()) {
-            try {
-                vm.current->connections.push_back({self, std::string(signal), id.value()});
-            } catch (...) {
-                (void)vm.runtime->host().objects().release(self);
-                throw;
-            }
         }
         lua_pushnumber(L, static_cast<double>(id.value()));
         return 1;
     }
     if (std::strcmp(method, "disconnect") == 0) {
         const auto id = static_cast<cysigyr::SignalConnectionId>(luaL_checknumber(L, 2));
-        if (Status st = vm.binder->disconnect(type, signal, self, id); st.failed()) {
-            raise(L, st);
+        if (vm.current == nullptr) {
+            raise(L, Status(ErrorCode::InvalidState, "No script owns this connection"));
         }
-        if (vm.current != nullptr) {
-            auto& list = vm.current->connections;
-            for (auto it = list.begin(); it != list.end(); ++it) {
-                if (it->id == id && it->object == self) {
-                    (void)vm.runtime->host().objects().release(it->object);
-                    list.erase(it);
-                    break;
-                }
-            }
+        if (Status st = vm.current->connections.disconnect(*vm.binder, type, signal, self, id); st.failed()) {
+            raise(L, st);
         }
         return 0;
     }

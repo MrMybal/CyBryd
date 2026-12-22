@@ -52,6 +52,11 @@ Library audit of 2026-12-22.
   implement it), called before the runtimes shut down. Changed (behaviour): scripts of two languages of one host no
   longer run at the same time on two threads, and a script stopped at a breakpoint makes the calls into every language
   wait. Compiling C# no longer waits for running scripts. Runtime plugins must be rebuilt (new virtual function).
+- **B7 — fixed (every language but graphs, which cannot disconnect): a script undoes only its own connections.** The id
+  given to `disconnect` went straight to the signal, and ids are numbers in a row: a script could cut the listeners of
+  the engine and of other scripts. New SDK class `cybryd/sdk/ConnectionList.h`, the connections of a script, used by all
+  the runtimes. Changed (result): `disconnect` with an id the script did not get from this signal of this object raises
+  `PermissionDenied`, where an unknown id raised `NotFound`. A `connect` whose object died meanwhile now fails.
 
 ## 0.2.0 — 2026-12-16
 

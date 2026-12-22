@@ -6,6 +6,7 @@
 // The scripts call Gate.act(n), and each test decides what it does:
 //   hostile.*  leave(), leaveAndFail()  act(1), then act(2) or the refused act(9)
 //              cling(c), listen(c), lend(c)  the same with a connection and a function given to C++
+//              tie(c) connects to c.changed and returns the id; cut(c, id) disconnects that id
 //   start.*    code that runs when the script is loaded: gives C++ a function (Gate.keep), makes a Counter and
 //              connects to its signal (act(3)), then calls act(7)
 //
@@ -66,6 +67,7 @@ struct Language {
     std::function<Result<std::unique_ptr<IBrydRuntime>>()> make;
     cysigyr::ScriptSourceKind kind = cysigyr::ScriptSourceKind::TextSource;
     bool starts = true;              ///< a script of it runs code when it is loaded (start.*)
+    [[nodiscard]] bool disconnects() const { return kind != cysigyr::ScriptSourceKind::GraphJson; } ///< has tie and cut
     bool reloadsWhileRunning = true; ///< an interpreted graph refuses: its variables live on in the new version
 
     /// The hostile script `name`, empty when the language has none.
@@ -464,6 +466,56 @@ CYBRYD_TEST(Hostile_UnloadedWhileAnotherThreadCalls) {
             CYBRYD_CHECK(late && late->failed() && late->status().code() == ErrorCode::InvalidState);
             CYBRYD_CHECK(lent(1).failed());
         }
+    });
+}
+
+// A script undoes the connections it made, never those of the engine or of another script: ids are numbers in a row,
+// which it can count.
+CYBRYD_TEST(Hostile_CannotUndoForeignConnections) {
+    forEachLanguage("hostile", [](Stage& s) {
+        if (!s.language.disconnects()) {
+            return;
+        }
+        Counter c{};
+        int engine = 0;
+        int scripts = 0;
+        gAct = [&](i32 what) {
+            scripts += what == 3 ? 1 : 0;
+            return Status::success();
+        };
+        const auto engineId = c.changed.connect([&](i32) { ++engine; });
+        const cysigyr::HostScriptHandle victim = s.load();
+        const cysigyr::HostScriptHandle thief = s.load();
+        CYBRYD_REQUIRE(victim.isValid() && thief.isValid());
+        const i64 theirs = asInt(s.invoke(victim, "tie", {Variant::fromPtr(&c)}));
+        CYBRYD_REQUIRE(theirs > 0);
+        for (const i64 id : {static_cast<i64>(engineId), theirs, theirs + 1, i64{0}}) {
+            const Result<Variant> r = s.invoke(thief, "cut", {Variant::fromPtr(&c), Variant(id)});
+            CYBRYD_CHECK(r.failed() && r.status().code() == ErrorCode::PermissionDenied);
+        }
+        (void)c.add(1);
+        CYBRYD_CHECK(engine == 1);
+        CYBRYD_CHECK(scripts == 1);
+
+        // Its own connection, once.
+        const i64 mine = asInt(s.invoke(thief, "tie", {Variant::fromPtr(&c)}));
+        CYBRYD_CHECK(asInt(s.invoke(thief, "cut", {Variant::fromPtr(&c), Variant(mine)})) == 1);
+        CYBRYD_CHECK(s.invoke(thief, "cut", {Variant::fromPtr(&c), Variant(mine)}).failed());
+        // On another object the id means nothing.
+        Counter other{};
+        const i64 again = asInt(s.invoke(thief, "tie", {Variant::fromPtr(&c)}));
+        CYBRYD_CHECK(s.invoke(thief, "cut", {Variant::fromPtr(&other), Variant(again)}).failed());
+        (void)c.add(1);
+        CYBRYD_CHECK(engine == 2);
+        CYBRYD_CHECK(scripts == 3);
+        CYBRYD_CHECK(s.host.scriptHost().unloadScript(thief).ok());
+        CYBRYD_CHECK(s.host.scriptHost().unloadScript(victim).ok());
+        (void)c.add(1);
+        CYBRYD_CHECK(engine == 3);
+        CYBRYD_CHECK(scripts == 3);
+        CYBRYD_CHECK(c.changed.disconnect(engineId));
+        s.host.objects().onObjectDestroying(&other);
+        s.host.objects().onObjectDestroying(&c);
     });
 }
 

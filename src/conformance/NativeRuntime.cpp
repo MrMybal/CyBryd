@@ -8,6 +8,7 @@
 
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/ScriptLink.h"
 
 #include <array>
@@ -139,23 +140,13 @@ public:
     Status connect(ObjectHandle self, std::string_view signal, ScriptCallable callback) {
         CY_TRY_ASSIGN(const ExposedType* type, binder_.typeOf(self));
         const ModuleId owner = CallableTracker::ownerOf(kNativeRuntimeName, handle_);
-        CY_TRY_ASSIGN(const cysigyr::SignalConnectionId id,
-                      binder_.connect(*type, signal, self, std::move(callback), owner));
-        CY_TRY(host_.objects().retain(self)); // the connection keeps its own reference, released on teardown
-        connections_.push_back({self, std::string(signal), id});
-        return Status::success();
+        return connections_.connect(binder_, *type, signal, self, std::move(callback), owner).status();
     }
 
     std::unordered_map<std::string, Variant> values;
     std::unordered_map<std::string, ObjectHandle> objects;
 
 private:
-    struct Connection {
-        ObjectHandle object;
-        std::string signal;
-        cysigyr::SignalConnectionId id{};
-    };
-
     /// Results that are objects become handles the script holds.
     Result<Variant> unwrap(Result<Variant> result) {
         if (result.failed()) {
@@ -171,13 +162,7 @@ private:
 
     /// Releases everything the script holds. Order: connections (they need live objects), callables, handles.
     void teardown() noexcept {
-        for (const Connection& c : connections_) {
-            if (auto type = binder_.typeOf(c.object); type.ok()) {
-                (void)binder_.disconnect(*type.value(), c.signal, c.object, c.id);
-            }
-            (void)host_.objects().release(c.object); // InvalidState when the object died meanwhile
-        }
-        connections_.clear();
+        connections_.clear(binder_);
         (void)tracker_.invalidateModule(handle_);
         for (const ObjectHandle h : handles_) {
             (void)host_.objects().release(h);
@@ -194,7 +179,7 @@ private:
     const ProgramDef* program_ = nullptr;
     Binder binder_;
     std::vector<ObjectHandle> handles_;
-    std::vector<Connection> connections_;
+    ConnectionList connections_;
     std::optional<ScriptLink<NativeScript>> link_; ///< how the functions it gave C++ reach it
 };
 

@@ -15,6 +15,7 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/ScriptLink.h"
 
 #include <algorithm>
@@ -116,12 +117,6 @@ struct MemberRef {
     const ExposedField* field = nullptr;
 };
 
-struct Connection {
-    ObjectHandle object;
-    std::string signal;
-    cysigyr::SignalConnectionId id = cysigyr::kInvalidSignalConnection;
-};
-
 /// A call from the host into the guest: its arguments and the value set by return_value.
 struct Frame {
     cysokl::Span<const Variant> args;
@@ -137,7 +132,7 @@ struct InstanceState {
     std::vector<MemberRef> refs;
     std::unordered_map<std::string, u32> refIndex;
     std::unordered_set<u64> handles; ///< One reference held on each.
-    std::vector<Connection> connections;
+    ConnectionList connections;
     std::vector<std::optional<std::string>> strings; ///< Host strings, slot = index + 1.
     std::vector<Frame*> frames;
     bool hasDispatch = false;
@@ -616,14 +611,7 @@ private:
 
     /// Undoes the connections of a script and invalidates the functions it gave C++.
     void disown(InstanceState& st) noexcept {
-        Binder& binder = *st.script->cx->binder;
-        for (const Connection& c : st.connections) {
-            if (auto type = binder.typeOf(c.object); type.ok()) {
-                (void)binder.disconnect(*type.value(), c.signal, c.object, c.id);
-            }
-            (void)host_->objects().release(c.object);
-        }
-        st.connections.clear();
+        st.connections.clear(*st.script->cx->binder);
         (void)tracker_.invalidateModule(st.script->handle);
     }
 
@@ -1030,15 +1018,7 @@ Status hostConnect(IWasmInstance& in, u64* s) noexcept {
         CY_TRY_ASSIGN(const ExposedType* type, binder.typeOf(self));
         const ModuleId owner = CallableTracker::ownerOf(kRuntimeName, st.script->handle);
         CY_TRY_ASSIGN(const cysigyr::SignalConnectionId id,
-                      binder.connect(*type, ref->member, self, std::move(callable), owner));
-        if (hostOf(st).objects().retain(self).ok()) {
-            try {
-                st.connections.push_back({self, ref->member, id});
-            } catch (...) {
-                (void)hostOf(st).objects().release(self);
-                throw;
-            }
-        }
+                      st.connections.connect(binder, *type, ref->member, self, std::move(callable), owner));
         s[0] = static_cast<u64>(id);
         return Status::success();
     });
@@ -1051,15 +1031,7 @@ Status hostDisconnect(IWasmInstance& in, u64* s) noexcept {
         const auto id = static_cast<cysigyr::SignalConnectionId>(s[2]);
         Binder& binder = binderOf(st);
         CY_TRY_ASSIGN(const ExposedType* type, binder.typeOf(self));
-        CY_TRY(binder.disconnect(*type, ref->member, self, id));
-        for (auto it = st.connections.begin(); it != st.connections.end(); ++it) {
-            if (it->id == id && it->object == self) {
-                (void)hostOf(st).objects().release(it->object);
-                st.connections.erase(it);
-                break;
-            }
-        }
-        return Status::success();
+        return st.connections.disconnect(binder, *type, ref->member, self, id);
     });
 }
 

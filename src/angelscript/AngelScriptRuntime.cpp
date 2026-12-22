@@ -15,6 +15,7 @@
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/CallableTracker.h"
+#include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/ScriptLink.h"
 #include "cybryd/sdk/DebugAdapter.h"
 #include "cybryd/sdk/Trace.h"
@@ -65,14 +66,6 @@ struct FunctionTarget {
     asIScriptFunction* function = nullptr;
 };
 
-/// A signal connection a script made. It holds one reference on the object's handle, so the connection can be
-/// undone when the script goes away even if nothing else refers to the object any more.
-struct Connection {
-    ObjectHandle object;
-    std::string signal;
-    cysigyr::SignalConnectionId id = cysigyr::kInvalidSignalConnection;
-};
-
 /// One version of a script: a hot reload makes a new one.
 struct AsScript {
     explicit AsScript(ScriptMutex mutex) : link(std::move(mutex), *this) {}
@@ -81,7 +74,7 @@ struct AsScript {
     std::string path;
     ContextEngine* ce = nullptr;
     asIScriptModule* module = nullptr;
-    std::vector<Connection> connections;
+    ConnectionList connections;
     bool reloading = false; ///< its next version is starting
     u32 running = 0;        ///< calls from C++ into it in progress
     std::unique_ptr<AsScript> dropped; ///< itself, once unloaded or replaced while it runs: its last call ends it
@@ -599,14 +592,7 @@ private:
 
     /// Undoes the connections of a script and invalidates the functions it gave C++.
     void disown(AsScript& script) noexcept {
-        ContextEngine& ce = *script.ce;
-        for (const Connection& c : script.connections) {
-            if (auto type = ce.binder->typeOf(c.object); type.ok()) {
-                (void)ce.binder->disconnect(*type.value(), c.signal, c.object, c.id);
-            }
-            (void)host_->objects().release(c.object);
-        }
-        script.connections.clear();
+        script.connections.clear(*script.ce->binder);
         (void)tracker_.invalidateModule(script.handle);
     }
 
@@ -1367,17 +1353,7 @@ void signalConnect(asIScriptGeneric* gen) {
         CY_TRY_ASSIGN(Variant fn, fromAs(ce, gen->GetArgTypeId(0), gen->GetAddressOfArg(0)));
         CY_TRY_ASSIGN(ScriptCallable callable, fn.extract<ScriptCallable>());
         const ModuleId owner = CallableTracker::ownerOf(kRuntimeName, ce.current->handle);
-        CY_TRY_ASSIGN(const cysigyr::SignalConnectionId id,
-                      ce.binder->connect(*type, s->name, self, std::move(callable), owner));
-        if (ce.runtime->host().objects().retain(self).ok()) {
-            try {
-                ce.current->connections.push_back({self, s->name, id});
-            } catch (...) {
-                (void)ce.runtime->host().objects().release(self);
-                throw;
-            }
-        }
-        return id;
+        return ce.current->connections.connect(*ce.binder, *type, s->name, self, std::move(callable), owner);
     }();
     if (st.failed()) {
         raise(ce, st.status());
@@ -1396,19 +1372,12 @@ void signalDisconnect(asIScriptGeneric* gen) {
         raise(ce, type.status());
         return;
     }
-    if (Status st = ce.binder->disconnect(*type.value(), s->name, self, id); st.failed()) {
-        raise(ce, st);
+    if (ce.current == nullptr) {
+        raise(ce, Status(ErrorCode::InvalidState, "No script owns this connection"));
         return;
     }
-    if (ce.current != nullptr) {
-        auto& list = ce.current->connections;
-        for (auto it = list.begin(); it != list.end(); ++it) {
-            if (it->id == id && it->object == self) {
-                (void)ce.runtime->host().objects().release(it->object);
-                list.erase(it);
-                break;
-            }
-        }
+    if (Status st = ce.current->connections.disconnect(*ce.binder, *type.value(), s->name, self, id); st.failed()) {
+        raise(ce, st);
     }
 }
 
