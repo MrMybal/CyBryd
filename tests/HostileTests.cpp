@@ -15,9 +15,12 @@
 #include "cybryd/CyBryd.h"
 #include "cybryd/conformance/Fixtures.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -25,6 +28,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace cybryd;
@@ -461,6 +465,75 @@ CYBRYD_TEST(Hostile_UnloadedWhileAnotherThreadCalls) {
             CYBRYD_CHECK(lent(1).failed());
         }
     });
+}
+
+// Two threads, two languages, each script calling the other one through C++. With a lock per language each thread
+// held its own and waited for the other's, for ever.
+CYBRYD_TEST(Hostile_TwoLanguagesCallEachOther) {
+    std::vector<Language> list;
+    for (Language& lang : languages()) {
+        const auto same = [&](const Language& other) { return other.runtime == lang.runtime; };
+        if (std::none_of(list.begin(), list.end(), same)) {
+            list.push_back(std::move(lang));
+        }
+    }
+    for (usize i = 0; i + 1 < list.size(); ++i) {
+        const Language& second = list[i + 1];
+        Stage s(list[i], "hostile");
+        std::printf("     and %s\n", second.label.c_str());
+        CYBRYD_REQUIRE(s.ok);
+        auto runtime = second.make();
+        CYBRYD_REQUIRE(runtime.ok() && s.host.registerRuntime(std::move(runtime).value()).ok());
+        s.withoutTimeLimit();
+        std::ifstream file(second.file("hostile"), std::ios::binary);
+        std::ostringstream bytes;
+        bytes << file.rdbuf();
+        const std::string source = bytes.str();
+        cysigyr::ScriptLoadRequest r{};
+        r.virtualPath = "tests/hostile2";
+        r.payload = cysokl::ByteSpan(reinterpret_cast<const std::byte*>(source.data()), source.size());
+        r.kind = second.kind;
+        const auto other = s.host.loadScript(conformance::kFullProfile, r, second.runtime);
+        CYBRYD_REQUIRE(other.ok());
+        const std::array<cysigyr::HostScriptHandle, 2> scripts{s.load(), other.value()};
+        CYBRYD_REQUIRE(scripts[0].isValid());
+
+        static thread_local int me = -1; // which script this thread runs, -1 once it called the other one
+        std::array<std::atomic<bool>, 2> inside{};
+        std::array<std::atomic<i64>, 2> results{-1, -1};
+        std::atomic<int> done{0};
+        gAct = [&](i32 what) {
+            if (what != 1 || me < 0) {
+                return Status::success();
+            }
+            const int mine = std::exchange(me, -1);
+            inside[static_cast<usize>(mine)] = true;
+            for (int wait = 0; wait < 50 && !inside[static_cast<usize>(1 - mine)]; ++wait) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return asInt(s.invoke(scripts[static_cast<usize>(1 - mine)], "leave")) == 5
+                       ? Status::success()
+                       : Status(ErrorCode::Internal, "the other script failed");
+        };
+        std::array<std::thread, 2> threads;
+        for (int t = 0; t < 2; ++t) {
+            threads[static_cast<usize>(t)] = std::thread([&, t] {
+                me = t;
+                results[static_cast<usize>(t)] = asInt(s.invoke(scripts[static_cast<usize>(t)], "leave"));
+                ++done;
+            });
+        }
+        for (int wait = 0; wait < 1000 && done < 2; ++wait) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (done < 2) { // the threads cannot be joined
+            std::printf("  FAIL %s and %s wait for each other\n", s.language.label.c_str(), second.label.c_str());
+            std::_Exit(1);
+        }
+        threads[0].join();
+        threads[1].join();
+        CYBRYD_CHECK(results[0] == 5 && results[1] == 5);
+    }
 }
 
 // Unloaded together with its context (what a mod that removes itself does): the VM closes once the call is over.

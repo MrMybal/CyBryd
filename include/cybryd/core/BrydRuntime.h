@@ -13,6 +13,12 @@
 //   - the new version of a hot-reloaded script starts beside the old one, which goes once the new one is there: a
 //     version that fails to start changes nothing.
 //
+// Threads: scripts may be loaded, called and unloaded from any thread, and the functions they gave C++ called from any
+// thread. One script runs at a time per BrydHost, all languages together: every runtime runs its scripts under
+// BrydHost::scriptMutex, taken in attach(). With a lock per runtime, two scripts that call each other from two threads
+// would each hold their own and wait for the other's. A runtime of your own must do the same, and take no other lock
+// of its own first; a C++ function called by a script must not wait for a thread that needs a script.
+//
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #pragma once
 
@@ -20,9 +26,16 @@
 #include "cybryd/core/Compiler.h"
 #include "cybryd/core/Config.h"
 
+#include <memory>
+#include <mutex>
+
 namespace cybryd {
 
 class BrydHost;
+
+/// The lock scripts run under: recursive, for scripts call C++ which may call scripts again. Shared, for a call that
+/// waits for it may outlive the runtime, or the host.
+using ScriptMutex = std::shared_ptr<std::recursive_mutex>;
 
 class IBrydRuntime : public cysigyr::IScriptRuntime {
 public:
@@ -34,6 +47,9 @@ public:
     [[nodiscard]] virtual IScriptCompiler* compiler() noexcept { return nullptr; }
     /// The runtime's code generation target (declarations for editors), or nullptr.
     [[nodiscard]] virtual const ICodegenTarget* codegen() const noexcept { return nullptr; }
+    /// The host shuts down: aborts the calls stopped at a breakpoint (DebugAdapter::close) and stops no more. Called
+    /// on every runtime before the first IScriptRuntime::shutdown, without the script lock: a stopped call holds it.
+    virtual void closeDebugger() noexcept {}
 };
 
 } // namespace cybryd

@@ -447,7 +447,10 @@ class NativeRuntime final : public IBrydRuntime {
 public:
     ~NativeRuntime() override { shutdown(); }
 
-    void attach(BrydHost& host) noexcept override { host_ = &host; }
+    void attach(BrydHost& host) noexcept override {
+        host_ = &host;
+        mutex_ = host.scriptMutex();
+    }
 
     [[nodiscard]] std::string_view runtimeName() const noexcept override { return kNativeRuntimeName; }
     [[nodiscard]] std::string_view fileExtension() const noexcept override { return kNativeExtension; }
@@ -595,8 +598,7 @@ private:
     CallableTracker tracker_;
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
-    // Exports may call back into the runtime (callables, nested loads).
-    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>();
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); ///< the host's, once attached
     std::unordered_map<u64, std::unique_ptr<NativeScript>> scripts_;
     u64 nextHandle_ = 0;
 };

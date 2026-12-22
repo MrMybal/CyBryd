@@ -40,7 +40,8 @@
 // graphs are targets only for now: AngelScript's declarations need typed functions and `find` returns an untyped
 // one (its contexts get an `angelscript:api` note), and the others do not take functions from C++.
 //
-// Threading: publish, unpublish and calls are thread-safe. Destroy the Interop before the BrydHost.
+// Threading: publish, unpublish and calls are thread-safe; a call waits for the script lock of the host
+// (BrydHost::scriptMutex), like any call into a script. Destroy the Interop before the BrydHost.
 //
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #pragma once

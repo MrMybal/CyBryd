@@ -45,6 +45,13 @@ Library audit of 2026-12-22.
   the runtime's lock with a raw pointer to the script, read once the script was freed. A function given to C++ now holds
   a link looked up under the lock (new SDK header `cybryd/sdk/ScriptLink.h`, for runtimes of your own too): the call
   returns `InvalidState`, even when the runtime itself is gone meanwhile. Existing API and formats unchanged.
+- **B6 — fixed (every language): two scripts of different languages that call each other from two threads.** Each runtime
+  had a lock of its own, kept during the calls into C++: each thread held one and waited for the other. All the runtimes
+  of a `BrydHost` now run their scripts under one lock. New: `BrydHost::scriptMutex()`, which a runtime of your own must
+  use too, and `IBrydRuntime::closeDebugger()` (does nothing by default; the runtimes that stop at breakpoints
+  implement it), called before the runtimes shut down. Changed (behaviour): scripts of two languages of one host no
+  longer run at the same time on two threads, and a script stopped at a breakpoint makes the calls into every language
+  wait. Compiling C# no longer waits for running scripts. Runtime plugins must be rebuilt (new virtual function).
 
 ## 0.2.0 — 2026-12-16
 

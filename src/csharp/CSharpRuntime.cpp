@@ -222,7 +222,10 @@ public:
         detail::releaseManagedText(); // nothing of the language stays in the heap once it is gone
     }
 
-    void attach(BrydHost& host) noexcept override { host_ = &host; }
+    void attach(BrydHost& host) noexcept override {
+        host_ = &host;
+        mutex_ = host.scriptMutex();
+    }
     [[nodiscard]] IScriptCompiler* compiler() noexcept override { return compiler_.get(); }
     [[nodiscard]] const ICodegenTarget* codegen() const noexcept override { return &guestBindingsTarget(); }
 
@@ -361,7 +364,6 @@ public:
 
     [[nodiscard]] BrydHost& host() const noexcept { return *host_; }
     [[nodiscard]] CallableTracker& tracker() noexcept { return tracker_; }
-    [[nodiscard]] std::recursive_mutex& mutex() const noexcept { return *mutex_; }
 
     /// The bridge, starting .NET on first use; nullptr (and the reason in `why`) when it cannot start.
     const abi::ManagedApi* bridge(std::string* why = nullptr) {
@@ -570,7 +572,7 @@ private:
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
     std::atomic<u64> violations_{0};
-    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); // scripts call back into C++, which may call scripts again
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); ///< the host's, once attached
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextState>> contexts_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, state still held
@@ -1188,7 +1190,7 @@ public:
     }
 
     [[nodiscard]] Result<CompileOutput> compile(const CompileInput& input) override {
-        std::scoped_lock lock(runtime_.mutex());
+        // Not under the script lock: Roslyn may take seconds, it is thread-safe and touches no script.
         const abi::ManagedApi* api = runtime_.bridge();
         if (api == nullptr) {
             return Status(ErrorCode::Unavailable, ".NET is not available: the C# compiler cannot run");

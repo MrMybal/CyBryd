@@ -230,7 +230,10 @@ public:
         }
     }
 
-    void attach(BrydHost& host) noexcept override { host_ = &host; }
+    void attach(BrydHost& host) noexcept override {
+        host_ = &host;
+        mutex_ = host.scriptMutex();
+    }
     [[nodiscard]] IScriptCompiler* compiler() noexcept override { return compiler_.get(); }
     [[nodiscard]] const ICodegenTarget* codegen() const noexcept override { return &pythonStubsTarget(); }
 
@@ -783,7 +786,7 @@ private:
     CallableTracker tracker_;
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
-    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); // scripts call back into C++, which may call scripts again
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); ///< the host's, once attached
     bool started_ = false;
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextState>> contexts_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;

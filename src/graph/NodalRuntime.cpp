@@ -343,9 +343,11 @@ public:
 
     void attach(BrydHost& host) noexcept override {
         host_ = &host;
+        mutex_ = host.scriptMutex();
         compiler_ = createGraphCompiler(host);
         link_.emplace(mutex_, *this);
     }
+    void closeDebugger() noexcept override { debug_.close(); }
     [[nodiscard]] IScriptCompiler* compiler() noexcept override { return compiler_.get(); }
     [[nodiscard]] const ICodegenTarget* codegen() const noexcept override { return &paletteTarget(); }
 
@@ -1218,8 +1220,7 @@ private:
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
     std::atomic<u64> violations_{0};
-    // Graphs call C++, which may call back (callables, nested loads).
-    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>();
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); ///< the host's, once attached
     std::optional<ScriptLink<NodalRuntime>> link_; ///< how the functions graphs gave C++ reach the runtime
     std::unordered_map<u64, std::unique_ptr<GraphScript>> scripts_;
     u64 nextHandle_ = 0;

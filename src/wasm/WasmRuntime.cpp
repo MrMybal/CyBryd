@@ -303,7 +303,10 @@ public:
     WasmRuntime(TablesLease tables, std::unique_ptr<IWasmEngine> engine, const WasmRuntimeOptions& options);
     ~WasmRuntime() override { shutdown(); }
 
-    void attach(BrydHost& host) noexcept override { host_ = &host; }
+    void attach(BrydHost& host) noexcept override {
+        host_ = &host;
+        mutex_ = host.scriptMutex();
+    }
     [[nodiscard]] IScriptCompiler* compiler() noexcept override { return compiler_.get(); }
     [[nodiscard]] const ICodegenTarget* codegen() const noexcept override { return &guestBindingsTarget(); }
 
@@ -644,7 +647,7 @@ private:
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
     std::atomic<u64> violations_{0};
-    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); // guests call back into C++, which may call guests again
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); ///< the host's, once attached
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextState>> contexts_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, state still held

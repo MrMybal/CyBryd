@@ -16,6 +16,7 @@
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #pragma once
 
+#include "cybryd/core/BrydRuntime.h"
 #include "cybryd/core/Config.h"
 
 #include <memory>
@@ -23,10 +24,6 @@
 #include <utility>
 
 namespace cybryd {
-
-/// The lock scripts run under: recursive, for scripts call C++ which may call scripts again. Shared, for a call that
-/// waits for it may outlive the runtime.
-using ScriptMutex = std::shared_ptr<std::recursive_mutex>;
 
 /// A member of what the functions belong to (a version of a script, a runtime). Destroy it under the lock.
 template <typename Owner>

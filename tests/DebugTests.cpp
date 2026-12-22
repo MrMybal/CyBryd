@@ -17,6 +17,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -297,6 +298,32 @@ std::string evaluate(cysigyr::IScriptRuntime& rt, cysigyr::ScriptThreadId thread
 }
 
 } // namespace
+
+// --- Every runtime --------------------------------------------------------------------------------------------------
+
+// The host shuts down while a script is stopped at a breakpoint, whichever runtime goes first: the stopped call holds
+// the script lock of all of them. It is aborted.
+CYBRYD_TEST(Debug_ShutdownWhileStopped) {
+    if constexpr (!kLuau || !kAngelScript) {
+        return;
+    }
+    for (const bool luau : {true, false}) {
+        DebugHost f;
+        CYBRYD_REQUIRE(f.ok);
+        const std::string_view path = luau ? kLuauPath : kAsPath;
+        const auto h = f.load(path, luau ? kLuauSource : kAsSource, luau ? "luau" : "angelscript");
+        CYBRYD_REQUIRE(h.ok());
+        CYBRYD_REQUIRE(f.breakAt(path, {8}).size() == 1);
+        Background call(f, [&] { return f.invoke(h.value(), "run", {Variant(i64{4})}); });
+        CYBRYD_REQUIRE(f.hook.wait().has_value());
+        auto shutdown = std::async(std::launch::async, [&] { f.host.shutdown(); });
+        if (shutdown.wait_for(10s) != std::future_status::ready) {
+            std::printf("  FAIL the shutdown waits for the stopped %s script\n", luau ? "Luau" : "AngelScript");
+            std::_Exit(1); // its thread cannot be joined
+        }
+        CYBRYD_CHECK(call.get().failed());
+    }
+}
 
 // --- Luau -----------------------------------------------------------------------------------------------------------
 

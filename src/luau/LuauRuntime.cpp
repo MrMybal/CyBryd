@@ -215,7 +215,11 @@ public:
     explicit LuauRuntime(const LuauRuntimeOptions& options) : options_(options), debug_(options.runtimeName), trace_(options.runtimeName) {}
     ~LuauRuntime() override { shutdown(); }
 
-    void attach(BrydHost& host) noexcept override { host_ = &host; }
+    void attach(BrydHost& host) noexcept override {
+        host_ = &host;
+        mutex_ = host.scriptMutex();
+    }
+    void closeDebugger() noexcept override { debug_.close(); }
     [[nodiscard]] IScriptCompiler* compiler() noexcept override { return compiler_.get(); }
     [[nodiscard]] const ICodegenTarget* codegen() const noexcept override { return &definitionsTarget(); }
 
@@ -711,7 +715,7 @@ private:
     std::atomic<cysigyr::IScriptDebugHook*> hook_{nullptr};
     std::atomic<u64> invocations_{0};
     std::atomic<u64> violations_{0};
-    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); // scripts call back into C++, which may call scripts again
+    ScriptMutex mutex_ = std::make_shared<std::recursive_mutex>(); ///< the host's, once attached
     std::unordered_map<ScriptContextId, std::unique_ptr<ContextVm>> vms_;
     std::unordered_map<ScriptContextId, cysigyr::ScriptLimits> limits_;
     std::vector<ScriptContextId> released_; ///< contexts whose limits were cleared, VM still open

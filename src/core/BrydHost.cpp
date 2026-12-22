@@ -33,6 +33,16 @@ void BrydHost::shutdown() noexcept {
     if (registry_ == nullptr) {
         return;
     }
+    // Calls stopped at a breakpoint hold the script lock, which the first runtime to shut down waits for: end them all.
+    std::vector<IBrydRuntime*> runtimes;
+    for (const std::string& name : runtimeNames()) {
+        if (IBrydRuntime* runtime = findRuntime(name)) {
+            runtimes.push_back(runtime);
+        }
+    }
+    for (IBrydRuntime* runtime : runtimes) {
+        runtime->closeDebugger();
+    }
     // Runtimes first: closing their VMs releases the handles they hold.
     scriptHost_.shutdown();
     {

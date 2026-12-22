@@ -186,6 +186,7 @@ public:
     void attach(BrydHost& host) noexcept override { inner_->attach(host); }
     [[nodiscard]] IScriptCompiler* compiler() noexcept override { return inner_->compiler(); }
     [[nodiscard]] const ICodegenTarget* codegen() const noexcept override { return inner_->codegen(); }
+    void closeDebugger() noexcept override { inner_->closeDebugger(); }
 
     [[nodiscard]] std::string_view runtimeName() const noexcept override { return inner_->runtimeName(); }
     [[nodiscard]] std::string_view fileExtension() const noexcept override { return inner_->fileExtension(); }
