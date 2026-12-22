@@ -900,6 +900,14 @@ d_m3Op  (MemSize)
 }
 
 
+// CyBryd patch: tells the host how many bytes an instruction goes through, it may stop there.
+# if d_m3CyBrydLoopYield
+M3Result cybryd_wasm3_charge (u64 i_bytes);
+#   define d_m3Charge(BYTES) if ((BYTES) >= 4096) { m3ret_t possible_trap = cybryd_wasm3_charge (BYTES); if (M3_UNLIKELY(possible_trap)) return possible_trap; }
+# else
+#   define d_m3Charge(BYTES)
+# endif
+
 d_m3Op  (MemGrow)
 {
     IM3Runtime runtime          = m3MemRuntime(_mem);
@@ -912,6 +920,7 @@ d_m3Op  (MemGrow)
         if (M3_LIKELY(numPagesToGrow))
         {
             u32 requiredPages = memory->numPages + numPagesToGrow;
+            d_m3Charge ((u64) memory->numPages << 16)
 
             M3Result r = ResizeMemory (runtime, requiredPages);
             if (r)
@@ -942,6 +951,7 @@ d_m3Op  (MemCopy)
             u8 * dst = m3MemData (_mem) + destination;
             u8 * src = m3MemData (_mem) + source;
             memmove (dst, src, size);
+            d_m3Charge (size)
 
             nextOp ();
         }
@@ -961,6 +971,7 @@ d_m3Op  (MemFill)
     {
         u8 * mem8 = m3MemData (_mem) + destination;
         memset (mem8, (u8) byte, size);
+        d_m3Charge (size)
         nextOp ();
     }
     else d_outOfBoundsMemOp (destination, size);
@@ -982,6 +993,7 @@ d_m3Op  (MemInit)
         if (M3_LIKELY(source + size <= available))
         {
             memcpy (m3MemData (_mem) + destination, segment->data + source, size);
+            d_m3Charge (size)
             nextOp ();
         }
         else d_outOfBoundsMemOp (source, size);

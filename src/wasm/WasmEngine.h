@@ -12,6 +12,7 @@
 #include "WasmBinary.h"
 
 #include "cybryd/core/Config.h"
+#include "cybryd/sdk/BudgetClock.h"
 
 #include <chrono>
 #include <memory>
@@ -45,7 +46,6 @@ enum class EngineFeatures : u32 {
     None = 0,
     InstructionBudget = 1u << 0, ///< setLimits' instruction budget is enforced.
     MemoryLimit = 1u << 1,       ///< InstanceConfig::maxMemoryBytes is enforced.
-    Deadline = 1u << 2,          ///< setLimits' deadline is checked inside guest code, not only at host calls.
     Interpreter = 1u << 3,
     Jit = 1u << 4,
 };
@@ -73,7 +73,7 @@ public:
     [[nodiscard]] virtual std::optional<u32> stackPointer() noexcept = 0;
     virtual void setStackPointer(u32 value) noexcept = 0;
     /// Limits of the calls from now on, shared by nested calls: instructions (0 = unlimited) and a deadline
-    /// (time_point::max() = none; checked inside guest code only with EngineFeatures::Deadline).
+    /// (time_point::max() = none), both checked while the guest runs, host call or not.
     virtual void setLimits(u64 instructions, Clock::time_point deadline) noexcept = 0;
 };
 

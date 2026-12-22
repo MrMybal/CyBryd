@@ -645,6 +645,39 @@ CYBRYD_TEST(Hostile_CannotEscapeTheLimits) {
     });
 }
 
+// WebAssembly has no library: what a module does without calling the host is out of sight of every host function.
+CYBRYD_TEST(Hostile_ModulesRunUnderTheLimits) {
+    forEachLanguage("hostile", [](Stage& s) {
+        if (s.language.extension != ".wasm") {
+            return;
+        }
+        static constexpr std::array<const char*, 7> names{"loop", "recursion", "fill", "copy", "fills in a row", "grow", "nested"};
+        for (usize how = 0; how < names.size(); ++how) {
+            for (const bool timed : {true, false}) {
+                const cysigyr::HostScriptHandle h = s.load(); // memory that has grown stays so
+                CYBRYD_REQUIRE(h.isValid());
+                cysigyr::ScriptLimits limits = cysigyr::ScriptLimits::trustedGameplay();
+                limits.maxExecutionTimeUs = timed ? 50'000 : 0;
+                limits.maxInstructions = timed ? 0 : 10'000'000;
+                s.host.scriptHost().setContextLimits(s.host.contextOf(conformance::kFullProfile).value(), limits);
+                const Watchdog watchdog(s.language.label + " " + names[how] + (timed ? ", timed" : ", counted"));
+                Counter c{};
+                const auto start = std::chrono::steady_clock::now();
+                const Result<Variant> r =
+                    s.invoke(h, "attackWith", {Variant(static_cast<i64>(how)), Variant::fromPtr(&c)});
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - start).count();
+                std::printf("  %s, %s: %lld ms\n", names[how], timed ? "timed" : "counted", static_cast<long long>(ms));
+                CYBRYD_CHECK((r.failed() && r.status().code() == ErrorCode::Timeout) || how == 4 || how == 5);
+                CYBRYD_CHECK(ms < 5000);
+                CYBRYD_CHECK(asInt(s.invoke(h, "fine")) == 7);
+                s.host.objects().onObjectDestroying(&c);
+                CYBRYD_CHECK(s.host.scriptHost().unloadScript(h).ok());
+            }
+        }
+    });
+}
+
 // The standard library of a language, and what CyBryd adds to it, given arguments they cannot use: dates that do not
 // exist, formats that mean nothing, sizes and addresses out of range. Each call works or fails; the C library of
 // Windows ends the process for some of them.

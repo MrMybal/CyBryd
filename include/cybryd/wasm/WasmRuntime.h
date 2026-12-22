@@ -29,8 +29,11 @@
 //
 // Limits (ScriptLimits of the context)
 //   maxInstructions     wamr: counted per instruction; wasmtime: fuel (about one unit per instruction); wasm3:
-//                       counted at calls and loop iterations (approximate).
-//   maxExecutionTimeUs  checked at every host call, and by wasm3 at calls and loop iterations.
+//                       counted at calls and loop iterations (approximate). Filling or copying a block of memory
+//                       counts for its size.
+//   maxExecutionTimeUs  checked at every host call and while the module runs, whatever it does: wamr reads the clock
+//                       every so many instructions, wasm3 at calls and loop iterations, wasmtime has a thread that
+//                       interrupts the compiled code (started by the first call that has a time limit).
 //   maxMemoryBytes      exact: linear memory cannot grow past it (rounded down to 64 KiB pages).
 //   maxCallDepth        not enforced: the engine's own stack limit (WasmRuntimeOptions::stackBytes) traps instead.
 //   allowFileIo, allowNetwork, allowNativeFfi: no WASI, nothing to open.

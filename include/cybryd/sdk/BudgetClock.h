@@ -22,8 +22,12 @@ public:
     explicit BudgetClock(u32 most = 128) noexcept : most_(std::max(most, 1u)), every_(first()), left_(every_) {}
 
     void start(u64 limitUs) noexcept {
-        last_ = Clock::now();
-        deadline_ = last_ + std::chrono::microseconds(limitUs);
+        const Clock::time_point now = Clock::now();
+        start(now, now + std::chrono::microseconds(limitUs));
+    }
+    void start(Clock::time_point now, Clock::time_point deadline) noexcept {
+        last_ = now;
+        deadline_ = deadline;
         every_ = std::min(every_, first());
         left_ = every_;
     }

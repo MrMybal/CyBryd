@@ -10,10 +10,12 @@ CyBryd builds it from `cmake/CyBrydWasm.cmake` as one static library. The yield 
 `cybryd_wasm3_yield` on every source but `m3_core.c` (which keeps Wasm3's empty default): CyBryd's adapter
 (`src/wasm/Wasm3Engine.cpp`) defines it to count the instruction budget and check the deadline.
 
-Local change (marked `CyBryd patch` in the source, active with `d_m3CyBrydLoopYield=1`):
+Local changes (marked `CyBryd patch` in the source, active with `d_m3CyBrydLoopYield=1`):
 
 - `source/m3_exec.h`: `ContinueLoop` and `ContinueLoopIf` call the yield hook. Upstream only calls it at function
   calls, so a loop without calls could not be stopped by a budget or a deadline.
+- `source/m3_exec.h`: `MemCopy`, `MemFill`, `MemInit` and `MemGrow` tell the host the bytes they go through
+  (`cybryd_wasm3_charge`, defined by the adapter), which count against the limits.
 
 CyBryd does not use Wasm3's `memoryLimit` (it caps the allocation but still reports the growth to the module); the
 adapter lowers the memory's maximum page count instead, so `memory.grow` past the limit returns -1.

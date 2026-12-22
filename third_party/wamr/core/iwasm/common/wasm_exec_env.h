@@ -90,6 +90,9 @@ typedef struct WASMExecEnv {
 #if WASM_ENABLE_INSTRUCTION_METERING != 0
     /* instructions to execute */
     int instructions_to_execute;
+    /* CyBryd patch: see wasm_runtime_set_instruction_refill */
+    int (*instruction_refill)(struct WASMExecEnv *exec_env, void *user_data);
+    void *instruction_refill_data;
 #endif
 
 #if WASM_ENABLE_FAST_JIT != 0

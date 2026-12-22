@@ -1877,6 +1877,22 @@ wasm_runtime_set_instruction_count_limit(wasm_exec_env_t exec_env,
                                          int instruction_count);
 
 /**
+ * CyBryd patch: set what gives an execution environment more instructions once
+ * its count (see wasm_runtime_set_instruction_count_limit) reaches 0. It
+ * returns the number of instructions to go on for, -1 for no limit any more, or
+ * 0 to end the execution as without it.
+ *
+ * @param exec_env the execution environment
+ * @param refill the function, NULL for none
+ * @param user_data given back to the function
+ */
+WASM_RUNTIME_API_EXTERN void
+wasm_runtime_set_instruction_refill(wasm_exec_env_t exec_env,
+                                    int (*refill)(wasm_exec_env_t exec_env,
+                                                  void *user_data),
+                                    void *user_data);
+
+/**
  * Dump runtime memory consumption, including:
  *     Exec env memory consumption
  *     WASM module memory consumption

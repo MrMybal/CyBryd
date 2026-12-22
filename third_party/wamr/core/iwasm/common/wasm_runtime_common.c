@@ -2435,6 +2435,17 @@ wasm_runtime_set_instruction_count_limit(WASMExecEnv *exec_env,
 {
     exec_env->instructions_to_execute = instructions_to_execute;
 }
+
+/* CyBryd patch */
+void
+wasm_runtime_set_instruction_refill(WASMExecEnv *exec_env,
+                                    int (*refill)(WASMExecEnv *exec_env,
+                                                  void *user_data),
+                                    void *user_data)
+{
+    exec_env->instruction_refill = refill;
+    exec_env->instruction_refill_data = user_data;
+}
 #endif
 
 WASMFuncType *

@@ -137,6 +137,15 @@ Library audit of 2026-12-22.
   versions that are loaded and unloaded. With the tests of B2 to B15 it covers a script that unloads itself, the
   connection of another script, a forged handle, 10,000 errors in a row and patterns that never end. It runs with every
   build, under AddressSanitizer with `CYBRYD_SANITIZE_ADDRESS`. No change of the library.
+- **A2 — `maxExecutionTimeUs` is a real limit in WebAssembly, with every engine.** WAMR (the default engine) and Wasmtime
+  looked at the clock at host calls only: a module that called nothing went on for as long as its instructions lasted,
+  for ever when only its time was limited. WAMR now reads the clock every so many instructions, and Wasmtime's code is
+  interrupted by a thread of the engine, which starts with the first call that has a time limit. Filling, copying or
+  growing the memory counts for its size, with Wasm3 too. Measured: 50 to 75 ms for a limit of 50 ms, in every case
+  tried. Changed (result): a module over its time gets `Timeout` where it went on; `maxInstructions` holds for a whole
+  call with WAMR, where each function of the module that the host called back had the whole budget again, and may be
+  over 2^31. Speed: unchanged for WAMR and Wasm3; a tight loop is slower with Wasmtime (70 ms instead of 50 for 500
+  million instructions), the rest is not.
 
 ## 0.2.0 — 2026-12-16
 

@@ -6,6 +6,10 @@
 // store, whose data is the instance. A host callback runs with the caller's context: nested calls into the guest and
 // memory access made while it runs use that context, as Wasmtime requires.
 //
+// Fuel cannot tell the time: the time limit is an "epoch", a number that compiled code compares at each loop turn and
+// call. A thread of the engine (Alarm) changes it when the deadline of a call in progress comes; each store that sees it
+// change reads the clock and stops, or goes on.
+//
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "WasmEngine.h"
 
@@ -13,9 +17,14 @@
 
 #include <algorithm>
 #include <array>
+#include <condition_variable>
 #include <cstring>
+#include <exception>
 #include <limits>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -129,9 +138,78 @@ public:
     wasmtime_module_t* module = nullptr;
 };
 
+/// Moves the epoch of the engine on when the deadline of a call in progress comes. Its thread starts with the first
+/// call that has a deadline, and sleeps until the next one.
+class Alarm {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    ~Alarm() {
+        if (thread_.joinable()) {
+            {
+                std::scoped_lock lock(mutex_);
+                over_ = true;
+            }
+            wake_.notify_one();
+            thread_.join();
+        }
+    }
+
+    void setEngine(wasm_engine_t* engine) noexcept { engine_ = engine; }
+
+    void add(Clock::time_point deadline) {
+        bool sooner = false;
+        {
+            std::scoped_lock lock(mutex_);
+            deadlines_.push_back(deadline);
+            sooner = deadline < next_;
+            if (!thread_.joinable()) {
+                thread_ = std::thread([this] { run(); });
+            }
+        }
+        if (sooner) {
+            wake_.notify_one();
+        }
+    }
+    /// The thread is not woken for it: it finds out at the deadline.
+    void remove(Clock::time_point deadline) noexcept {
+        std::scoped_lock lock(mutex_);
+        if (const auto it = std::find(deadlines_.begin(), deadlines_.end(), deadline); it != deadlines_.end()) {
+            deadlines_.erase(it);
+        }
+    }
+
+private:
+    void run() noexcept {
+        std::unique_lock lock(mutex_);
+        while (!over_) {
+            const Clock::time_point now = Clock::now();
+            if (std::erase_if(deadlines_, [now](Clock::time_point t) { return t <= now; }) != 0) {
+                wasmtime_engine_increment_epoch(engine_);
+            }
+            const auto first = std::min_element(deadlines_.begin(), deadlines_.end());
+            next_ = first != deadlines_.end() ? *first : Clock::time_point::max();
+            if (first != deadlines_.end()) {
+                wake_.wait_until(lock, next_);
+            } else {
+                wake_.wait(lock);
+            }
+        }
+    }
+
+    wasm_engine_t* engine_ = nullptr;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::vector<Clock::time_point> deadlines_; ///< of the calls in progress
+    Clock::time_point next_ = Clock::time_point::max(); ///< what the thread sleeps until
+    bool over_ = false;
+    std::thread thread_;
+};
+
 class WasmtimeInstance final : public IWasmInstance {
 public:
-    WasmtimeInstance(std::shared_ptr<WasmtimeModule> module, void* user) : module_(std::move(module)), user_(user) {}
+    WasmtimeInstance(std::shared_ptr<WasmtimeModule> module, void* user, Alarm& alarm)
+        : module_(std::move(module)), user_(user), alarm_(&alarm) {}
     ~WasmtimeInstance() override {
         if (store_ != nullptr) {
             wasmtime_store_delete(store_);
@@ -146,6 +224,7 @@ public:
             return Status(ErrorCode::OutOfMemory, "Could not create a Wasmtime store");
         }
         context_ = wasmtime_store_context(store_);
+        wasmtime_store_epoch_deadline_callback(store_, &epochChanged, this, nullptr);
         const int64_t memoryLimit = config.maxMemoryBytes == 0
                                         ? -1
                                         : static_cast<int64_t>(std::min<u64>(config.maxMemoryBytes,
@@ -216,13 +295,30 @@ public:
                 trap = errorText(e);
                 return Status(ErrorCode::Internal, "Could not set the Wasmtime fuel");
             }
+            timeUp_ = false;
+            wasmtime_context_set_epoch_deadline(context_, 1);
+        }
+        const bool alarmed = depth_ == 0 && deadline_ != Clock::time_point::max();
+        const Clock::time_point deadline = deadline_;
+        if (alarmed) {
+            try {
+                alarm_->add(deadline);
+            } catch (const std::exception&) {
+                return Status(ErrorCode::Internal, "Could not start the thread of the time limit");
+            }
         }
         ++depth_;
         wasm_trap_t* t = nullptr;
         wasmtime_error_t* e = wasmtime_func_call(context_, fn, in.data(), args.size(), out.data(), results.size(), &t);
         --depth_;
+        if (alarmed) {
+            alarm_->remove(deadline);
+        }
         if (e != nullptr) {
             trap = errorText(e);
+            if (timeUp_) {
+                return Status(ErrorCode::Timeout, "Time exhausted");
+            }
             return Status(ErrorCode::Internal, "Wasm trap");
         }
         if (t != nullptr) {
@@ -258,7 +354,10 @@ public:
         }
     }
 
-    void setLimits(u64 instructions, Clock::time_point) noexcept override { budget_ = instructions; }
+    void setLimits(u64 instructions, Clock::time_point deadline) noexcept override {
+        budget_ = instructions;
+        deadline_ = deadline;
+    }
 
     /// Runs a host function of this instance with the caller's context.
     wasm_trap_t* hostCall(const HostFunction& f, wasmtime_caller_t* caller, const wasmtime_val_t* args, usize nargs,
@@ -286,6 +385,19 @@ public:
     }
 
 private:
+    /// The epoch moved on, maybe for another instance.
+    static wasmtime_error_t* epochChanged(const wasmtime_context_t*, void* data, uint64_t* delta,
+                                          wasmtime_update_deadline_kind_t* kind) {
+        auto* self = static_cast<WasmtimeInstance*>(data);
+        if (Clock::now() >= self->deadline_) {
+            self->timeUp_ = true;
+            return wasmtime_error_new("execution time exceeded");
+        }
+        *delta = 1;
+        *kind = WASMTIME_UPDATE_DEADLINE_CONTINUE;
+        return nullptr;
+    }
+
     const wasmtime_func_t* function(std::string_view name) {
         const std::string key(name);
         if (const auto it = functions_.find(key); it != functions_.end()) {
@@ -313,7 +425,10 @@ private:
     wasmtime_global_t stackPointer_{};
     bool hasStackPointer_ = false;
     std::unordered_map<std::string, wasmtime_func_t> functions_;
+    Alarm* alarm_;
     u64 budget_ = 0;
+    Clock::time_point deadline_ = Clock::time_point::max();
+    bool timeUp_ = false;
     u32 depth_ = 0;
 };
 
@@ -331,6 +446,7 @@ wasm_trap_t* hostCallback(void* env, wasmtime_caller_t* caller, const wasmtime_v
 class WasmtimeEngine final : public IWasmEngine {
 public:
     ~WasmtimeEngine() override {
+        alarm_.reset(); // before the engine it uses
         if (linker_ != nullptr) {
             wasmtime_linker_delete(linker_);
         }
@@ -345,6 +461,7 @@ public:
             return Status(ErrorCode::OutOfMemory, "Could not create a Wasmtime configuration");
         }
         wasmtime_config_consume_fuel_set(config, true);
+        wasmtime_config_epoch_interruption_set(config, true);
 #if CYBRYD_WASMTIME_UNDER_ASAN
         // AddressSanitizer's exception handler runs before Wasmtime's and ends the process on the access violations
         // Wasmtime uses as traps (guard pages): explicit bounds checks instead.
@@ -355,6 +472,8 @@ public:
             error = "wasm_engine_new_with_config failed";
             return Status(ErrorCode::Internal, "Could not create the Wasmtime engine");
         }
+        alarm_.emplace();
+        alarm_->setEngine(engine_);
         linker_ = wasmtime_linker_new(engine_);
         for (const HostFunction& f : imports) {
             wasm_functype_t* type = functypeOf(f.type);
@@ -389,7 +508,7 @@ public:
                                                                      const InstanceConfig& config,
                                                                      std::string& error) override {
         auto instance =
-            std::make_unique<WasmtimeInstance>(std::static_pointer_cast<WasmtimeModule>(module), config.user);
+            std::make_unique<WasmtimeInstance>(std::static_pointer_cast<WasmtimeModule>(module), config.user, *alarm_);
         CY_TRY(instance->create(engine_, linker_, config, error));
         return std::unique_ptr<IWasmInstance>(std::move(instance));
     }
@@ -397,6 +516,7 @@ public:
 private:
     wasm_engine_t* engine_ = nullptr;
     wasmtime_linker_t* linker_ = nullptr;
+    std::optional<Alarm> alarm_;
 };
 
 } // namespace

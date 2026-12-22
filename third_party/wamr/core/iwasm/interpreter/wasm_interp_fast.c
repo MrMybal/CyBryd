@@ -90,16 +90,54 @@ typedef float64 CellType_F64;
     } while (0)
 
 #if WASM_ENABLE_INSTRUCTION_METERING != 0
-#define CHECK_INSTRUCTION_LIMIT()                                 \
-    if (instructions_left == 0) {                                 \
-        wasm_set_exception(module, "instruction limit exceeded"); \
-        goto got_exception;                                       \
-    }                                                             \
-    else if (instructions_left > 0)                               \
-        instructions_left--;
+#if defined(_MSC_VER) && !defined(__clang__)
+#define CYBRYD_NOINLINE __declspec(noinline)
+#else
+#define CYBRYD_NOINLINE __attribute__((noinline))
+#endif
+
+/* CyBryd patch: asks the host for more instructions before it gives up */
+static CYBRYD_NOINLINE int
+refill_instructions(WASMExecEnv *exec_env)
+{
+    return exec_env->instruction_refill ? exec_env->instruction_refill(
+               exec_env, exec_env->instruction_refill_data)
+                                        : 0;
+}
+
+#define CHECK_INSTRUCTION_LIMIT()                                     \
+    if (instructions_left >= 0) {                                     \
+        if (instructions_left == 0                                    \
+            && (instructions_left = refill_instructions(exec_env))    \
+                   == 0) {                                            \
+            wasm_set_exception(module, "instruction limit exceeded"); \
+            goto got_exception;                                       \
+        }                                                             \
+        instructions_left -= instructions_left > 0;                   \
+    }
+
+/* CyBryd patch: an instruction that goes through a block of memory counts for
+   its size, it was one instruction whatever the size */
+static CYBRYD_NOINLINE int
+charge_instructions(WASMExecEnv *exec_env, int left, uint32 count)
+{
+    while (left > 0 && count >= (uint32)left) {
+        count -= (uint32)left;
+        left = refill_instructions(exec_env);
+    }
+    return left > 0 ? left - (int)count : left;
+}
+
+#define CHARGE_BYTES(bytes)                                               \
+    do {                                                                  \
+        if ((bytes) >= 256 && instructions_left > 0)                      \
+            instructions_left = charge_instructions(                      \
+                exec_env, instructions_left, (uint32)((bytes) / 64));     \
+    } while (0)
 
 #else
 #define CHECK_INSTRUCTION_LIMIT() (void)0
+#define CHARGE_BYTES(bytes) (void)0
 #endif
 
 static inline uint32
@@ -3992,6 +4030,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 addr1 = GET_OFFSET();
                 addr_ret = GET_OFFSET();
                 delta = (uint32)frame_lp[addr1];
+                CHARGE_BYTES(linear_mem_size); /* it may move */
 
                 /* TODO: multi-memory wasm_enlarge_memory_with_idx() */
                 if (!wasm_enlarge_memory(module, delta)) {
@@ -5192,6 +5231,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
                         bh_memcpy_s(maddr, (uint32)(linear_mem_size - addr),
                                     data + offset, (uint32)bytes);
+                        CHARGE_BYTES(bytes);
                         break;
                     }
                     case WASM_OP_DATA_DROP:
@@ -5258,6 +5298,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         if (len && mdst != msrc) {
                             /* allowing the destination and source to overlap */
                             memmove(mdst, msrc, len);
+                            CHARGE_BYTES(len);
                         }
                         break;
                     }
@@ -5291,6 +5332,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #endif
 
                         memset(mdst, fill_val, len);
+                        CHARGE_BYTES(len);
                         break;
                     }
 #endif /* WASM_ENABLE_BULK_MEMORY */
@@ -5346,6 +5388,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #if WASM_ENABLE_GC != 0
                         SYNC_ALL_TO_FRAME();
 #endif
+                        CHARGE_BYTES((uint64)n * 8);
                         for (i = 0; i < n; i++) {
                             /* UINT32_MAX indicates that it is a null ref */
                             bh_assert(init_values[i].init_expr_type
@@ -5414,6 +5457,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                         /* if s >= d, copy from front to back */
                         /* if s < d, copy from back to front */
                         /* merge all together */
+                        CHARGE_BYTES((uint64)n * 8);
                         bh_memmove_s((uint8 *)dst_tbl_inst
                                          + offsetof(WASMTableInstance, elems)
                                          + d * sizeof(table_elem_type_t),
@@ -5449,6 +5493,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                             PUSH_I32(-1);
                         }
                         else {
+                            CHARGE_BYTES((uint64)n * 8);
                             PUSH_I32(orig_tbl_sz);
                         }
 
@@ -5493,6 +5538,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                             goto got_exception;
                         }
 
+                        CHARGE_BYTES((uint64)n * 8);
                         for (; n != 0; i++, n--) {
                             tbl_inst->elems[i] = fill_val;
                         }
@@ -7676,8 +7722,16 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
             else
 #endif
             {
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+                /* CyBryd patch: what the native function calls in the module
+                   shares the count, each call had one of its own */
+                exec_env->instructions_to_execute = instructions_left;
+#endif
                 wasm_interp_call_func_native(module, exec_env, cur_func,
                                              prev_frame);
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+                instructions_left = exec_env->instructions_to_execute;
+#endif
             }
 
 #if WASM_ENABLE_TAIL_CALL != 0 || WASM_ENABLE_GC != 0
@@ -7790,9 +7844,13 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
         FREE_FRAME(exec_env, frame);
         wasm_exec_env_set_cur_frame(exec_env, (WASMRuntimeFrame *)prev_frame);
 
-        if (!prev_frame->ip)
+        if (!prev_frame->ip) {
             /* Called from native. */
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+            exec_env->instructions_to_execute = instructions_left;
+#endif
             return;
+        }
 
         RECOVER_CONTEXT(prev_frame);
 #if WASM_ENABLE_GC != 0
@@ -7818,6 +7876,9 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
     got_exception:
         SYNC_ALL_TO_FRAME();
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+        exec_env->instructions_to_execute = instructions_left;
+#endif
         return;
 
 #if WASM_ENABLE_LABELS_AS_VALUES == 0

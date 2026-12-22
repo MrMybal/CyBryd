@@ -131,4 +131,47 @@ CY_EXPORT("misuse") int64_t misuse(int64_t n) {
     return 1;
 }
 
+/* Never ends by itself, or not before long. No call into the host, but for "nested". */
+static volatile uint32_t sink;
+
+static uint32_t deep(uint32_t n) { return n < 2 ? n : deep(n - 1) + deep(n - 2) + sink; }
+
+static uint32_t large(void) { /* at least 48 MiB, asked once */
+    if (__builtin_wasm_memory_size(0) < 800) {
+        (void)__builtin_wasm_memory_grow(0, 800);
+    }
+    return (uint32_t)(__builtin_wasm_memory_size(0) - 40) << 16;
+}
+
+#define FILL __builtin_memset((void*)(40u << 16), (int)sink, bytes);
+#define FILLS_8 FILL FILL FILL FILL FILL FILL FILL FILL
+#define FILLS_64 FILLS_8 FILLS_8 FILLS_8 FILLS_8 FILLS_8 FILLS_8 FILLS_8 FILLS_8
+#define FILLS_512 FILLS_64 FILLS_64 FILLS_64 FILLS_64 FILLS_64 FILLS_64 FILLS_64 FILLS_64
+
+static void again(void* ctx) {
+    (void)ctx;
+    for (uint32_t i = 0; i < 100000; ++i) {
+        ++sink;
+    }
+    cy_return_value(cy_int(1));
+}
+
+CY_EXPORT("attackWith") int64_t attackWith(int64_t how, cy_object c) {
+    uint32_t bytes;
+    switch (how) {
+    case 0: for (;;) { ++sink; }
+    case 1: return deep(60);
+    case 2: for (bytes = large();;) { FILL }
+    case 3: for (bytes = large() / 2;;) { __builtin_memcpy((void*)(40u << 16), (void*)((40u << 16) + bytes), bytes); }
+    case 4: bytes = large(); FILLS_512 FILLS_512 return 1;
+    case 5: while (__builtin_wasm_memory_grow(0, 1) != (__SIZE_TYPE__)-1) { } return 1;
+    case 6: /* each turn is a call of its own from the host */
+        store(c, again);
+        for (;;) {
+            (void)cy_call(cy_method(cy_type("Counter"), "fire"), c, 0, 0);
+        }
+    default: return -1;
+    }
+}
+
 CY_EXPORT("fine") int32_t fine(void) { return 7; }

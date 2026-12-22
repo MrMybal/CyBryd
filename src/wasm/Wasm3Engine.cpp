@@ -3,8 +3,8 @@
 //
 // Budget and deadline: Wasm3 calls a yield hook at every call and loop iteration. CyBryd builds Wasm3 with that
 // hook renamed to cybryd_wasm3_yield (CyBrydWasm.cmake), defined here: it counts down the active instance's budget
-// and checks its deadline every 1024 steps. The budget is therefore counted in calls and loop iterations, not in
-// instructions.
+// and checks its deadline every so many steps. The budget is therefore counted in calls and loop iterations, not in
+// instructions. The instructions that go through a block of memory call cybryd_wasm3_charge, for its size.
 //
 // Nested calls: Wasm3 moves its stack base to the caller's frame while a host function runs, so a host function can
 // call back into the guest. Wasm3 does not reload its memory pointer after a host function returns normally,
@@ -195,8 +195,10 @@ public:
     void setLimits(u64 instructions, Clock::time_point deadline) noexcept override {
         budget_ = instructions;
         remaining_ = instructions;
-        deadline_ = deadline;
-        steps_ = 0;
+        timed_ = deadline != Clock::time_point::max();
+        if (timed_) {
+            clock_.start(Clock::now(), deadline);
+        }
     }
 
     /// The yield hook of the active instance.
@@ -207,10 +209,20 @@ public:
             }
             --remaining_;
         }
-        if (deadline_ != Clock::time_point::max() && (++steps_ & 1023u) == 0 && Clock::now() > deadline_) {
-            return kDeadlineTrap;
+        return timed_ && clock_.step() ? kDeadlineTrap : m3Err_none;
+    }
+
+    /// The active instance filled, copied or moved a block of memory.
+    M3Result charge(u64 bytes) noexcept {
+        if (budget_ != 0) {
+            const u64 steps = bytes / 256; // about what a loop does in one turn
+            if (remaining_ <= steps) {
+                remaining_ = 0;
+                return kBudgetTrap;
+            }
+            remaining_ -= steps;
         }
-        return m3Err_none;
+        return timed_ && clock_.read() ? kDeadlineTrap : m3Err_none;
     }
 
     const void* hostCall(const HostFunction& f, uint64_t* sp, void* mem) noexcept {
@@ -283,8 +295,8 @@ private:
     std::unordered_map<std::string, IM3Function> functions_;
     u64 budget_ = 0;
     u64 remaining_ = 0;
-    u64 steps_ = 0;
-    Clock::time_point deadline_ = Clock::time_point::max();
+    bool timed_ = false;
+    BudgetClock clock_{1024};
 };
 
 const void* trampoline(IM3Runtime runtime, IM3ImportContext ctx, uint64_t* sp, void* mem) {
@@ -309,7 +321,7 @@ public:
 
     [[nodiscard]] std::string_view name() const noexcept override { return "wasm3"; }
     [[nodiscard]] EngineFeatures features() const noexcept override {
-        return EngineFeatures::InstructionBudget | EngineFeatures::MemoryLimit | EngineFeatures::Deadline |
+        return EngineFeatures::InstructionBudget | EngineFeatures::MemoryLimit |
                EngineFeatures::Interpreter;
     }
 
@@ -355,4 +367,10 @@ Result<std::unique_ptr<IWasmEngine>> createWasm3Engine(HostFunctions imports) {
 extern "C" M3Result cybryd_wasm3_yield(void) {
     using cybryd::wasm::detail::tActive;
     return tActive != nullptr ? tActive->yield() : m3Err_none;
+}
+
+/// CyBryd's patch of Wasm3: an instruction went through that many bytes of memory.
+extern "C" M3Result cybryd_wasm3_charge(uint64_t bytes) {
+    using cybryd::wasm::detail::tActive;
+    return tActive != nullptr ? tActive->charge(bytes) : m3Err_none;
 }

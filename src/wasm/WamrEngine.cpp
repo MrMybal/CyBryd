@@ -154,6 +154,7 @@ public:
             error = "could not create a WAMR execution environment";
             return Status(ErrorCode::OutOfMemory, "Could not create a WAMR execution environment");
         }
+        wasm_runtime_set_instruction_refill(env_, &refill, this);
         if (wasm_global_inst_t global{}; wasm_runtime_get_export_global_inst(instance_, kStackExport, &global)) {
             stackPointer_ = global.global_data;
         }
@@ -198,8 +199,8 @@ public:
             }
         }
         if (depth_ == 0) {
-            const u64 budget = budget_ == 0 ? 0 : std::min<u64>(budget_, INT_MAX);
-            wasm_runtime_set_instruction_count_limit(env_, budget == 0 ? -1 : static_cast<int>(budget));
+            left_ = budget_;
+            wasm_runtime_set_instruction_count_limit(env_, slice());
         }
         ++depth_;
         const bool ok = wasm_runtime_call_wasm_a(env_, fn, static_cast<uint32_t>(results.size()), out.data(),
@@ -245,7 +246,13 @@ public:
         }
     }
 
-    void setLimits(u64 instructions, Clock::time_point) noexcept override { budget_ = instructions; }
+    void setLimits(u64 instructions, Clock::time_point deadline) noexcept override {
+        budget_ = instructions;
+        timed_ = deadline != Clock::time_point::max();
+        if (timed_) {
+            clock_.start(Clock::now(), deadline);
+        }
+    }
 
     /// Called by rawNative: runs a host function of this instance.
     void hostCall(wasm_exec_env_t env, const HostFunction& f, uint64_t* args) noexcept {
@@ -257,6 +264,23 @@ public:
     }
 
 private:
+    /// The instructions the guest gets now, after which WAMR calls refill: a part of the budget, small enough to read
+    /// the clock in time. 0 once the budget is spent, -1 without limits.
+    int slice() noexcept {
+        u64 count = timed_ ? clock_.every() : u64{INT_MAX};
+        if (budget_ != 0) {
+            count = std::min(count, left_);
+            left_ -= count;
+        } else if (!timed_) {
+            return -1;
+        }
+        return static_cast<int>(count);
+    }
+    static int refill(wasm_exec_env_t, void* data) {
+        auto* self = static_cast<WamrInstance*>(data);
+        return self->timed_ && self->clock_.read() ? 0 : self->slice();
+    }
+
     wasm_function_inst_t function(std::string_view name) {
         const std::string key(name);
         if (const auto it = functions_.find(key); it != functions_.end()) {
@@ -275,7 +299,10 @@ private:
     wasm_exec_env_t env_ = nullptr;
     void* stackPointer_ = nullptr; ///< the storage of the global, fixed for the life of the instance
     std::unordered_map<std::string, wasm_function_inst_t> functions_;
-    u64 budget_ = 0;
+    u64 budget_ = 0; ///< of a call
+    u64 left_ = 0;   ///< of it, not yet given to WAMR
+    bool timed_ = false;
+    BudgetClock clock_{1u << 16u}; ///< its steps are instructions
     u32 depth_ = 0;
 };
 

@@ -841,6 +841,13 @@ wasm_runtime_set_native_stack_boundary(WASMExecEnv *exec_env,
 WASM_RUNTIME_API_EXTERN void
 wasm_runtime_set_instruction_count_limit(WASMExecEnv *exec_env,
                                          int instructions_to_execute);
+
+/* CyBryd patch: see wasm_export.h for description */
+WASM_RUNTIME_API_EXTERN void
+wasm_runtime_set_instruction_refill(WASMExecEnv *exec_env,
+                                    int (*refill)(WASMExecEnv *exec_env,
+                                                  void *user_data),
+                                    void *user_data);
 #endif
 
 #if WASM_CONFIGURABLE_BOUNDS_CHECKS != 0
