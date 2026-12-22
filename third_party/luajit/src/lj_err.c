@@ -908,6 +908,9 @@ LJ_NOINLINE void LJ_FASTCALL lj_err_run(lua_State *L)
     copyTV(L, top-1, errfunc);
     if (LJ_FR2) setnilV(top++);
     L->top = top+1;
+    /* CyBryd: the handler of an error raised by a hook runs with the hooks on, as all that follows: with them off, a
+    ** handler that loops could not be stopped. */
+    hook_leave(G(L));
     lj_vm_call(L, top, 1+1);  /* Stack: |errfunc|msg| -> |msg| */
   }
   lj_err_throw(L, LUA_ERRRUN);

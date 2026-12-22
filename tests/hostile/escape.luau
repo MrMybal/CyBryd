@@ -17,6 +17,9 @@ attacks = {
             pcall(forever)
         end
     end,
+    caughtOnce = function()
+        pcall(forever)
+    end,
     caughtTwice = function()
         while true do
             pcall(pcall, forever)

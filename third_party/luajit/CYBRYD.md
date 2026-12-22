@@ -10,6 +10,8 @@ source:
 
 - `src/lj_err.c` gives Android's unwinder (LLVM's libunwind, as on macOS) the FDE of the JIT-compiled code instead of
   the CIE: otherwise an error raised from a trace ends the process. To report upstream.
+- `src/lj_err.c` runs the handler of an `xpcall` with the hooks on, even for an error that a hook raised: a handler that
+  looped was out of reach of the count hook.
 - `src/lib_string.c` counts the work of `string.find`, `match`, `gmatch` and `gsub` as instructions and runs the count
   hook meanwhile (`lj_dispatch_work` in `src/lj_dispatch.c`): `string.find(("a"):rep(60), "a*a*a*a*a*a*a*b")` ran for
   hours, out of reach of the limits. The strings of 64 KiB and more that a script makes are counted too (`lj_str_new` in

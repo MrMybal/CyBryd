@@ -112,8 +112,8 @@ struct ContextVm {
     u64 steps = 0;
     bool clockDue = false; ///< a large block was allocated: read the clock at the next interrupt
     Clock::time_point deadline{};
-    bool limitHit = false;
-    ErrorCode limitCode = ErrorCode::Timeout; ///< Timeout (instructions, time) or Overflow (call depth).
+    bool limitHit = false; ///< a limit was reached: a call too deep, unless `spent`
+    bool spent = false; ///< its instructions or its time are spent: errors until the outermost call has returned
     Status lastStatus{};
     LuauScript* current = nullptr;
 
@@ -450,7 +450,7 @@ private:
                 (void)vm.binder->refresh();
                 vm.steps = 0;
                 vm.limitHit = false;
-                vm.limitCode = ErrorCode::Timeout;
+                vm.spent = false;
                 vm.lastStatus = Status::success();
                 vm.deadline = Clock::now() + std::chrono::microseconds(vm.limits.maxExecutionTimeUs);
             }
@@ -577,19 +577,22 @@ private:
             }
         }
         report(detail::diagnosticFromMessage(message, path, code == LUA_ERRMEM ? "luau:memory" : "luau:runtime"));
+        if (vm.spent) {
+            return outOfBudget();
+        }
         if (code == LUA_ERRMEM) {
             return Status(ErrorCode::OutOfMemory, "Luau script ran out of memory");
         }
         if (vm.limitHit) {
-            return vm.limitCode == ErrorCode::Overflow
-                       ? Status(ErrorCode::Overflow, "Luau script exceeded its call depth limit")
-                       : Status(ErrorCode::Timeout, "Luau script exceeded its execution limits");
+            return Status(ErrorCode::Overflow, "Luau script exceeded its call depth limit");
         }
         if (vm.lastStatus.failed()) {
             return vm.lastStatus;
         }
         return Status(ErrorCode::Internal, "Luau script error (see the diagnostics)");
     }
+
+    static Status outOfBudget() { return Status(ErrorCode::Timeout, "Luau script exceeded its execution limits"); }
 
     /// Takes a version of a script out of service. What it gave C++ (functions, connections) goes now, and so does the
     /// rest unless the script is running: unloaded or reloaded by a call it makes, it ends with its last call.
@@ -759,6 +762,11 @@ void vmInterrupt(lua_State* L, int gc) {
             vm.runtime->debugAt(L, ar.currentline);
         }
     }
+    if (vm.spent) {
+        // Whatever caught the error of the limits (pcall, a coroutine), it comes again at each call and at each turn of
+        // a loop until the outermost call from C++ has returned: catching it gains nothing.
+        luaL_errorL(L, "script exceeded its execution limits");
+    }
     ++vm.steps;
     bool exceeded = vm.limits.maxInstructions != 0 && vm.steps > vm.limits.maxInstructions;
     if (!exceeded && vm.limits.maxExecutionTimeUs != 0 && ((vm.steps & 127u) == 0 || vm.clockDue)) {
@@ -766,12 +774,12 @@ void vmInterrupt(lua_State* L, int gc) {
         exceeded = Clock::now() > vm.deadline;
     }
     if (exceeded) {
+        vm.spent = true;
         vm.runtime->limitExceeded(vm, "instruction or time budget");
         luaL_errorL(L, "script exceeded its execution limits");
     }
     // Frames of this thread, the host's entry frames included. The interrupt runs on each Luau function entry.
     if (vm.limits.maxCallDepth != 0 && static_cast<u32>(lua_stackdepth(L)) > vm.limits.maxCallDepth) {
-        vm.limitCode = ErrorCode::Overflow;
         vm.runtime->limitExceeded(vm, "call depth");
         luaL_errorL(L, "script exceeded its call depth limit");
     }
@@ -1635,6 +1643,9 @@ Status LuauRuntime::start(ContextVm& vm, LuauScript& script, const std::string& 
     if (const int st = lua_cpcall(script.thread, &chunkTrampoline, &run); st != 0) {
         return failure(vm, script.thread, st, script.path);
     }
+    if (vm.spent) {
+        return outOfBudget();
+    }
     return Status::success();
 }
 
@@ -1663,6 +1674,9 @@ Result<Variant> LuauRuntime::invokeExport(ScriptModuleHandle handle, std::string
     if (call.missing) {
         return Status(ErrorCode::NotFound, "Unknown export");
     }
+    if (vm.spent) {
+        return outOfBudget(); // it caught the error and ended before the next one: what it returns means nothing
+    }
     return std::move(call.out);
 }
 
@@ -1681,6 +1695,9 @@ Result<Variant> LuauRuntime::callFunction(LuauScript& script, const LuaFunctionT
     entry.arm(script.thread);
     if (const int st = lua_cpcall(script.thread, &functionTrampoline, &call); st != 0) {
         return failure(vm, script.thread, st, script.path);
+    }
+    if (vm.spent) {
+        return outOfBudget();
     }
     return std::move(call.out);
 }

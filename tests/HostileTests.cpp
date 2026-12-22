@@ -603,7 +603,8 @@ CYBRYD_TEST(Hostile_CannotEscapeTheLimits) {
         const ScriptContextId context = s.host.contextOf(conformance::kFullProfile).value();
         bool endless = true;
         for (const std::string_view name :
-             {"loop", "sort", "reverse", "pattern", "patternMatch", "patternGmatch", "patternGsub", "patternScan", "patternBalance", "patternCapture",
+             {"loop", "caught", "caughtOnce", "caughtTwice", "caughtByHandler", "resumed", "wrapped", "sort", "reverse",
+              "pattern", "patternMatch", "patternGmatch", "patternGsub", "patternScan", "patternBalance", "patternCapture",
               "patternLong", "patternClass", "plainFind", "plainLoop",
               "finite", // from here, attacks that may end by themselves when nothing is quadratic any more
               "plainFindLast", "findOf", "findNotOf", "findLastOf", "findLastNotOf", "splitEmpty", "splitLong",

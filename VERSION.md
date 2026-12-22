@@ -82,6 +82,12 @@ Library audit of 2026-12-22.
   Changed (scripts): AngelScript's `string.regexFind` is gone, nothing can stop `std::regex` (and it runs out of stack
   on a long string). Vendored sources changed: `lib_string.c`, `lj_dispatch.c`, `lj_str.c`, `lj_obj.h`,
   `luajit_rolling.h` (LuaJIT), `lstrlib.cpp` (Luau), `scriptstdstring` (AngelScript); see their `CYBRYD.md`.
+- **B12 — fixed (LuaJIT, and Luau with a time limit): a script cannot catch the error of its limits.** With `pcall`,
+  `xpcall` or a coroutine in a loop, it caught the error each time and never gave the hand back. Once its instructions or
+  its time are spent, the error comes again at the next instruction (LuaJIT), call or loop turn (Luau), until the
+  outermost call from C++ has returned. Changed (result): a call that spent its budget fails with `Timeout` even when
+  the script caught the error and returned a value. A call too deep can still be caught. LuaJIT's `lj_err.c` runs the
+  handler of an `xpcall` with the hooks on (see `third_party/luajit/CYBRYD.md`).
 
 ## 0.2.0 — 2026-12-16
 

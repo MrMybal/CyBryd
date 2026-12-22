@@ -103,8 +103,8 @@ struct ContextVm {
     bool settle = false; ///< something to collect or close once no call is in progress
     u64 steps = 0;
     Clock::time_point deadline{};
-    bool limitHit = false;
-    ErrorCode limitCode = ErrorCode::Timeout; ///< Timeout (instructions, time) or Overflow (call depth).
+    bool limitHit = false; ///< a limit was reached: a call too deep, unless `spent`
+    bool spent = false; ///< its instructions or its time are spent: errors until the outermost call has returned
     Status lastStatus{};
     LuaScript* current = nullptr;
 };
@@ -403,7 +403,7 @@ private:
                 (void)vm.binder->refresh();
                 vm.steps = 0;
                 vm.limitHit = false;
-                vm.limitCode = ErrorCode::Timeout;
+                vm.spent = false;
                 vm.lastStatus = Status::success();
                 vm.deadline = Clock::now() + std::chrono::microseconds(vm.limits.maxExecutionTimeUs);
             }
@@ -411,7 +411,9 @@ private:
             vm.current = &script;
         }
         ~Entry() {
-            --vm_.depth;
+            if (--vm_.depth == 0 && vm_.spent) {
+                runtime_.applyLimits(vm_); // the count hook at its usual pace
+            }
             vm_.current = previous_;
             runtime_.left(vm_, script_);
         }
@@ -526,6 +528,9 @@ private:
             }
         }
         report(detail::diagnosticFromMessage(message, path, code == LUA_ERRMEM ? "luajit:memory" : kind));
+        if (vm.spent) {
+            return outOfBudget();
+        }
         if (code == LUA_ERRMEM) {
             return Status(ErrorCode::OutOfMemory, "LuaJIT script ran out of memory");
         }
@@ -533,15 +538,15 @@ private:
             return Status(ErrorCode::InvalidData, "LuaJIT compile error (see the diagnostics)");
         }
         if (vm.limitHit) {
-            return vm.limitCode == ErrorCode::Overflow
-                       ? Status(ErrorCode::Overflow, "LuaJIT script exceeded its call depth limit")
-                       : Status(ErrorCode::Timeout, "LuaJIT script exceeded its execution limits");
+            return Status(ErrorCode::Overflow, "LuaJIT script exceeded its call depth limit");
         }
         if (vm.lastStatus.failed()) {
             return vm.lastStatus;
         }
         return Status(ErrorCode::Internal, "LuaJIT script error (see the diagnostics)");
     }
+
+    static Status outOfBudget() { return Status(ErrorCode::Timeout, "LuaJIT script exceeded its execution limits"); }
 
     /// Takes a version of a script out of service. What it gave C++ (functions, connections) goes now, and so does the
     /// rest unless the script is running: unloaded or reloaded by a call it makes, it ends with its last call.
@@ -675,6 +680,9 @@ void countHook(lua_State* L, lua_Debug* ar) {
     if (vm.depth == 0) {
         return;
     }
+    if (vm.spent) {
+        luaL_error(L, "script exceeded its execution limits");
+    }
     const char* reason = nullptr;
     vm.steps += static_cast<u64>(vm.runtime->options().hookInterval) + luaJIT_charged(L);
     if (vm.limits.maxInstructions != 0 && vm.steps > vm.limits.maxInstructions) {
@@ -684,14 +692,19 @@ void countHook(lua_State* L, lua_Debug* ar) {
     } else if (vm.limits.maxCallDepth != 0) {
         lua_Debug probe{};
         if (lua_getstack(L, static_cast<int>(vm.limits.maxCallDepth), &probe) != 0) {
-            vm.limitCode = ErrorCode::Overflow;
             reason = "call depth";
         }
     }
     if (reason != nullptr) {
         vm.runtime->limitExceeded(vm, reason);
-        luaL_error(L, vm.limitCode == ErrorCode::Overflow ? "script exceeded its call depth limit"
-                                                          : "script exceeded its execution limits");
+        if (std::string_view(reason) == "call depth") {
+            luaL_error(L, "script exceeded its call depth limit"); // fails that call: a script may catch it and go on
+        }
+        // From here the hook runs at each instruction, until the outermost call from C++ has returned: whatever catches
+        // the error (pcall, xpcall, a coroutine), it comes again at once.
+        vm.spent = true;
+        lua_sethook(L, &countHook, LUA_MASKCOUNT, 1);
+        luaL_error(L, "script exceeded its execution limits");
     }
 }
 
@@ -1782,6 +1795,9 @@ Status LuaJitRuntime::start(ContextVm& vm, LuaScript& script, const cysigyr::Scr
         return failure(vm, vm.L, run.loadStatus != 0 ? run.loadStatus : st, script.path,
                        run.loadStatus != 0 ? "luajit:syntax" : "luajit:runtime");
     }
+    if (vm.spent) {
+        return outOfBudget();
+    }
     script.loaded = true;
     return Status::success();
 }
@@ -1810,6 +1826,9 @@ Result<Variant> LuaJitRuntime::invokeExport(ScriptModuleHandle handle, std::stri
     if (call.missing) {
         return Status(ErrorCode::NotFound, "Unknown export");
     }
+    if (vm.spent) {
+        return outOfBudget(); // it caught the error and ended before the next one: what it returns means nothing
+    }
     return std::move(call.out);
 }
 
@@ -1827,6 +1846,9 @@ Result<Variant> LuaJitRuntime::callFunction(LuaScript& script, const LuaFunction
     call.args = args;
     if (const int st = lua_cpcall(vm.L, &guarded<functionTrampoline>, &call); st != 0) {
         return failure(vm, vm.L, st, script.path);
+    }
+    if (vm.spent) {
+        return outOfBudget();
     }
     return std::move(call.out);
 }
