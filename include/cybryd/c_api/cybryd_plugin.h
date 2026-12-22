@@ -22,8 +22,10 @@
 extern "C" {
 #endif
 
-/** Version of this descriptor layout and of the create_runtime / destroy_runtime contract. */
-#define CYBRYD_PLUGIN_ABI_VERSION 1u
+/** Version of this descriptor layout, of the create_runtime / destroy_runtime contract, and of what it gives: a change
+ * of cybryd::IBrydRuntime, or of a C++ class of CyBryd that runtimes use, is a new version when the version of CyBryd
+ * stays the same. 2: IBrydRuntime::closeDebugger. */
+#define CYBRYD_PLUGIN_ABI_VERSION 2u
 
 /** Name of the function every plugin exports. */
 #define CYBRYD_PLUGIN_QUERY_SYMBOL "cybryd_plugin_query"

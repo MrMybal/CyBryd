@@ -118,6 +118,10 @@ CYBRYD_TEST(Plugin_Fingerprints) {
     CYBRYD_CHECK(checkPlugin(nullptr, &detail).code() == ErrorCode::InvalidData);
     CYBRYD_CHECK(!detail.empty());
     CYBRYD_CHECK(checkPlugin(&null_plugin).ok());
+    // A plugin of the 0.2.0 that was released has the same version, but another IBrydRuntime.
+    cybryd_plugin_desc_t old = null_plugin;
+    old.cybryd_abi_version = 1;
+    CYBRYD_CHECK(checkPlugin(&old).code() == ErrorCode::VersionMismatch);
     std::printf("  toolchain: %.*s\n", static_cast<int>(plugin::kToolchain.size()), plugin::kToolchain.data());
 }
 
@@ -163,7 +167,7 @@ CYBRYD_TEST(Plugin_RefusesIncompatiblePlugins) {
         const char* detail;
     };
     const Case cases[] = {
-        {"bad_abi", ErrorCode::VersionMismatch, "plugin ABI version: plugin 99, host 1"},
+        {"bad_abi", ErrorCode::VersionMismatch, "plugin ABI version: plugin 99, host 2"},
         {"bad_cybryd", ErrorCode::VersionMismatch, "CyBryd version: plugin 9.9.0, host " CYBRYD_VERSION_STRING},
         {"bad_cysigyr", ErrorCode::VersionMismatch, "CySigyr ABI configuration: plugin epoch=0"},
         {"bad_toolchain", ErrorCode::VersionMismatch, "toolchain: plugin other-compiler;other-stl, host "},
