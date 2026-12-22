@@ -16,6 +16,8 @@
 namespace cybryd::graph::detail {
 
 inline constexpr u32 kNone = ~0u;
+/// The longest chain of pure nodes of a function: it is evaluated by recursion, on the caller's stack.
+inline constexpr u32 kMaxDataDepth = 128;
 
 enum class VType : u8 { Any, Nil, Boolean, Number, String, Vec2, Vec3, Vec4, Quat, DVec3, Function, Object };
 

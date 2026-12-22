@@ -15,6 +15,7 @@
 #include "cybryd/graph/NodalRuntime.h"
 #include "cybryd/graph/Palette.h"
 
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -668,6 +669,238 @@ CYBRYD_TEST(Graph_LiveEditStaysTranspiled) {
     const auto h2 = f.load(conformance::kFullProfile, "graphs/chosen.cygraph", interpreted);
     CYBRYD_REQUIRE(h2.ok());
     CYBRYD_CHECK(f.nodal->execution(h2.value().moduleHandle).value() == Execution::Interpreted);
+}
+
+/// Writes the text of a graph with functions of many nodes.
+class GraphText {
+public:
+    explicit GraphText(std::string variables = {}) : variables_(std::move(variables)) {}
+
+    GraphText& function(std::string_view name, std::string_view params = {}) {
+        close();
+        prefix_ = std::string(name) + "_"; // an id is used once in the whole graph
+        functions_ += (functions_.empty() ? "" : ",\n") + ("{\"name\": \"" + std::string(name) + "\", \"params\": [") +
+                      std::string(params) + "], ";
+        return *this;
+    }
+    GraphText& node(std::string_view id, std::string_view rest) {
+        nodes_ += (nodes_.empty() ? "{\"id\": \"" : ",\n{\"id\": \"") + prefix_ + std::string(id) + "\", \"kind\": " +
+                  std::string(rest) + "}";
+        return *this;
+    }
+    GraphText& link(std::string_view from, std::string_view to) {
+        links_ += (links_.empty() ? "{\"from\": \"" : ",\n{\"from\": \"") + prefix_ + std::string(from) +
+                  "\", \"to\": \"" + prefix_ + std::string(to) + "\"}";
+        return *this;
+    }
+    [[nodiscard]] std::string text() {
+        close();
+        return "{\"format\": \"cybryd.graph\", \"version\": 1, \"variables\": [" + variables_ + "],\n\"functions\": [" +
+               functions_ + "]}";
+    }
+
+private:
+    void close() {
+        if (!nodes_.empty()) {
+            functions_ += "\"nodes\": [" + nodes_ + "],\n\"links\": [" + links_ + "]}";
+            nodes_.clear();
+            links_.clear();
+        }
+    }
+    std::string variables_;
+    std::string functions_;
+    std::string prefix_;
+    std::string nodes_;
+    std::string links_;
+};
+
+long long msSince(std::chrono::steady_clock::time_point start) {
+    return static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+}
+
+// A graph file with thousands of nodes in a row, or inside one another, is refused or runs: it never ends the process.
+CYBRYD_TEST(Graph_DeepGraphs) {
+    const auto id = [](char c, int i) { return c + std::to_string(i); };
+    // A chain of `length` additions, the first one from the parameter.
+    const auto chain = [&](int length) {
+        GraphText g;
+        g.function("main", R"({"name": "x", "type": "number"})").node("in", "\"entry\"").node("out", "\"return\"");
+        g.link("in.then", "out.exec");
+        for (int i = 0; i < length; ++i) {
+            g.node(id('n', i), R"("op", "op": "add", "inputs": {"b": 1})");
+            g.link(i == 0 ? std::string("in.x") : id('n', i - 1) + ".value", id('n', i) + ".a");
+        }
+        return g.link(id('n', length - 1) + ".value", "out.value").text();
+    };
+    // `depth` branches, each one in the "true" of the one before.
+    const auto nested = [&](int depth) {
+        GraphText g;
+        g.function("main").node("in", "\"entry\"").node("out", R"("return", "inputs": {"value": 7})");
+        g.link("in.then", "b0.exec");
+        for (int i = 0; i < depth; ++i) {
+            g.node(id('b', i), R"("branch", "inputs": {"cond": true})");
+            g.link(id('b', i) + ".true", i + 1 < depth ? id('b', i + 1) + ".exec" : std::string("out.exec"));
+        }
+        return g.text();
+    };
+    // Each level reads the one before twice, on the right of an "and", where its value is not kept: 2^levels.
+    const auto doubling = [&](int levels) {
+        GraphText g;
+        g.function("main", R"({"name": "x", "type": "boolean"})").node("in", "\"entry\"").node("out", "\"return\"");
+        g.link("in.then", "out.exec");
+        for (int i = 0; i < levels; ++i) {
+            const std::string before = i == 0 ? std::string("in.x") : id('y', i - 1) + ".value";
+            g.node(id('p', i), R"("op", "op": "and", "inputs": {"a": true})").link(before, id('p', i) + ".b");
+            g.node(id('q', i), R"("op", "op": "and", "inputs": {"a": true})").link(before, id('q', i) + ".b");
+            g.node(id('y', i), R"("op", "op": "eq")");
+            g.link(id('p', i) + ".value", id('y', i) + ".a").link(id('q', i) + ".value", id('y', i) + ".b");
+        }
+        return g.link(id('y', levels - 1) + ".value", "out.value").text();
+    };
+    for (const Execution m : modes()) {
+        std::printf("  -- %s\n", std::string(graph::toString(m)).c_str());
+        GraphHost f(mode(m));
+        CYBRYD_REQUIRE(f.ok);
+        f.hook.verbose = false;
+        const auto coded = [&](std::string_view code) {
+            const bool found = !f.hook.diagnostics.empty() && f.hook.diagnostics.front().code == code;
+            f.hook.diagnostics.clear();
+            return found;
+        };
+        const auto start = std::chrono::steady_clock::now();
+        const auto fits = f.load(conformance::kFullProfile, "graphs/128.cygraph", chain(128));
+        CYBRYD_REQUIRE(fits.ok());
+        CYBRYD_CHECK(show(f.invoke(fits.value(), "main", {Variant(1.0)})) == "129");
+        for (const int length : {129, 5000, 50000}) {
+            CYBRYD_CHECK(f.load(conformance::kFullProfile, "graphs/chain.cygraph", chain(length)).failed());
+            CYBRYD_CHECK(f.hook.diagnostics.size() == 1);
+            CYBRYD_CHECK(coded("nodal:depth"));
+        }
+        const auto blocks = f.load(conformance::kFullProfile, "graphs/nested.cygraph", nested(20000));
+        if (m == Execution::Interpreted) {
+            CYBRYD_CHECK(blocks.ok() && show(f.invoke(blocks.value(), "main")) == "7");
+        } else {
+            CYBRYD_CHECK(blocks.failed());
+            CYBRYD_CHECK(coded("nodal:transpile"));
+        }
+        const auto twice = f.load(conformance::kFullProfile, "graphs/doubling.cygraph", doubling(60));
+        if (m == Execution::Interpreted) {
+            CYBRYD_REQUIRE(twice.ok());
+            const Result<Variant> r = f.invoke(twice.value(), "main", {Variant(true)});
+            CYBRYD_CHECK(r.failed() && r.status().code() == ErrorCode::Timeout);
+        } else {
+            CYBRYD_CHECK(twice.failed());
+            CYBRYD_CHECK(coded("nodal:transpile"));
+        }
+        std::printf("  %lld ms\n", msSince(start));
+        CYBRYD_CHECK(msSince(start) < 20000);
+    }
+}
+
+// All that a graph holds counts: its strings, its objects, the values of its calls. What it let go does not.
+CYBRYD_TEST(Graph_MemoryLimit) {
+    GraphText g(R"({"name": "s", "type": "string", "value": "ab"}, {"name": "o"}, {"name": "n", "type": "number", "value": 0},
+        {"name": "v0", "type": "string"}, {"name": "v1", "type": "string"}, {"name": "v2", "type": "string"},
+        {"name": "v3", "type": "string"})");
+    const auto join = [&g](const std::string& prefix, std::string_view a, std::string_view b, std::string_view into) {
+        g.node(prefix + "a", "\"var.get\", \"variable\": \"" + std::string(a) + "\"");
+        g.node(prefix + "b", "\"var.get\", \"variable\": \"" + std::string(b) + "\"");
+        g.node(prefix + "c", R"("op", "op": "concat")");
+        g.node(prefix, "\"var.set\", \"variable\": \"" + std::string(into) + "\"");
+        g.link(prefix + "a.value", prefix + "c.a").link(prefix + "b.value", prefix + "c.b");
+        g.link(prefix + "c.value", prefix + ".value");
+    };
+    // grow(n): s doubles n times. 2 << n bytes.
+    g.function("grow", R"({"name": "n", "type": "number"})").node("in", "\"entry\"");
+    g.node("reset", R"("var.set", "variable": "s", "inputs": {"value": "ab"})");
+    g.node("loop", R"("for", "inputs": {"first": 1})").node("out", R"("return", "inputs": {"value": 7})");
+    join("d", "s", "s", "s");
+    g.link("in.then", "reset.exec").link("reset.then", "loop.exec").link("in.n", "loop.last");
+    g.link("loop.body", "d.exec").link("loop.done", "out.exec");
+    // spread(): four more strings, each as large as s.
+    g.function("spread").node("in", "\"entry\"").node("out", R"("return", "inputs": {"value": 7})");
+    std::string last = "in";
+    for (int i = 0; i < 4; ++i) {
+        const std::string k = std::to_string(i);
+        g.node("k" + k, R"("op", "op": "concat", "inputs": {"b": "x"})").node("s" + k, R"("var.get", "variable": "s")");
+        g.node("w" + k, "\"var.set\", \"variable\": \"v" + k + "\"");
+        g.link("s" + k + ".value", "k" + k + ".a").link("k" + k + ".value", "w" + k + ".value");
+        g.link(last + ".then", "w" + k + ".exec");
+        last = "w" + k;
+    }
+    g.link(last + ".then", "out.exec");
+    // work(): joins s and a letter for ever, and keeps nothing.
+    g.function("work").node("in", "\"entry\"").node("loop", R"("while", "inputs": {"cond": true})");
+    g.node("s", R"("var.get", "variable": "s")").node("c", R"("op", "op": "concat", "inputs": {"b": "x"})");
+    g.node("w", R"("var.set", "variable": "v0")");
+    g.link("s.value", "c.a").link("c.value", "w.value").link("in.then", "loop.exec").link("loop.body", "w.exec");
+    // hoard(): makes objects for ever.
+    g.function("hoard").node("in", "\"entry\"").node("loop", R"("while", "inputs": {"cond": true})");
+    g.node("new", R"("new", "type": "Counter")").node("w", R"("var.set", "variable": "o")");
+    g.link("in.then", "loop.exec").link("loop.body", "new.exec").link("new.then", "w.exec").link("new.result", "w.value");
+    // take(text): keeps what C++ gives.
+    g.function("take", R"({"name": "text", "type": "string"})").node("in", "\"entry\"");
+    g.node("w", R"("var.set", "variable": "v1")").node("out", R"("return", "inputs": {"value": 7})");
+    g.link("in.then", "w.exec").link("w.then", "out.exec").link("in.text", "w.value");
+    // clear()
+    g.function("clear").node("in", "\"entry\"").node("out", R"("return", "inputs": {"value": 7})");
+    last = "in";
+    for (const std::string v : {"s", "v0", "v1", "v2", "v3", "o"}) {
+        g.node("c_" + v, "\"var.set\", \"variable\": \"" + v + "\", \"inputs\": {\"value\": null}");
+        g.link(last + ".then", "c_" + v + ".exec");
+        last = "c_" + v;
+    }
+    g.link(last + ".then", "out.exec");
+    const std::string source = g.text();
+    for (const Execution m : modes()) {
+        std::printf("  -- %s\n", std::string(graph::toString(m)).c_str());
+        GraphHost f(mode(m));
+        CYBRYD_REQUIRE(f.ok);
+        f.hook.verbose = false;
+        const auto h = f.load(conformance::kFullProfile, "graphs/memory.cygraph", source);
+        for (const auto& d : f.hook.diagnostics) {
+            std::printf("  %s: %s\n", d.nodeId.c_str(), d.message.c_str());
+        }
+        CYBRYD_REQUIRE(h.ok());
+        cysigyr::ScriptLimits limits = cysigyr::ScriptLimits::trustedGameplay();
+        limits.maxMemoryBytes = 4 * 1024 * 1024;
+        limits.maxExecutionTimeUs = 0; // the memory alone, then the instructions alone
+        f.host.scriptHost().setContextLimits(f.host.contextOf(conformance::kFullProfile).value(), limits);
+        const auto start = std::chrono::steady_clock::now();
+        const auto full = [&](std::string_view name, std::initializer_list<Variant> args = {}) {
+            const Result<Variant> r = f.invoke(h.value(), name, args);
+            const bool out = r.failed() && r.status().code() == ErrorCode::OutOfMemory;
+            if (!out) {
+                std::printf("  %.*s: %s\n", static_cast<int>(name.size()), name.data(),
+                            r.ok() ? "succeeded" : r.status().message());
+            }
+            return out && show(f.invoke(h.value(), "clear")) == "7";
+        };
+        CYBRYD_CHECK(full("grow", {Variant(24.0)}));                             // 32 MiB
+        CYBRYD_CHECK(show(f.invoke(h.value(), "grow", {Variant(19.0)})) == "7"); // 1 MiB
+        CYBRYD_CHECK(full("spread"));                                            // 5 MiB
+        CYBRYD_CHECK(full("hoard"));
+        const std::string large(5 * 1024 * 1024, 'x');
+        CYBRYD_CHECK(full("take", {Variant(std::string_view(large))}));
+        const std::string small(1024 * 1024, 'x');
+        int kept = 0;
+        for (int i = 0; i < 50; ++i) {
+            kept += show(f.invoke(h.value(), "take", {Variant(std::string_view(small))})) == "7" ? 1 : 0;
+            kept += show(f.invoke(h.value(), "grow", {Variant(18.0)})) == "7" ? 1 : 0;
+        }
+        // In a VM what was let go counts until it is collected: there the memory may run out first.
+        const Result<Variant> r = f.invoke(h.value(), "work");
+        if (m == Execution::Interpreted) {
+            CYBRYD_CHECK(kept == 100);
+            CYBRYD_CHECK(show(f.invoke(h.value(), "grow", {Variant(18.0)})) == "7");
+            CYBRYD_CHECK(r.failed() && r.status().code() == ErrorCode::Timeout);
+        } else {
+            CYBRYD_CHECK(r.failed() && (r.status().code() == ErrorCode::Timeout || r.status().code() == ErrorCode::OutOfMemory));
+        }
+        std::printf("  %lld ms\n", msSince(start));
+        CYBRYD_CHECK(msSince(start) < 20000);
+    }
 }
 
 // Without Luau, a graph runs interpreted only: asking for transpiled execution is refused, the graph keeps running.

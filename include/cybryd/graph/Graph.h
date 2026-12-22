@@ -64,8 +64,9 @@
 //
 // Checks (check(), and every load): format and version, unique ids, pins and links (an exec output feeds one exec
 // input, a data input has at most one link or literal, required inputs are given), no exec or data cycle (loops
-// are while / for nodes), types of linked pins, and the profile: each type, member, enum and signal must be
-// visible through it (a graph using an API its profile does not give fails to load, with the node at fault).
+// are while / for nodes), at most 128 pure nodes in a row (a longer computation goes through a variable), types of
+// linked pins, and the profile: each type, member, enum and signal must be visible through it (a graph using an API
+// its profile does not give fails to load, with the node at fault).
 //
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #pragma once

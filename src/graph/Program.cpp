@@ -640,6 +640,7 @@ private:
             }
         }
         cycles(f);
+        dataDepth(f);
         for (Node& n : f.nodes) {
             if (n.exec) {
                 for (usize o = 0; o < n.outputs.size(); ++o) {
@@ -716,6 +717,42 @@ private:
                 }
                 state[node] = 2;
                 stack.pop_back();
+            }
+        }
+    }
+
+    /// Refuses a chain of pure nodes longer than kMaxDataDepth.
+    void dataDepth(const Function& f) {
+        const usize count = f.nodes.size();
+        std::vector<u32> depth(count, 0); // 0: not known yet
+        for (usize start = 0; start < count; ++start) {
+            if (depth[start] != 0) {
+                continue;
+            }
+            std::vector<std::pair<u32, u32>> stack{{static_cast<u32>(start), 0}};
+            depth[start] = 1;
+            while (!stack.empty()) {
+                const u32 node = stack.back().first;
+                const Node& n = f.nodes[node];
+                if (stack.back().second < n.inputs.size()) {
+                    const Input& input = n.inputs[stack.back().second];
+                    if (input.from != Input::From::Node || f.nodes[input.node].exec) {
+                        ++stack.back().second;
+                    } else if (depth[input.node] == 0) {
+                        depth[input.node] = 1;
+                        stack.emplace_back(input.node, 0); // the edge is read again once this input is known
+                    } else {
+                        depth[node] = std::max(depth[node], depth[input.node] + 1);
+                        ++stack.back().second;
+                    }
+                    continue;
+                }
+                stack.pop_back();
+                if (!n.exec && depth[node] == kMaxDataDepth + 1) { // the first node over the limit, once per chain
+                    issue(n.id, "nodal:depth",
+                          "more than " + std::to_string(kMaxDataDepth) + " data nodes in a row before '" + n.id +
+                              "' (keep an intermediate result in a variable)");
+                }
             }
         }
     }

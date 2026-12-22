@@ -193,6 +193,13 @@ private:
         issues_.push_back(GraphIssue{std::string(function), std::string(node), std::move(code), std::move(message)});
     }
 
+    void tooLarge(u32 node, std::string message) {
+        if (!gaveUp_) {
+            gaveUp_ = true; // nothing more is written: one issue, and the end at once
+            issue(fn_->name, fn_->nodes[node].id, "nodal:transpile", std::move(message));
+        }
+    }
+
     void emit(std::string_view nodeId, std::string_view text) {
         ++line_;
         out_.luau.append(indent_, '\t');
@@ -317,7 +324,12 @@ private:
 
     /// Emits the exec chain starting at `node` in the current block.
     void chain(u32 node, Scope& outer, bool mergeHead) {
-        while (node != kNone) {
+        // A block inside a block is written by recursion (two indents each). The interpreter has no such limit.
+        if (node != kNone && indent_ > kMaxIndent) {
+            tooLarge(node, "too many branches and loops inside one another");
+            return;
+        }
+        while (node != kNone && !gaveUp_) {
             if (isMerge(node) && !mergeHead) {
                 const std::string m = "M" + std::to_string(node);
                 const Node& n = fn_->nodes[node];
@@ -523,7 +535,12 @@ private:
 
     std::string pure(u32 index, Scope& scope) {
         const std::string name = "P" + std::to_string(index);
-        if (scope.emitted.contains(index)) {
+        if (gaveUp_ || scope.emitted.contains(index)) {
+            return name;
+        }
+        if (line_ > kMaxLines) {
+            // What is on the right of an "and" or "or" is written again wherever it is read: twice per level, say.
+            tooLarge(index, "its Luau source would have more than " + std::to_string(kMaxLines) + " lines");
             return name;
         }
         const Node& n = fn_->nodes[index];
@@ -626,6 +643,9 @@ private:
     usize indent_ = 0;
     const Function* fn_ = nullptr;
     bool inMerge_ = false;
+    bool gaveUp_ = false;
+    static constexpr usize kMaxIndent = 256;
+    static constexpr u32 kMaxLines = 200'000;
 };
 
 } // namespace

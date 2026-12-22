@@ -95,6 +95,16 @@ Library audit of 2026-12-22.
   once. Changed (result): a load whose initializers spend the budget fails with `Timeout` (`Overflow` for the depth);
   so does a call whose last destructor spends it; such a destructor can no longer connect a signal or give C++ a
   function, its script is gone.
+- **B15 — fixed (graphs): a graph has a depth limit and a memory limit.** A chain of some thousand pure nodes overflowed
+  the stack and ended the process: more than 128 in a row is now an error of the graph (`nodal:depth`), and the pure
+  nodes under evaluation are bounded over nested calls too (`Overflow`). The interpreter enforces `maxMemoryBytes`: the
+  long strings of a graph, 128 bytes for each object it keeps, the values of its calls in progress (`OutOfMemory`, and
+  so does an allocation that fails). Joining, comparing or handing over a string counts a node for each 64 characters:
+  copying a large one in a loop escaped the instruction limit. Long strings are shared instead of copied at each node.
+  Found with it, in the transpiler: branches and loops too deep inside one another ended the process, and a graph of
+  200 nodes whose `and` nodes read each other twice wrote Luau text without end when it was loaded; both are errors of
+  the graph now (`nodal:transpile`, over 128 blocks inside one another or 200 000 lines). In Luau, memory is collected
+  after a call that ran out of it, as LuaJIT did, instead of failing the calls that follow.
 
 ## 0.2.0 — 2026-12-16
 

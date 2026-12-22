@@ -16,9 +16,11 @@
 // that failed, with runtimeName "nodal" and the graph's path (a transpiled graph's Luau lines are mapped back through
 // its source map).
 //
-// Limits (ScriptLimits of the context), interpreted mode: maxInstructions counts nodes run or evaluated,
-// maxExecutionTimeUs is checked every 64 nodes, maxCallDepth counts graph functions on the stack (Overflow).
-// Memory is not metered by the interpreter. Transpiled mode: those of the Luau runtime (LuauRuntime.h).
+// Limits (ScriptLimits of the context), interpreted mode: maxInstructions counts nodes run or evaluated (and every 64
+// characters of the strings they join, compare or hand over), maxExecutionTimeUs is checked every 64 of these,
+// maxCallDepth counts graph functions on the stack (Overflow), maxMemoryBytes what the graphs of the context hold: their
+// long strings, 128 bytes for each object, the values of the calls in progress (OutOfMemory). Transpiled mode: those of
+// the Luau runtime (LuauRuntime.h).
 //
 // Live editing in shipped games is a right of the profile: with LiveEditPolicy::ProfileRight, a hot reload needs
 // ProfileRights::LiveEditing on the graph's context (PermissionDenied otherwise).

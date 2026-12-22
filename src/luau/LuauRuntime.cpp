@@ -571,6 +571,7 @@ private:
         }
         lua_pop(L, 1);
         if (code == LUA_ERRMEM) {
+            lua_gc(vm.L, LUA_GCCOLLECT, 0); // Luau has no emergency collection: free what the failed call left
             violations_.fetch_add(1, std::memory_order_relaxed);
             if (cysigyr::IScriptDebugHook* hook = hook_.load(std::memory_order_acquire)) {
                 hook->onLimitExceeded(options_.runtimeName, "memory quota");
@@ -800,31 +801,31 @@ void callableDtor(lua_State* L, void* userdata) {
 /// Pushes the userdata of `handle`, which carries one reference that the userdata takes over (or drops when the
 /// object already has its userdata: one object, one userdata).
 void pushObject(lua_State* L, ContextVm& vm, ObjectHandle handle) {
-    ObjectTable& objects = vm.runtime->host().objects();
-    try {
-        lua_getref(L, vm.objectCacheRef);
-        void* key = reinterpret_cast<void*>(static_cast<uintptr_t>(handle.bits()));
-        lua_pushlightuserdata(L, key);
-        lua_rawget(L, -2);
-        if (!lua_isnil(L, -1)) {
-            lua_remove(L, -2);
-            (void)objects.release(handle);
-            return;
+    struct Reference {
+        ObjectTable& objects;
+        ObjectHandle handle;
+        ~Reference() { // Luau raises its errors as C++ exceptions: an allocation that fails ends here too
+            if (handle.isValid()) {
+                (void)objects.release(handle);
+            }
         }
-        lua_pop(L, 1);
-        auto* box = static_cast<ObjectBox*>(lua_newuserdatataggedwithmetatable(L, sizeof(ObjectBox), kTagObject));
-        box->bits = handle.bits(); // from here the destructor releases the reference
-        handle = ObjectHandle{};
-        lua_pushlightuserdata(L, key);
-        lua_pushvalue(L, -2);
-        lua_rawset(L, -4);
+    } reference{vm.runtime->host().objects(), handle};
+    lua_getref(L, vm.objectCacheRef);
+    void* key = reinterpret_cast<void*>(static_cast<uintptr_t>(handle.bits()));
+    lua_pushlightuserdata(L, key);
+    lua_rawget(L, -2);
+    if (!lua_isnil(L, -1)) {
         lua_remove(L, -2);
-    } catch (...) {
-        if (handle.isValid()) {
-            (void)objects.release(handle);
-        }
-        throw;
+        return;
     }
+    lua_pop(L, 1);
+    auto* box = static_cast<ObjectBox*>(lua_newuserdatataggedwithmetatable(L, sizeof(ObjectBox), kTagObject));
+    box->bits = handle.bits(); // from here the destructor of the userdata releases the reference
+    reference.handle = ObjectHandle{};
+    lua_pushlightuserdata(L, key);
+    lua_pushvalue(L, -2);
+    lua_rawset(L, -4);
+    lua_remove(L, -2);
 }
 
 ObjectHandle checkObject(lua_State* L, int idx) {

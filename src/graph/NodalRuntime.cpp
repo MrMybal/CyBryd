@@ -64,17 +64,65 @@ constexpr const char* kScriptError = "Graph script error (see the diagnostics)";
 
 // --- Values -------------------------------------------------------------------------------------------------------
 
-struct Value {
-    Variant v;      ///< nil, boolean, f64, string, math value, function
-    u64 object = 0; ///< ObjectHandle bits when the value is an object
+/// What the graphs of one context hold, against ScriptLimits::maxMemoryBytes: their long strings, the objects they keep
+/// alive, the values of their calls in progress.
+struct Memory {
+    u64 bytes = 0;
+    u64 limit = 0; ///< 0: none
 
-    [[nodiscard]] bool isObject() const noexcept { return object != 0; }
+    [[nodiscard]] bool fits(u64 more) const noexcept { return limit == 0 || (more <= limit && bytes <= limit - more); }
 };
 
-Value number(f64 d) { return Value{Variant(d), 0}; }
+/// Counts something for as long as it lives.
+class Charge {
+public:
+    explicit Charge(std::shared_ptr<Memory> memory) noexcept : memory_(std::move(memory)) {}
+    ~Charge() { memory_->bytes -= bytes_; }
+    Charge(const Charge&) = delete;
+    Charge& operator=(const Charge&) = delete;
+
+    void add(u64 bytes) noexcept {
+        bytes_ += bytes;
+        memory_->bytes += bytes;
+    }
+
+private:
+    std::shared_ptr<Memory> memory_;
+    u64 bytes_ = 0;
+};
+
+/// A long string: all the values that carry it share it, so that a graph holds it, and pays for it, once.
+struct Text {
+    Text(std::string s, std::shared_ptr<Memory> memory) : string(std::move(s)), charge(std::move(memory)) {
+        charge.add(string.size());
+    }
+    std::string string;
+    Charge charge;
+};
+
+struct Value {
+    Variant v;                        ///< nil, boolean, f64, short string, math value, function
+    u64 object = 0;                   ///< ObjectHandle bits when the value is an object
+    std::shared_ptr<const Text> text; ///< a string of kLongText characters or more (`v` is void)
+
+    [[nodiscard]] bool isObject() const noexcept { return object != 0; }
+    [[nodiscard]] bool isNil() const noexcept {
+        return object == 0 && text == nullptr && v.kind() == cysigyr::VariantKind::Void;
+    }
+};
+
+constexpr usize kLongText = 64;
+/// What an object a graph keeps alive counts for: its place in the object table and in the graph (its own size is C++'s).
+constexpr u64 kObjectCost = 128;
+/// The pure nodes that may be under evaluation at once in a context, all its calls in progress included.
+constexpr u32 kMaxPureNesting = 4 * detail::kMaxDataDepth;
+/// Characters copied or compared that count as one node.
+constexpr usize kCharactersPerStep = 64;
+
+Value number(f64 d) { return Value{Variant(d), 0, nullptr}; }
 
 bool truthy(const Value& v) {
-    if (v.isObject()) {
+    if (v.isObject() || v.text != nullptr) {
         return true;
     }
     if (v.v.kind() == cysigyr::VariantKind::Void) {
@@ -94,6 +142,9 @@ std::optional<f64> asNumber(const Value& v) {
 }
 
 std::optional<std::string_view> asString(const Value& v) {
+    if (v.text != nullptr) {
+        return v.text->string;
+    }
     if (v.isObject() || v.v.kind() != cysigyr::VariantKind::OwnedString) {
         return std::nullopt;
     }
@@ -104,6 +155,9 @@ std::string typeName(const Value& v) {
     using K = cysigyr::VariantKind;
     if (v.isObject()) {
         return "object";
+    }
+    if (v.text != nullptr) {
+        return "string";
     }
     switch (v.v.kind()) {
     case K::Void:
@@ -138,6 +192,9 @@ std::string display(const Value& v) {
     if (v.isObject()) {
         return "object #" + std::to_string(v.object);
     }
+    if (const auto text = asString(v)) {
+        return "\"" + std::string(*text) + "\"";
+    }
     const auto num = [](f64 d) {
         char text[32];
         const auto r = std::to_chars(text, text + sizeof text, d);
@@ -150,8 +207,6 @@ std::string display(const Value& v) {
         return v.v.asBool().value_or(false) ? "true" : "false";
     case K::F64:
         return num(v.v.asF64().value_or(0.0));
-    case K::OwnedString:
-        return "\"" + std::string(v.v.asStringView().value_or("")) + "\"";
     case K::Vec2f: {
         const auto x = v.v.extract<cysigyr::Vec2f>();
         return x.ok() ? "Vec2(" + num(x.value().x) + ", " + num(x.value().y) + ")" : "Vec2";
@@ -172,6 +227,9 @@ bool equal(const Value& a, const Value& b) {
     using K = cysigyr::VariantKind;
     if (a.isObject() || b.isObject()) {
         return a.object == b.object;
+    }
+    if (a.text != nullptr || b.text != nullptr) {
+        return a.text == b.text || asString(a) == asString(b);
     }
     if (a.v.kind() != b.v.kind()) {
         return false;
@@ -632,23 +690,72 @@ public:
         ErrorCode code = ErrorCode::Timeout;
         Clock::time_point deadline{};
         cysigyr::ScriptLimits limits{};
+        u32 pure = 0; ///< pure nodes under evaluation
+        std::shared_ptr<Memory> memory = std::make_shared<Memory>(); ///< outlives it with the values that count in it
     };
 
     [[nodiscard]] BrydHost& host() const noexcept { return *host_; }
 
-    Status step(GraphScript& s) {
-        Budget& b = budgets_[s.context];
+    Budget& budget(const GraphScript& s) { return budgets_[s.context]; }
+
+    /// Counts a node, or work worth `cost` of them.
+    Status step(Budget& b, u64 cost = 1) {
         if (b.hit) {
             return limitStatus(b);
         }
-        ++b.steps;
+        const u64 before = b.steps;
+        b.steps += cost;
         if (b.limits.maxInstructions != 0 && b.steps > b.limits.maxInstructions) {
             return limitHit(b, ErrorCode::Timeout, "instruction budget");
         }
-        if (b.limits.maxExecutionTimeUs != 0 && (b.steps & 63u) == 0 && Clock::now() > b.deadline) {
+        if (b.limits.maxExecutionTimeUs != 0 && (before >> 6u) != (b.steps >> 6u) && Clock::now() > b.deadline) {
             return limitHit(b, ErrorCode::Timeout, "time budget");
         }
+        if (!b.memory->fits(0)) {
+            return limitHit(b, ErrorCode::OutOfMemory, "memory");
+        }
         return Status::success();
+    }
+
+    /// Before a string of `size` characters is copied or made: the work and the memory it takes.
+    Status admit(const GraphScript& s, usize size) {
+        Budget& b = budgets_[s.context];
+        if (b.depth == 0) { // between two calls: a graph loads, its variables move to another version
+            b.memory->limit = limitsFor(s.context).maxMemoryBytes;
+            return b.memory->fits(size) ? Status::success()
+                                        : Status(ErrorCode::OutOfMemory, "Graph exceeded its memory limit");
+        }
+        if (!b.memory->fits(size)) {
+            return limitHit(b, ErrorCode::OutOfMemory, "memory");
+        }
+        return size >= kCharactersPerStep ? step(b, size / kCharactersPerStep) : Status::success();
+    }
+
+    Result<Value> makeString(const GraphScript& s, std::string_view a, std::string_view b = {}) {
+        const usize size = a.size() + b.size();
+        if (size >= kLongText) {
+            CY_TRY(admit(s, size));
+        }
+        std::string text;
+        text.reserve(size);
+        text += a;
+        text += b;
+        return stringValue(s, std::move(text));
+    }
+
+    Value stringValue(const GraphScript& s, std::string text) {
+        if (text.size() < kLongText) {
+            return Value{Variant::fromOwnedString(text), 0, nullptr};
+        }
+        return Value{Variant(), 0, std::make_shared<const Text>(std::move(text), budgets_[s.context].memory)};
+    }
+
+    /// A literal of the graph, or its default.
+    Result<Value> literal(const GraphScript& s, const Variant& v) {
+        if (const auto text = v.asStringView(); text && text->size() >= kLongText) {
+            return makeString(s, *text);
+        }
+        return Value{v, 0, nullptr};
     }
 
     /// Before an exec node runs: breakpoints, stepping and pause requests.
@@ -726,7 +833,7 @@ public:
                 return Value{};
             }
             adopt(s, w.handle);
-            return Value{Variant(), w.handle.bits()};
+            return Value{Variant(), w.handle.bits(), nullptr};
         }
         case K::Void:
         case K::Bool:
@@ -750,7 +857,10 @@ public:
         case K::Quatf:
         case K::DVec3:
         case K::Callable:
-            return Value{detail::normalizeLiteral(v), 0};
+            if (const auto text = v.asStringView(); text && text->size() >= kLongText) {
+                return makeString(s, *text);
+            }
+            return Value{detail::normalizeLiteral(v), 0, nullptr};
         default:
             break;
         }
@@ -761,6 +871,10 @@ public:
     Result<Variant> toCpp(GraphScript& s, const Value& v) {
         if (v.isObject()) {
             return s.binder->objectArg(ObjectHandle::fromBits(v.object));
+        }
+        if (v.text != nullptr) {
+            CY_TRY(admit(s, v.text->string.size()));
+            return Variant::fromOwnedString(v.text->string);
         }
         if (v.v.kind() == cysigyr::VariantKind::F64) {
             const f64 d = v.v.asF64().value_or(0.0);
@@ -775,6 +889,16 @@ public:
     void adopt(GraphScript& s, ObjectHandle h) {
         if (!s.held.insert(h.bits()).second) {
             (void)host_->objects().release(h);
+            return;
+        }
+        budgets_[s.context].memory->bytes += kObjectCost; // the next node checks it
+    }
+
+    /// Gives back an object that `adopt` took.
+    void giveBack(const GraphScript& s, u64 bits) noexcept {
+        (void)host_->objects().release(ObjectHandle::fromBits(bits));
+        if (const auto it = budgets_.find(s.context); it != budgets_.end()) {
+            it->second.memory->bytes -= std::min(it->second.memory->bytes, kObjectCost);
         }
     }
 
@@ -855,8 +979,14 @@ private:
     }
 
     Status limitStatus(const Budget& b) const {
-        return b.code == ErrorCode::Overflow ? Status(ErrorCode::Overflow, "Graph exceeded its call depth limit")
-                                             : Status(ErrorCode::Timeout, "Graph exceeded its execution limits");
+        switch (b.code) {
+        case ErrorCode::Overflow:
+            return Status(ErrorCode::Overflow, "Graph exceeded its call depth limit");
+        case ErrorCode::OutOfMemory:
+            return Status(ErrorCode::OutOfMemory, "Graph exceeded its memory limit");
+        default:
+            return Status(ErrorCode::Timeout, "Graph exceeded its execution limits");
+        }
     }
 
     Status limitHit(Budget& b, ErrorCode code, std::string_view reason) {
@@ -933,7 +1063,8 @@ private:
     void resetVariables(GraphScript& s) {
         s.variables.clear();
         for (const detail::Variable& v : s.program->variables) {
-            s.variables.push_back(Value{v.initial, 0});
+            const auto text = v.initial.asStringView();
+            s.variables.push_back(text ? stringValue(s, std::string(*text)) : Value{v.initial, 0, nullptr});
         }
     }
 
@@ -966,7 +1097,7 @@ private:
         }
         for (auto it = s.held.begin(); it != s.held.end();) {
             if (!keep.contains(*it)) {
-                (void)host_->objects().release(ObjectHandle::fromBits(*it));
+                giveBack(s, *it);
                 it = s.held.erase(it);
             } else {
                 ++it;
@@ -992,7 +1123,7 @@ private:
         s.callables.clear();
         if (!keepObjects) {
             for (const u64 h : s.held) {
-                (void)host_->objects().release(ObjectHandle::fromBits(h));
+                giveBack(s, h);
             }
             s.held.clear();
             s.variables.clear();
@@ -1133,7 +1264,7 @@ private:
                 continue;
             }
             const detail::PinType t = s.program->variables[i].type;
-            const bool fits = t.kind == detail::VType::Any || value.v.kind() == cysigyr::VariantKind::Void ||
+            const bool fits = t.kind == detail::VType::Any || value.isNil() ||
                               (t.kind == detail::VType::Object) == value.isObject();
             if (!fits) {
                 continue;
@@ -1231,7 +1362,8 @@ class Activation {
 
 public:
     Activation(NodalRuntime& rt, GraphScript& s, std::shared_ptr<const Program> program, u32 function)
-        : rt_(rt), s_(s), program_(std::move(program)), f_(program_->functions[function]) {}
+        : rt_(rt), s_(s), budget_(rt.budget(s)), program_(std::move(program)), f_(program_->functions[function]),
+          charge_(budget_.memory) {}
 
     u32 failed = kNone;
     std::string message;
@@ -1247,13 +1379,19 @@ public:
         frame.functionName = f_.name;
         frame.virtualPath = s_.path;
         frames.push_back(std::move(frame));
-        rt_.activations().push_back(this);
         frameIndex_ = frames.size() - 1;
-        Result<Value> r = body(params);
-        frames.pop_back();
-        rt_.activations().pop_back();
-        rt_.leaveFrame();
-        return r;
+        // The frame goes whatever ends the body, an allocation that failed included.
+        struct Leave {
+            NodalRuntime& rt;
+            usize depth;
+            ~Leave() {
+                rt.frames().resize(depth);
+                rt.activations().resize(depth);
+                rt.leaveFrame();
+            }
+        } leave{rt_, frameIndex_};
+        rt_.activations().push_back(this);
+        return body(params);
     }
 
 private:
@@ -1264,6 +1402,12 @@ private:
     };
 
     Result<Value> body(const std::vector<Value>& params) {
+        const u64 own = (u64{f_.slotCount} + f_.nodes.size()) * sizeof(Value) + f_.nodes.size() * sizeof(u32);
+        if (!budget_.memory->fits(own)) {
+            const Status st = rt_.limitHit(budget_, ErrorCode::OutOfMemory, "memory");
+            return fail(f_.entry, st);
+        }
+        charge_.add(own);
         slots_.assign(f_.slotCount, Value{});
         mark_.assign(f_.nodes.size(), 0);
         cache_.assign(f_.nodes.size(), Value{});
@@ -1415,7 +1559,7 @@ private:
                     return fail(index, api(h.status()));
                 }
                 rt_.adopt(s_, h.value());
-                slots_[n.slots[0]] = Value{Variant(), h.value().bits()};
+                slots_[n.slots[0]] = Value{Variant(), h.value().bits(), nullptr};
                 cur = n.next[0];
                 break;
             }
@@ -1459,7 +1603,7 @@ private:
         ++gen_;
         touched_.clear();
         rt_.frames()[frameIndex_].nodeId = f_.nodes[index].id;
-        if (Status st = rt_.step(s_); st.failed()) {
+        if (Status st = rt_.step(budget_, 1 + f_.nodes[index].id.size() / kCharactersPerStep); st.failed()) {
             return fail(index, st);
         }
         if (fresh) {
@@ -1507,7 +1651,7 @@ private:
                     continue;
                 }
                 for (usize i = 0; i < n.slots.size(); ++i) {
-                    if (n.outputRead[i] && (slots_[n.slots[i]].isObject() || !slots_[n.slots[i]].v.isVoid())) {
+                    if (n.outputRead[i] && !slots_[n.slots[i]].isNil()) {
                         add(n.id + "." + n.outputs[i], slots_[n.slots[i]]);
                     }
                 }
@@ -1537,7 +1681,7 @@ private:
             return Value{};
         case Input::From::Literal:
         case Input::From::Default:
-            return Value{in.literal, 0};
+            return rt_.literal(s_, in.literal);
         case Input::From::Node:
             break;
         }
@@ -1552,8 +1696,16 @@ private:
         if (mark_[index] == gen_) {
             return cache_[index];
         }
-        if (Status st = rt_.step(s_); st.failed()) {
+        if (Status st = rt_.step(budget_); st.failed()) {
             return fail(index, st);
+        }
+        // Evaluated by recursion: a pure method that calls a graph back would put one chain on top of the other.
+        struct Nesting {
+            u32& depth;
+            ~Nesting() { --depth; }
+        } nesting{++budget_.pure};
+        if (nesting.depth > kMaxPureNesting) {
+            return fail(index, rt_.limitHit(budget_, ErrorCode::Overflow, "call depth"));
         }
         Result<Value> r = evaluate(f_.nodes[index]);
         if (r.failed()) {
@@ -1569,12 +1721,12 @@ private:
         switch (n.kind) {
         case NodeKind::Const:
         case NodeKind::Enum:
-            return Value{n.constant, 0};
+            return rt_.literal(s_, n.constant);
         case NodeKind::VarGet:
             return s_.variables[n.index];
         case NodeKind::Function: {
             CY_TRY_ASSIGN(ScriptCallable c, rt_.callableFor(s_, n.index));
-            return Value{Variant(std::move(c)), 0};
+            return Value{Variant(std::move(c)), 0, nullptr};
         }
         case NodeKind::Get: {
             CY_TRY_ASSIGN(const ObjectHandle self, object(n));
@@ -1603,15 +1755,15 @@ private:
             const auto f = [&c](u32 k) { return static_cast<f32>(c[k]); };
             switch (n.math) {
             case detail::MathKind::Vec2:
-                return Value{Variant(cysigyr::Vec2f{f(0), f(1)}), 0};
+                return Value{Variant(cysigyr::Vec2f{f(0), f(1)}), 0, nullptr};
             case detail::MathKind::Vec3:
-                return Value{Variant(cysigyr::Vec3f{f(0), f(1), f(2)}), 0};
+                return Value{Variant(cysigyr::Vec3f{f(0), f(1), f(2)}), 0, nullptr};
             case detail::MathKind::Vec4:
-                return Value{Variant(cysigyr::Vec4f{f(0), f(1), f(2), f(3)}), 0};
+                return Value{Variant(cysigyr::Vec4f{f(0), f(1), f(2), f(3)}), 0, nullptr};
             case detail::MathKind::Quat:
-                return Value{Variant(cysigyr::Quatf{f(0), f(1), f(2), f(3)}), 0};
+                return Value{Variant(cysigyr::Quatf{f(0), f(1), f(2), f(3)}), 0, nullptr};
             case detail::MathKind::DVec3:
-                return Value{Variant(cysigyr::DVec3{c[0], c[1], c[2]}), 0};
+                return Value{Variant(cysigyr::DVec3{c[0], c[1], c[2]}), 0, nullptr};
             }
             return Value{};
         }
@@ -1647,7 +1799,7 @@ private:
         }
         CY_TRY_ASSIGN(const Value a, input(n, 0));
         if (n.op == Op::Not) {
-            return Value{Variant(!truthy(a)), 0};
+            return Value{Variant(!truthy(a)), 0, nullptr};
         }
         if (n.op == Op::Neg) {
             const std::optional<f64> x = asNumber(a);
@@ -1657,11 +1809,14 @@ private:
             return number(-*x);
         }
         CY_TRY_ASSIGN(const Value b, input(n, 1));
+        if (a.text != nullptr && b.text != nullptr && a.text != b.text && n.op >= Op::Eq && n.op <= Op::Ge) { // compared below
+            CY_TRY(rt_.step(budget_, std::min(a.text->string.size(), b.text->string.size()) / kCharactersPerStep));
+        }
         switch (n.op) {
         case Op::Eq:
-            return Value{Variant(equal(a, b)), 0};
+            return Value{Variant(equal(a, b)), 0, nullptr};
         case Op::Ne:
-            return Value{Variant(!equal(a, b)), 0};
+            return Value{Variant(!equal(a, b)), 0, nullptr};
         case Op::Lt:
         case Op::Le:
         case Op::Gt:
@@ -1671,10 +1826,10 @@ private:
             const Value& r = swap ? a : b;
             const bool orEqual = n.op == Op::Le || n.op == Op::Ge;
             if (const auto x = asNumber(l), y = asNumber(r); x && y) {
-                return Value{Variant(orEqual ? *x <= *y : *x < *y), 0};
+                return Value{Variant(orEqual ? *x <= *y : *x < *y), 0, nullptr};
             }
             if (const auto x = asString(l), y = asString(r); x && y) {
-                return Value{Variant(orEqual ? *x <= *y : *x < *y), 0};
+                return Value{Variant(orEqual ? *x <= *y : *x < *y), 0, nullptr};
             }
             return scriptError("attempt to compare " + typeName(l) + (orEqual ? " <= " : " < ") + typeName(r));
         }
@@ -1684,9 +1839,7 @@ private:
             if (!x || !y) {
                 return scriptError("attempt to concatenate " + typeName(a) + " with " + typeName(b));
             }
-            std::string s(*x);
-            s += *y;
-            return Value{Variant::fromOwnedString(s), 0};
+            return rt_.makeString(s_, *x, *y);
         }
         default:
             break;
@@ -1735,6 +1888,7 @@ private:
         }
         std::vector<Variant> args;
         args.reserve(n.inputs.size());
+        Charge copies(budget_.memory); // C++ gets long strings of its own
         for (usize i = first; i < n.inputs.size(); ++i) {
             if (n.inputs[i].from == Input::From::Default) {
                 break;
@@ -1744,6 +1898,7 @@ private:
             if (cpp.failed()) {
                 return api(cpp.status());
             }
+            copies.add(v.text != nullptr ? v.text->string.size() : 0);
             args.push_back(std::move(cpp).value());
         }
         Result<Variant> r = s_.binder->call(*n.type, *n.method, self, std::span<const Variant>(args.data(), args.size()));
@@ -1759,8 +1914,10 @@ private:
 
     NodalRuntime& rt_;
     GraphScript& s_;
+    NodalRuntime::Budget& budget_;
     std::shared_ptr<const Program> program_;
     const Function& f_;
+    Charge charge_; ///< the arrays below
     usize frameIndex_ = 0;
     std::vector<Value> slots_;
     std::vector<u32> mark_;
@@ -1785,6 +1942,8 @@ Result<Variant> NodalRuntime::invoke(GraphScript& s, u32 function, cysokl::Span<
         b.steps = 0;
         b.hit = false;
         b.code = ErrorCode::Timeout;
+        b.pure = 0;
+        b.memory->limit = b.limits.maxMemoryBytes;
         b.deadline = Clock::now() + std::chrono::microseconds(b.limits.maxExecutionTimeUs);
     }
     struct Scope {
@@ -1821,11 +1980,18 @@ Result<Variant> NodalRuntime::invoke(GraphScript& s, u32 function, cysokl::Span<
         params.push_back(std::move(v));
     }
     Activation activation(*this, s, s.program, function);
-    Result<Value> r = activation.run(params);
+    // An allocation that fails ends the graph, not the process.
+    Result<Value> r = [&]() -> Result<Value> {
+        try {
+            return activation.run(params);
+        } catch (const std::bad_alloc&) {
+            return limitHit(b, ErrorCode::OutOfMemory, "memory");
+        }
+    }();
     if (r.failed()) {
         const Function& f = activation.function();
         const std::string node = activation.failed != kNone ? f.nodes[activation.failed].id : std::string();
-        const bool limit = r.status().code() == ErrorCode::Timeout || r.status().code() == ErrorCode::Overflow;
+        const bool limit = b.hit;
         report(diagnostic(s, f.name, node, limit ? "nodal:limit" : "nodal:runtime",
                           activation.message.empty() ? std::string(r.status().message() ? r.status().message() : "error")
                                                      : activation.message));
