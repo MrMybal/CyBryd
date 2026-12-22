@@ -42,6 +42,28 @@ std::string orEmpty(const char* text) { return text != nullptr ? std::string(tex
 
 // --- Shared libraries ---------------------------------------------------------------------------------------------
 
+#if defined(CYBRYD_PLUGINS) && CYBRYD_PLUGINS && defined(_WIN32)
+/// While it lives, a file Windows cannot load is an error for the caller. By default Windows opens a dialog box
+/// first ("Bad Image") and the thread waits for someone to close it: a server would never come back.
+class NoErrorDialogs {
+public:
+    NoErrorDialogs() noexcept {
+        set_ = SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &previous_) != 0;
+    }
+    ~NoErrorDialogs() {
+        if (set_) {
+            SetThreadErrorMode(previous_, nullptr);
+        }
+    }
+    NoErrorDialogs(const NoErrorDialogs&) = delete;
+    NoErrorDialogs& operator=(const NoErrorDialogs&) = delete;
+
+private:
+    DWORD previous_ = 0;
+    bool set_ = false;
+};
+#endif
+
 class SharedLibrary {
 public:
     SharedLibrary() = default;
@@ -57,6 +79,7 @@ public:
         if (n > 0) {
             MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), wide.data(), n);
         }
+        const NoErrorDialogs quiet;
         // The plugin's own folder first, for the libraries it depends on.
         handle_ = LoadLibraryExW(wide.c_str(), nullptr,
                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);

@@ -205,7 +205,15 @@ void CYBRYD_HOSTFXR_CALL recordHostfxrError(const char_t* message) {
 
 void* openLibrary(const std::string& path) {
 #if defined(_WIN32)
-    return reinterpret_cast<void*>(LoadLibraryW(native(path).c_str()));
+    // Without a dialog box from Windows ("Bad Image") when the file is damaged: the caller reports the error.
+    DWORD previous = 0;
+    const bool set = SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX,
+                                        &previous) != 0;
+    auto* library = reinterpret_cast<void*>(LoadLibraryW(native(path).c_str()));
+    if (set) {
+        SetThreadErrorMode(previous, nullptr);
+    }
+    return library;
 #else
     return dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif

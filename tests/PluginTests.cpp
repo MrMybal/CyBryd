@@ -14,6 +14,16 @@
 #include "cybryd/conformance/Fixtures.h"
 #endif
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -196,6 +206,22 @@ CYBRYD_TEST(Plugin_RefusesIncompatiblePlugins) {
     CYBRYD_CHECK(contains(detail, "failed"));
     CYBRYD_CHECK(f.host.runtimeNames().empty());
 }
+
+#if defined(_WIN32)
+// In the error mode a program starts with, Windows shows a dialog box for a file it cannot load and the thread waits
+// for someone to close it: nobody does on a server, or here (the test would time out).
+CYBRYD_TEST(Plugin_RefusedWithoutADialogBox) {
+    const UINT process = SetErrorMode(0);
+    DWORD thread = 0;
+    CYBRYD_REQUIRE(SetThreadErrorMode(0, &thread) != 0);
+    std::string detail;
+    CYBRYD_CHECK(probePlugin(CYBRYD_TEST_NOT_A_LIBRARY, &detail).status().code() == ErrorCode::InvalidData);
+    CYBRYD_CHECK(contains(detail, "failed"));
+    CYBRYD_CHECK(GetThreadErrorMode() == 0); // the host's own choice is given back
+    (void)SetThreadErrorMode(thread, nullptr);
+    (void)SetErrorMode(process);
+}
+#endif
 
 #else // CYBRYD_PLUGINS=OFF: no dynamic loading, static plugins still work.
 

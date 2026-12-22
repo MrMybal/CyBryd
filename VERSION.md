@@ -37,6 +37,10 @@ Library audit of 2026-12-22.
   of mods: by default `luau`, `angelscript`, `nodal` and `wasm`. Changed (API, result): C# and LuaJIT mods are refused
   with `PermissionDenied` unless the host adds them; Python is refused even if listed. New option
   `cybrydc mod check --allow-runtime R`.
+- **Fixed (plugins, Windows, found while testing): a file that is not a library no longer freezes the host.** Windows
+  opened its "Bad Image" dialog box in `loadPlugin` and `probePlugin`, and the thread waited for someone to close it.
+  The load now fails with `InvalidData` at once, as documented, and the host's error mode is given back. The same for
+  the library that starts .NET. API and formats unchanged.
 
 ## 0.2.0 — 2026-12-16
 
