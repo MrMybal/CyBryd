@@ -85,3 +85,50 @@ CY_EXPORT("probe") int64_t probe(cy_object h, int32_t how) {
     default: cy_disconnect(cy_signal(counter, "changed"), h, 1); return 1;
     }
 }
+
+/* Gives the imports arguments they cannot use: addresses and lengths outside of the memory, members that are not what
+ * they say, handles of nothing. Each call may trap, none may take the host down. -1 once there are no more. */
+CY_EXPORT("misuse") int64_t misuse(int64_t n) {
+    static const uint32_t places[] = {0u, 1u, 0x7ffffff0u, 0x80000000u, 0xfffffff0u, 0xffffffffu};
+    enum { PLACES = sizeof places / sizeof *places, CALLS = 21 };
+    const cy_ref counter = cy_type("Counter");
+    if (n >= (int64_t)CALLS * PLACES * PLACES) {
+        return -1;
+    }
+    const uint32_t len = places[n % PLACES];
+    const char* at = (const char*)(uintptr_t)places[n / PLACES % PLACES];
+    const cy_ref ref = (cy_ref)len;
+    cy_value* value = (cy_value*)(uintptr_t)(uint32_t)(uintptr_t)at;
+    cy_value odd[1] = {cy_int(1)};
+    switch (n / (PLACES * PLACES)) {
+    case 0: (void)cy_type_n(at, len); break;
+    case 1: (void)cy_method_n(counter, at, len); break;
+    case 2: (void)cy_method_n(ref, at, 1); break;
+    case 3: (void)cy_field_n(counter, at, len); break;
+    case 4: (void)cy_signal_n(counter, at, len); break;
+    case 5: (void)cy_enum_value_n(at, len, at, len); break;
+    case 6: cy_invoke(ref, 0, value, 1, value); break;
+    case 7: cy_invoke(cy_method(cy_type("Math"), "add"), 0, value, len, odd); break;
+    case 8: cy_invoke(cy_method(cy_type("Gate"), "act"), 0, odd, 1, value); break;
+    case 9: cy_get(ref, ref, value); break;
+    case 10: cy_set(cy_field(counter, "value"), ref, value); break;
+    case 11: (void)cy_construct(ref); break;
+    case 12: cy_release(((cy_object)len << 32) | (uint32_t)(uintptr_t)at); break;
+    case 13: (void)cy_connect(ref, ref, len, len); break;
+    case 14: cy_disconnect(cy_signal(counter, "changed"), ref, ref); break;
+    case 15: cy_arg(len, value); break;
+    case 16: cy_return(value); break;
+    case 17: (void)cy_string_take(len, (char*)(uintptr_t)(uint32_t)(uintptr_t)at, len); break;
+    case 18: cy_log_n(at, len); break;
+    case 19: cy_fail_n(at, len); break;
+    default: /* a value of a kind that does not exist, a string that is not there */
+        odd[0].kind = len;
+        odd[0].as.str.ptr = (uint32_t)(uintptr_t)at;
+        odd[0].as.str.len = len;
+        cy_invoke(cy_method(cy_type("Gate"), "act"), 0, odd, 1, 0);
+        break;
+    }
+    return 1;
+}
+
+CY_EXPORT("fine") int32_t fine(void) { return 7; }

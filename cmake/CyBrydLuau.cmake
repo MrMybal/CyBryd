@@ -46,3 +46,9 @@ if(CYBRYD_SANITIZE_ADDRESS AND MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     set_source_files_properties("${CYBRYD_LUAU_DIR}/VM/src/ldo.cpp" TARGET_DIRECTORY cybryd_luau_engine
         PROPERTIES COMPILE_OPTIONS "-fno-sanitize=address")
 endif()
+
+# UBSan, for the engine only: Luau converts any number of a script to an integer first (luai_num2int, os.date) and
+# checks what it got afterwards, and computes dates and shifts from numbers a script may set to anything.
+if(CYBRYD_SANITIZE_ADDRESS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(cybryd_luau_engine PRIVATE -fno-sanitize=float-cast-overflow,signed-integer-overflow,shift)
+endif()

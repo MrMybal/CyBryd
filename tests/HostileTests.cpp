@@ -80,10 +80,11 @@ struct Language {
     [[nodiscard]] std::string file(std::string_view name) const {
 #if defined(CYBRYD_TEST_HOSTILE_WASM)
         if (extension == ".wasm") {
-            return name == "hostile" ? CYBRYD_TEST_HOSTILE_WASM : "";
+            return name == "hostile" || name == "misuse" ? CYBRYD_TEST_HOSTILE_WASM : "";
         }
 #endif
-        if (name == "escape" && extension != ".luau" && extension != ".lua" && extension != ".as") {
+        if ((name == "escape" && extension != ".luau" && extension != ".lua" && extension != ".as") ||
+            (name == "misuse" && extension == ".cygraph")) {
             return {};
         }
         return name == "start" && !starts ? std::string()
@@ -644,6 +645,31 @@ CYBRYD_TEST(Hostile_CannotEscapeTheLimits) {
     });
 }
 
+// The standard library of a language, and what CyBryd adds to it, given arguments they cannot use: dates that do not
+// exist, formats that mean nothing, sizes and addresses out of range. Each call works or fails; the C library of
+// Windows ends the process for some of them.
+CYBRYD_TEST(Hostile_MisusesItsLibrary) {
+    forEachLanguage("misuse", [](Stage& s) {
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        s.hook.quiet = true;
+        int calls = 0;
+        int refused = 0;
+        for (;; ++calls) {
+            const Watchdog watchdog(s.language.label + " misuse " + std::to_string(calls));
+            const Result<Variant> r = s.invoke(h, "misuse", {Variant(static_cast<i64>(calls))});
+            if (r.ok() && asInt(r) == -1) {
+                break;
+            }
+            refused += r.failed() ? 1 : 0;
+        }
+        s.hook.quiet = false;
+        std::printf("  %d calls, %d refused\n", calls, refused);
+        CYBRYD_CHECK(calls > 20 && refused > 0 && refused < calls);
+        CYBRYD_CHECK(asInt(s.invoke(h, "fine")) == 7);
+    });
+}
+
 // What a script runs while it is loaded runs under the limits too: its top level, the initializers of its global variables.
 CYBRYD_TEST(Hostile_LoadsUnderTheLimits) {
     forEachLanguage("escape", [](Stage& s) {
@@ -942,6 +968,85 @@ CYBRYD_TEST(Hostile_TwoLanguagesCallEachOther) {
         threads[1].join();
         CYBRYD_CHECK(results[0] == 5 && results[1] == 5);
     }
+}
+
+// Several threads use one language at once: calls, errors, functions and signals the script gave, versions that come and
+// go. Every thread gets its own results and its own errors.
+CYBRYD_TEST(Hostile_UsedByManyThreads) {
+    forEachLanguage("hostile", [](Stage& s) {
+        const Watchdog watchdog(s.language.label + " threads", std::chrono::seconds(60));
+        s.withoutTimeLimit(); // the threads wait for each other
+        s.hook.quiet = true;
+        const usize objects = s.host.objects().liveCount();
+        const cysigyr::HostScriptHandle shared = s.load();
+        CYBRYD_REQUIRE(shared.isValid());
+        static thread_local bool refuse = false;
+        static thread_local int heard = 0;
+        gAct = [](i32 what) {
+            heard += what == 3 ? 1 : 0;
+            return refuse && what == 2 ? Status(ErrorCode::Unavailable, "refused") : Status::success();
+        };
+        std::atomic<int> wrong{0};
+        std::atomic<int> rounds{0};
+        const auto expect = [&](bool right, const char* what, int thread) {
+            if (!right && wrong++ < 5) {
+                std::printf("  thread %d: %s\n", thread, what);
+            }
+        };
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+        const auto work = [&](int thread) {
+            cysigyr::HostScriptHandle own{};
+            for (int i = 0; i < 2 || (i < 2000 && std::chrono::steady_clock::now() < end); ++i, ++rounds) {
+                if (i % 50 == 0) { // a version of its own, that replaces the last one
+                    if (own.isValid()) {
+                        expect(s.host.scriptHost().unloadScript(own).ok(), "unload", thread);
+                    }
+                    own = s.load();
+                    expect(own.isValid(), "load", thread);
+                }
+                const cysigyr::HostScriptHandle h = i % 2 == 0 ? shared : own;
+                expect(asInt(s.invoke(h, "leave")) == 5, "a call", thread);
+                Result<Variant> r = s.invoke(h, "leaveAndFail");
+                expect(r.failed() && r.status().code() == ErrorCode::PermissionDenied, "an error", thread);
+                refuse = true;
+                r = s.invoke(h, "leave");
+                refuse = false;
+                expect(r.failed() && r.status().code() == ErrorCode::Unavailable, "another error", thread);
+
+                Counter c{};
+                c.value = thread * 100000 + i;
+                expect(asInt(s.invoke(h, "cling", {Variant::fromPtr(&c)})) == c.value + 1, "an object", thread);
+                expect(c.fire() == c.value + 1, "a stored function", thread);
+                heard = 0;
+                (void)c.add(1);
+                expect(heard == 1, "a signal", thread);
+                if (s.language.disconnects()) {
+                    const i64 id = asInt(s.invoke(h, "tie", {Variant::fromPtr(&c)}));
+                    expect(asInt(s.invoke(h, "cut", {Variant::fromPtr(&c), Variant(id)})) == 1, "a connection", thread);
+                }
+                s.host.objects().onObjectDestroying(&c);
+            }
+            expect(s.host.scriptHost().unloadScript(own).ok(), "the last unload", thread);
+        };
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back(work, t + 1);
+        }
+        while (std::chrono::steady_clock::now() < end) {
+            s.host.tick(0.001f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        for (std::thread& t : threads) {
+            t.join();
+        }
+        s.hook.quiet = false;
+        std::printf("  %d rounds\n", rounds.load());
+        CYBRYD_CHECK(wrong == 0);
+        CYBRYD_CHECK(s.host.scriptHost().unloadScript(shared).ok());
+        s.host.tick(0.0f);
+        CYBRYD_CHECK(s.host.scriptHost().findRuntime(s.language.runtime)->stats().loadedModules == 0);
+        CYBRYD_CHECK(s.host.objects().liveCount() == objects);
+    });
 }
 
 // Unloaded together with its context (what a mod that removes itself does): the VM closes once the call is over.

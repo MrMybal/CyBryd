@@ -131,6 +131,12 @@ Library audit of 2026-12-22.
   the other languages. Changed (result): an array in use refuses to change size, a script exception; equal elements
   keep their order in a sort, not-a-numbers come last; `formatInt`, `formatUInt` and `formatFloat` refuse a width or a
   precision over 65535.
+- **A1 — new tests: hostile scripts in every language, and threads.** `cybryd_hostile_tests` now also gives each
+  standard library, and the imports of a WebAssembly module, arguments they cannot use (dates, formats, sizes, addresses:
+  6,000 calls), and runs four threads at once in each language: calls, errors, functions and signals given to C++,
+  versions that are loaded and unloaded. With the tests of B2 to B15 it covers a script that unloads itself, the
+  connection of another script, a forged handle, 10,000 errors in a row and patterns that never end. It runs with every
+  build, under AddressSanitizer with `CYBRYD_SANITIZE_ADDRESS`. No change of the library.
 
 ## 0.2.0 — 2026-12-16
 
