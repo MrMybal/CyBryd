@@ -35,7 +35,7 @@ constexpr std::string_view kUsageText =
     "  codegen <target> --profile P --out DIR [--name N] [--library L]...\n"
     "  compile --runtime R --profile P --out FILE [--no-debug] [--no-optimize] SOURCE\n"
     "  check   --runtime R --profile P SOURCE\n"
-    "  mod check [--default-profile P] [--grant P]... [--fallback] [--plugin LIB]... DIR...\n"
+    "  mod check [--default-profile P] [--grant P]... [--fallback] [--allow-runtime R]... [--plugin LIB]... DIR...\n"
     "  plugin check LIB\n"
     "  debug   --profile P [--port N | --stdio] [--source-root DIR]\n"
     "                                                       Debug Adapter Protocol server (CYBRYD_WITH_DEBUG):\n"
@@ -53,6 +53,7 @@ struct Args {
     std::vector<std::string> libraries;
     std::optional<std::string_view> defaultProfile;
     std::vector<std::string> grants;
+    std::vector<std::string> allowedRuntimes; ///< besides those of ModPolicy
     std::vector<std::string> plugins;
     bool fallback = false;
     bool debug = true;
@@ -74,6 +75,7 @@ std::optional<Args> parse(std::span<const std::string_view> args, std::ostream& 
         };
         std::optional<std::string_view> library;
         std::optional<std::string_view> grant;
+        std::optional<std::string_view> allowed;
         std::optional<std::string_view> plugin;
         std::optional<std::string_view>* slot = arg == "--profile"           ? &a.profile
                                                 : arg == "--out"             ? &a.out
@@ -82,6 +84,7 @@ std::optional<Args> parse(std::span<const std::string_view> args, std::ostream& 
                                                 : arg == "--library"         ? &library
                                                 : arg == "--default-profile" ? &a.defaultProfile
                                                 : arg == "--grant"           ? &grant
+                                                : arg == "--allow-runtime"   ? &allowed
                                                 : arg == "--plugin"          ? &plugin
                                                 : arg == "--port"            ? &a.port
                                                 : arg == "--source-root"     ? &a.sourceRoot
@@ -94,6 +97,8 @@ std::optional<Args> parse(std::span<const std::string_view> args, std::ostream& 
                 a.libraries.emplace_back(*library);
             } else if (slot == &grant) {
                 a.grants.emplace_back(*grant);
+            } else if (slot == &allowed) {
+                a.allowedRuntimes.emplace_back(*allowed);
             } else if (slot == &plugin) {
                 a.plugins.emplace_back(*plugin);
             }
@@ -290,6 +295,7 @@ int modCheck(BrydHost& host, const Args& a, std::ostream& out, std::ostream& err
         policy.defaultProfile = std::string(*a.defaultProfile);
     }
     policy.grantableProfiles = a.grants;
+    policy.allowedRuntimes.insert(policy.allowedRuntimes.end(), a.allowedRuntimes.begin(), a.allowedRuntimes.end());
     policy.onDeniedProfile = a.fallback ? ModProfileFallback::DefaultProfile : ModProfileFallback::Refuse;
     ModLoader loader(host, policy);
     for (usize i = 1; i < a.positional.size(); ++i) {

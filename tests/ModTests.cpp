@@ -449,14 +449,64 @@ CYBRYD_TEST(Mod_NoNativeAccessInModProfiles) {
 CYBRYD_TEST(Mod_NeverRunsPython) {
     Host f;
     CYBRYD_REQUIRE(f.ok);
-    // Refused whether the host has the Python runtime or not: CPython has no sandbox.
-    ModLoader loader(f.host);
+    // Refused whether the host has the Python runtime or not, and allows it or not: CPython has no sandbox.
+    ModPolicy policy{};
+    policy.allowedRuntimes.emplace_back("python");
+    ModLoader loader(f.host, policy);
     CYBRYD_CHECK(loader.add(modMemory("builtin:m.py", Files{
         {"mod.cybryd.json", R"({"id":"m.py","version":"1","runtimes":["python"],
                                "entryPoints":[{"file":"main.py","export":"onLoad"}]})"},
         {"main.py", "def onLoad():\n    return 3\n"}})).ok());
     (void)loader.check(/*compile=*/false);
     CYBRYD_CHECK(refusedWith(loader, "m.py", ErrorCode::PermissionDenied, "never mods"));
+}
+
+// The languages of mods are those of ModPolicy::allowedRuntimes: by default none without a sandbox of its own.
+CYBRYD_TEST(Mod_OnlyAllowedLanguages) {
+    Host f;
+    CYBRYD_REQUIRE(f.ok);
+    CYBRYD_CHECK(ModPolicy{}.allowedRuntimes == std::vector<std::string>({"luau", "angelscript", "nodal", "wasm"}));
+    {
+        ModPolicy policy{};
+        policy.allowedRuntimes = {"wasm"};
+        ModLoader loader(f.host, policy);
+        CYBRYD_CHECK(loader.add(luauMod("m.luau")).ok());
+        CYBRYD_CHECK(loader.loadAll().failed());
+        CYBRYD_CHECK(refusedWith(loader, "m.luau", ErrorCode::PermissionDenied, "'luau' is not allowed"));
+    }
+#if defined(CYBRYD_WITH_LUAJIT) && CYBRYD_WITH_LUAJIT
+    {
+        ModLoader loader(f.host);
+        CYBRYD_CHECK(loader.add(modMemory("builtin:m.lua", Files{
+            {"mod.cybryd.json", R"({"id":"m.lua","version":"1","runtimes":["luajit"],
+                                   "entryPoints":[{"file":"main.lua","export":"onLoad"}]})"},
+            {"main.lua", std::string(kOkScript)}})).ok());
+        CYBRYD_CHECK(loader.loadAll().failed());
+        CYBRYD_CHECK(refusedWith(loader, "m.lua", ErrorCode::PermissionDenied, "'luajit' is not allowed"));
+    }
+#endif
+#if defined(CYBRYD_WITH_CSHARP) && CYBRYD_WITH_CSHARP && !defined(__ANDROID__)
+    // C# reaches the whole of .NET: files, processes, network.
+    const Files cs{{"mod.cybryd.json", R"({"id":"m.cs","version":"1","runtimes":["luau","csharp"],
+                                          "entryPoints":[{"file":"main.cs","export":"onLoad"}]})"},
+                   {"main.cs", "public static class Mod\n{\n    public static int onLoad() => "
+                               "System.Environment.ProcessId != 0 ? 3 : 0;\n}\n"}};
+    {
+        ModLoader loader(f.host);
+        CYBRYD_CHECK(loader.add(modMemory("builtin:m.cs", cs)).ok());
+        CYBRYD_CHECK(loader.loadAll().failed());
+        CYBRYD_CHECK(refusedWith(loader, "m.cs", ErrorCode::PermissionDenied, "'csharp' is not allowed"));
+        CYBRYD_CHECK(f.host.scriptHost().aggregatedStats().loadedModules == 0);
+    }
+    {
+        ModPolicy policy{};
+        policy.allowedRuntimes.emplace_back("csharp"); // a host that trusts its mods
+        ModLoader loader(f.host, policy);
+        CYBRYD_CHECK(loader.add(modMemory("builtin:m.cs", cs)).ok());
+        CYBRYD_CHECK(loader.loadAll().ok());
+        CYBRYD_CHECK(record(loader, "m.cs").state == ModState::Loaded);
+    }
+#endif
 }
 
 CYBRYD_TEST(Mod_FailedLoadRefusesDependents) {

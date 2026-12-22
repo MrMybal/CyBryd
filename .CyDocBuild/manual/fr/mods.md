@@ -29,7 +29,7 @@ Fournissez le script indiquÃ© avec un export `onLoad`. L'hÃ´te choisit le pr
 cybrydc mod check --default-profile Mod --grant Mod Mods
 ```
 
-Utilisez l'outil de votre projet avec son profil `Mod` enregistrÃ©. Les points d'entrÃ©e Luau, LuaJIT et AngelScript doivent Ãªtre des sources. Python et les mods natifs sont refusÃ©s. Les profils autorisant FFI native, fichiers ou rÃ©seau sont refusÃ©s. C# est du code de confiance sans sandbox ; choisissez la politique de l'hÃ´te en consÃ©quence.
+Utilisez l'outil de votre projet avec son profil `Mod` enregistrÃ©. Les langages permis aux mods sont ceux de `ModPolicy::allowedRuntimes` : par dÃ©faut Luau, AngelScript, graphes (`nodal`) et WebAssembly. Les points d'entrÃ©e textuels doivent Ãªtre des sources. Python et les mods natifs sont toujours refusÃ©s. Les profils autorisant FFI native, fichiers ou rÃ©seau sont refusÃ©s. C# et LuaJIT sont refusÃ©s par dÃ©faut : C# atteint tout .NET et n'a pas de sandbox. Les ajouter Ã  la liste revient Ã  confier le processus Ã  chaque mod.
 
 ## Plugins {#plugins}
 

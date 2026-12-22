@@ -699,7 +699,7 @@ Au chargement, `ModLoader` :
 (membres inconnus ou dupliqués refusés). L'isolation passe par un contexte d'exécution par mod
 (`BrydHost::createContext`) : chaque runtime y crée sa VM Luau, son moteur AngelScript et ses instances Wasm, sous les
 quotas du profil attribué. `ModPolicy` décrit ce que l'hôte accorde (profil par défaut, profils accordables, refus
-ou profil réduit). Un mod en échec est déchargé entièrement et ses dépendants refusés ; les autres se chargent.
+ou profil réduit, langages permis : par défaut Luau, AngelScript, graphes et WebAssembly, donc ni C# ni LuaJIT). Un mod en échec est déchargé entièrement et ses dépendants refusés ; les autres se chargent.
 
 ### 9.3 Règles de sécurité
 

@@ -586,6 +586,12 @@ void ModLoader::checkOne(ModRecord& mod, bool compile) {
                    "runtime '" + runtime + "' is not available");
             return;
         }
+        if (std::find(policy_.allowedRuntimes.begin(), policy_.allowedRuntimes.end(), runtime) ==
+            policy_.allowedRuntimes.end()) {
+            refuse(mod, Status(ErrorCode::PermissionDenied, "The mod's language is not allowed in mods"),
+                   "runtime '" + runtime + "' is not allowed in mods (ModPolicy::allowedRuntimes)");
+            return;
+        }
     }
 
     // The profile: requested, granted by the policy, defined on the host.

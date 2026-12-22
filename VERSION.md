@@ -32,6 +32,11 @@ Library audit of 2026-12-22.
   still queued.** `ObjectTable::onModuleUnregistered` forgot the queue of `collect()`: the next tick called the destroy
   function of a module that may be unloaded. Such an object the engine frees itself (`onObjectDestroying`) is no longer
   destroyed a second time either. `onModuleUnregistered` counts the queued objects.
+- **B4 — fixed (mods): a mod can no longer be written in C#.** `ModLoader` refused Python only, so a C# mod of the most
+  restricted profile had all of .NET: files, processes, network. New member `ModPolicy::allowedRuntimes`, the languages
+  of mods: by default `luau`, `angelscript`, `nodal` and `wasm`. Changed (API, result): C# and LuaJIT mods are refused
+  with `PermissionDenied` unless the host adds them; Python is refused even if listed. New option
+  `cybrydc mod check --allow-runtime R`.
 
 ## 0.2.0 — 2026-12-16
 

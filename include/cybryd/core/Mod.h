@@ -13,8 +13,10 @@
 // ModLoader, for each mod (cybrydc mod check runs the same checks without loading):
 //   1. reads the manifest (strict JSON, unknown members refused) and the mod's file list;
 //   2. checks the CyBryd version range, the dependencies (present, in range, no cycle) and orders the mods;
-//   3. checks that the runtimes it names are registered (never "python": CPython is not sandboxed, it runs editor
-//      scripts only), and the semver range of each API library it uses;
+//   3. checks that the runtimes it names are registered and among ModPolicy::allowedRuntimes: by default the languages
+//      with a sandbox of their own, so neither "csharp" (.NET reaches files, processes and the network) nor "luajit";
+//      never "python", whatever the policy: CPython runs editor scripts only. Checks the semver range of each API
+//      library it uses;
 //   4. assigns a profile: the requested one if ModPolicy grants it, else the policy's default one or a refusal;
 //      the profile must make every library of the mod visible, and must not allow native FFI, files or network
 //      (ScriptLimits::allowNativeFfi, allowFileIo, allowNetwork: LuaJIT's ffi and io step outside the sandbox);
@@ -127,6 +129,9 @@ struct ModPolicy {
     std::string defaultProfile = "Mod";          ///< For mods that request none; always grantable.
     std::vector<std::string> grantableProfiles;  ///< Other profiles a mod may get by requesting them.
     ModProfileFallback onDeniedProfile = ModProfileFallback::Refuse;
+    /// Languages (runtime names) mods may be written in. Adding one without a sandbox ("csharp", "luajit") trusts every
+    /// mod with the process. "python" is refused all the same.
+    std::vector<std::string> allowedRuntimes = {"luau", "angelscript", "nodal", "wasm"};
     /// Native code in mods (not sandboxed): needs CYBRYD_ALLOW_NATIVE_MODS=ON as well. Not implemented in this
     /// version: such a mod is refused with NotSupported instead of PermissionDenied.
     bool allowNativeMods = false;
