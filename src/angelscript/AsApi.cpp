@@ -3,10 +3,11 @@
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "AsApi.h"
 
+#include "../core/NumberText.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -275,9 +276,7 @@ private:
             if (!std::isfinite(d)) {
                 return std::nullopt;
             }
-            char buffer[40];
-            std::snprintf(buffer, sizeof(buffer), "%.17g", d);
-            std::string text = buffer;
+            std::string text = numberText(d, 17);
             if (text.find_first_of(".e") == std::string::npos) {
                 text += ".0";
             }

@@ -3,6 +3,8 @@
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "cybryd/core/StaticBinding.h"
 
+#include "NumberText.h"
+
 #include "cysokl/hash/Hash.h"
 
 #include <cmath>
@@ -131,8 +133,7 @@ std::optional<std::string> staticDefaultLiteral(const Variant& value, StaticKind
         if (!v || !std::isfinite(*v)) {
             return std::nullopt;
         }
-        std::snprintf(text, sizeof(text), "%a", *v); // exact
-        return "cybryd::StaticValue::ofF64(" + std::string(text) + ")";
+        return "cybryd::StaticValue::ofF64(" + exactText(*v) + ")";
     }
     return std::nullopt; // math values, void
 }

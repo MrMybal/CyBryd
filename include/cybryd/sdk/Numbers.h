@@ -95,4 +95,13 @@ private:
     bool negative_ = false;
 };
 
+/// The identifier that a script gives as a double: a whole number from 1 to 2^53; else 0, which identifies nothing.
+[[nodiscard]] constexpr u64 identifierOf(f64 v) noexcept {
+    if (!(v >= 1.0 && v <= 9007199254740992.0)) { // not a number neither
+        return 0;
+    }
+    const auto id = static_cast<u64>(v);
+    return static_cast<f64>(id) == v ? id : 0;
+}
+
 } // namespace cybryd

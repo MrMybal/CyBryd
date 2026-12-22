@@ -191,3 +191,26 @@ CY_EXPORT("known") int32_t known(uint64_t id) {
 CY_EXPORT("whole") int32_t whole(int32_t x) { return x; }
 
 CY_EXPORT("real") float real(float x) { return x; }
+
+/* Strings of C++ that a module does not take. how: 0 leaves them, 1 takes each, 2 does not even ask for them, 3 takes
+ * the first one again after the others. */
+CY_EXPORT("hoard") int32_t hoard(int32_t how, int32_t count) {
+    static char text[1u << 20];
+    const cy_ref method = cy_method(cy_type("Gate"), "text");
+    const cy_value args[1] = {cy_int((int64_t)sizeof(text))};
+    cy_value first;
+    for (int32_t i = 0; i < count; ++i) {
+        cy_value r;
+        cy_invoke(method, 0, args, 1, how == 2 ? 0 : &r);
+        if (i == 0) {
+            first = r;
+        }
+        if ((how & 1) != 0 && cy_string_copy(r, text, sizeof(text)) != sizeof(text)) {
+            return -1;
+        }
+    }
+    if (how == 3) {
+        cy_string_copy(first, text, sizeof(text));
+    }
+    return count;
+}

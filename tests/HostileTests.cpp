@@ -21,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <clocale>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -59,6 +60,7 @@ struct Gate {
     static void keep(cysigyr::ScriptFunction<i32(i32)> fn) { gKept = std::move(fn); }
     static i32 weigh(Counter* c) { return c != nullptr ? c->value : -1; }
     static u64 serial() { return gSerial; }
+    static std::string text(u32 length) { return std::string(length, 'x'); }
     static bool same(u64 id) { return id == gSerial; }
 };
 
@@ -205,6 +207,8 @@ struct Stage {
                                type.template method<&Gate::weigh>("weigh", {"counter"})
                                    .flags(cysigyr::MethodFlags::ScriptCallable);
                                type.template method<&Gate::serial>("serial").flags(cysigyr::MethodFlags::ScriptCallable);
+                               type.template method<&Gate::text>("text", {"length"})
+                                   .flags(cysigyr::MethodFlags::ScriptCallable);
                                type.template method<&Gate::same>("same", {"id"})
                                    .flags(cysigyr::MethodFlags::ScriptCallable);
                            })
@@ -711,6 +715,107 @@ CYBRYD_TEST(Hostile_NumbersAreNotCut) {
             const Result<Variant> largest = s.invoke(h, "largest");
             CYBRYD_CHECK(largest.ok() && largest.value().asU64() == ~u64{0});
         }
+    });
+}
+
+/// The process in a language that writes 1,5, when the machine has one.
+class DecimalComma {
+public:
+    DecimalComma() : before_(std::setlocale(LC_ALL, nullptr)) {
+        for (const char* name : {"fr-FR", "fr_FR.UTF-8", "de_DE.UTF-8", "fr_FR", "de_DE"}) {
+            if (std::setlocale(LC_ALL, name) != nullptr && std::localeconv()->decimal_point[0] == ',') {
+                set_ = true;
+                return;
+            }
+        }
+        std::printf("  no language with a decimal comma here\n");
+    }
+    ~DecimalComma() { std::setlocale(LC_ALL, before_.c_str()); }
+    DecimalComma(const DecimalComma&) = delete;
+    DecimalComma& operator=(const DecimalComma&) = delete;
+    [[nodiscard]] bool isSet() const noexcept { return set_; }
+
+private:
+    std::string before_;
+    bool set_ = false;
+};
+
+// An editor speaks the language of its user, often one that writes 1,5: a script does not change with it.
+CYBRYD_TEST(Hostile_NumbersInAnyLanguage) {
+    const DecimalComma comma;
+    if (!comma.isSet()) {
+        return;
+    }
+    forEachLanguage("numbers", [](Stage& s) {
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        if (s.language.extension == ".wasm") {
+            return; // its numbers are never text
+        }
+        const Result<Variant> r = s.invoke(h, "half");
+        CYBRYD_CHECK(r.ok() && r.value().asF64() == (s.language.extension == ".cygraph" ? 0.5 : 0.0));
+        std::printf("  %s, %g\n", r.status().message(), r.valueOr(Variant()).asF64().value_or(-1.0));
+    });
+}
+
+// What is no connection undoes none: not the nearest one either.
+CYBRYD_TEST(Hostile_DisconnectsOnlyAConnection) {
+    forEachLanguage("hostile", [](Stage& s) {
+        const std::string& runtime = s.language.runtime;
+        if (runtime != "luau" && runtime != "luajit" && runtime != "python") {
+            return; // a connection is an integer there: see Hostile_NumbersAreNotCut
+        }
+        int calls = 0;
+        gAct = [&](i32) { return ++calls, Status::success(); };
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        Counter c{};
+        const f64 id = s.invoke(h, "tie", {Variant::fromPtr(&c)}).valueOr(Variant()).asF64().value_or(0.0);
+        CYBRYD_REQUIRE(id > 0.0);
+        s.hook.quiet = true;
+        constexpr f64 kInfinity = std::numeric_limits<f64>::infinity();
+        for (const f64 wrong : {id + 0.5, -id, -0.5, 0.0, 1e300, -1e300, kInfinity, -kInfinity, kInfinity - kInfinity,
+                                18446744073709551616.0 + id}) {
+            CYBRYD_CHECK(s.invoke(h, "cut", {Variant::fromPtr(&c), Variant(wrong)}).failed());
+            calls = 0;
+            c.changed.emit(1);
+            CYBRYD_CHECK(calls == 1);
+            if (calls != 1) {
+                std::printf("  %g undid %g\n", wrong, id);
+                return;
+            }
+        }
+        for (const Variant& wrong : {Variant(~u64{0}), Variant(i64{-9007199254740995}), Variant("x"), Variant()}) {
+            CYBRYD_CHECK(s.invoke(h, "cut", {Variant::fromPtr(&c), wrong}).failed());
+        }
+        CYBRYD_CHECK(s.invoke(h, "cut", {Variant::fromPtr(&c), Variant(static_cast<i64>(id))}).ok());
+        calls = 0;
+        c.changed.emit(1);
+        CYBRYD_CHECK(calls == 0);
+        s.host.objects().onObjectDestroying(&c);
+    });
+}
+
+// The strings of C++ that a module left there count: it cannot fill the memory of the host with them.
+CYBRYD_TEST(Hostile_WasmStringsAreCounted) {
+    forEachLanguage("hostile", [](Stage& s) {
+        if (s.language.extension != ".wasm") {
+            return;
+        }
+        cysigyr::ScriptLimits limits = cysigyr::ScriptLimits::trustedGameplay();
+        limits.maxExecutionTimeUs = 0;
+        limits.maxInstructions = 0;
+        limits.maxMemoryBytes = 32u << 20;
+        s.host.scriptHost().setContextLimits(s.host.contextOf(conformance::kFullProfile).value(), limits);
+        const cysigyr::HostScriptHandle h = s.load();
+        CYBRYD_REQUIRE(h.isValid());
+        const Result<Variant> left = s.invoke(h, "hoard", {Variant(i64{0}), Variant(i64{400})}); // 400 MiB
+        CYBRYD_CHECK(left.failed() && left.status().code() == ErrorCode::OutOfMemory);
+        CYBRYD_CHECK(asInt(s.invoke(h, "hoard", {Variant(i64{0}), Variant(i64{20})})) == 20); // forgotten with the call
+        CYBRYD_CHECK(asInt(s.invoke(h, "hoard", {Variant(i64{1}), Variant(i64{400})})) == 400);
+        CYBRYD_CHECK(asInt(s.invoke(h, "hoard", {Variant(i64{2}), Variant(i64{400})})) == 400);
+        s.hook.quiet = true;
+        CYBRYD_CHECK(s.invoke(h, "hoard", {Variant(i64{3}), Variant(i64{3})}).failed()); // each only once
     });
 }
 

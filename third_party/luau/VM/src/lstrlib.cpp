@@ -3,6 +3,7 @@
 #include "lualib.h"
 
 #include "lstring.h"
+#include "Luau/DecimalPoint.h" // CyBryd
 
 #include <ctype.h>
 #include <string.h>
@@ -1165,6 +1166,7 @@ static int str_format(lua_State* L)
             case 'G':
             {
                 snprintf(buff, sizeof(buff), form, (double)luaL_checknumber(L, arg));
+                Luau::useDecimalPoint(buff); // CyBryd
                 break;
             }
             case 'q':

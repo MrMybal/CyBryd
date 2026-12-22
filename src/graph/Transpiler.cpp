@@ -14,6 +14,7 @@
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "Transpiler.h"
 
+#include "../core/NumberText.h"
 #include "cybryd/sdk/Numbers.h"
 
 #include <array>
@@ -101,9 +102,7 @@ std::string number(f64 d) {
         std::snprintf(buf, sizeof(buf), "%.0f", d);
         return d < 0 ? "(" + std::string(buf) + ")" : std::string(buf);
     }
-    char buf[40];
-    std::snprintf(buf, sizeof(buf), "%.17g", d);
-    return d < 0 ? "(" + std::string(buf) + ")" : std::string(buf);
+    return d < 0 ? "(" + numberText(d, 17) + ")" : numberText(d, 17);
 }
 
 constexpr std::string_view kPrelude = R"(local __cy_type = type

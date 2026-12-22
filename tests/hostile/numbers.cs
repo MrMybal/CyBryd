@@ -30,6 +30,9 @@ public static class Script
     public static long choice(Small x) => (long)x;
     public static Large largest() => Large.Last;
 
+    // Whatever the decimal point of the process.
+    public static long half() => 1.5 * 2 == 3 && Value.Of(1.5).AsDouble() == 1.5 ? 0 : 1;
+
     // What a value asked for as a type that cannot hold it does: the number of the first check that fails, else 0.
     public static long large()
     {

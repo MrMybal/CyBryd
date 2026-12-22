@@ -6,9 +6,10 @@
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "LuaJitCommon.h"
 
+#include "../core/NumberText.h"
+
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <string>
 #include <type_traits>
 
@@ -31,35 +32,35 @@ struct MathInfo<Vec2f> {
     static constexpr Kind kKind = Kind::Vec2;
     static constexpr int kDim = 2;
     static constexpr const char* kName = "Vec2";
-    static constexpr const char* kFormat = "%.9g";
+    static constexpr int kDigits = 9;
 };
 template <>
 struct MathInfo<Vec3f> {
     static constexpr Kind kKind = Kind::Vec3;
     static constexpr int kDim = 3;
     static constexpr const char* kName = "Vec3";
-    static constexpr const char* kFormat = "%.9g";
+    static constexpr int kDigits = 9;
 };
 template <>
 struct MathInfo<Vec4f> {
     static constexpr Kind kKind = Kind::Vec4;
     static constexpr int kDim = 4;
     static constexpr const char* kName = "Vec4";
-    static constexpr const char* kFormat = "%.9g";
+    static constexpr int kDigits = 9;
 };
 template <>
 struct MathInfo<Quatf> {
     static constexpr Kind kKind = Kind::Quat;
     static constexpr int kDim = 4;
     static constexpr const char* kName = "Quat";
-    static constexpr const char* kFormat = "%.9g";
+    static constexpr int kDigits = 9;
 };
 template <>
 struct MathInfo<DVec3> {
     static constexpr Kind kKind = Kind::DVec3;
     static constexpr int kDim = 3;
     static constexpr const char* kName = "DVec3";
-    static constexpr const char* kFormat = "%.17g";
+    static constexpr int kDigits = 17;
 };
 
 Comps comps(const Vec2f& v) { return {v.x, v.y, 0.0, 0.0}; }
@@ -192,10 +193,8 @@ int mathToString(lua_State* L) {
     std::string text = MathInfo<T>::kName;
     text += '(';
     for (int i = 0; i < MathInfo<T>::kDim; ++i) {
-        char buffer[32];
-        std::snprintf(buffer, sizeof(buffer), MathInfo<T>::kFormat, c[static_cast<usize>(i)]);
         text += i == 0 ? "" : ", ";
-        text += buffer;
+        text += numberText(c[static_cast<usize>(i)], MathInfo<T>::kDigits);
     }
     text += ')';
     lua_pushlstring(L, text.data(), text.size());

@@ -3,6 +3,8 @@
 // Copyright (c) 2026 MrMybal CyberAlien - MIT License
 #include "Json.h"
 
+#include "NumberText.h"
+
 #include <cmath>
 #include <cstdlib>
 
@@ -358,14 +360,12 @@ private:
                 return error("invalid number");
             }
         }
-        const std::string literalText(text_.substr(start, pos_ - start));
-        char* end = nullptr;
-        const double v = std::strtod(literalText.c_str(), &end);
-        if (end != literalText.c_str() + literalText.size() || !std::isfinite(v)) {
+        const std::optional<f64> v = readNumber(text_.substr(start, pos_ - start));
+        if (!v) {
             return error("invalid number");
         }
         out.kind = Value::Kind::Number;
-        out.number = v;
+        out.number = *v;
         return true;
     }
 

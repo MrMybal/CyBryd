@@ -14,6 +14,8 @@
 #include "LuauInt64.h"
 #include "LuauMath.h"
 
+#include "../core/NumberText.h"
+
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
 #include "cybryd/sdk/BudgetClock.h"
@@ -1164,7 +1166,7 @@ int signalNamecall(lua_State* L) {
         return 1;
     }
     if (std::strcmp(method, "disconnect") == 0) {
-        const auto id = static_cast<cysigyr::SignalConnectionId>(luaL_checknumber(L, 2));
+        const auto id = static_cast<cysigyr::SignalConnectionId>(identifierOf(luaL_checknumber(L, 2)));
         if (vm.current == nullptr) {
             raise(L, Status(ErrorCode::InvalidState, "No script owns this connection"));
         }
@@ -1768,11 +1770,7 @@ std::string_view pathOf(const lua_Debug& ar) {
     return source;
 }
 
-std::string formatNumber(double d) {
-    char text[40];
-    std::snprintf(text, sizeof text, "%.14g", d);
-    return text;
-}
+std::string formatNumber(double d) { return numberText(d, 14); }
 
 void LuauRuntime::debugAt(lua_State* L, int line) {
     ContextVm& vm = vmOf(L);

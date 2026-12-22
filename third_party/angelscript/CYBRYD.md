@@ -18,6 +18,7 @@ changes, marked `CyBryd` in the source, all in `add_on`:
   the script is over its limits. The runtime installs what it calls.
 - `formatInt`, `formatUInt` and `formatFloat` measure the text before they write it: upstream guessed its size, and
   `formatFloat(1e300)` ended the process on Windows. A width or a precision over 65535 raises an exception.
+  `formatFloat` writes '.', whatever the decimal point of the process's language.
 - `array`: the methods of the elements that an array calls (constructor, destructor, `opAssign`, `opCmp`, `opEquals`) may
   use that array. Upstream then read freed memory; the array now refuses to change size while it is in use, and takes
   elements out before it destroys them. `removeRange` no longer writes outside of the array when `start + count`

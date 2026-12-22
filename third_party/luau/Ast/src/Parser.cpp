@@ -3,6 +3,7 @@
 
 #include "Luau/Ast.h"
 #include "Luau/Common.h"
+#include "Luau/DecimalPoint.h" // CyBryd
 #include "Luau/TimeTrace.h"
 
 #include <algorithm>
@@ -4220,7 +4221,7 @@ static ConstantNumberParseResult parseDouble(double& result, const char* data)
         return parseInteger(result, data, 16); // pass in '0x' prefix, it's handled by 'strtoull'
 
     char* end = nullptr;
-    double value = strtod(data, &end);
+    double value = Luau::parseNumber(data, &end); // CyBryd: not strtod
 
     // trailing non-numeric characters
     if (*end != 0)

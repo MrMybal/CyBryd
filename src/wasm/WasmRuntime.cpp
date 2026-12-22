@@ -135,7 +135,9 @@ struct InstanceState {
     std::unordered_map<std::string, u32> refIndex;
     std::unordered_set<u64> handles; ///< One reference held on each.
     ConnectionList connections;
-    std::vector<std::optional<std::string>> strings; ///< Host strings, slot = index + 1.
+    std::unordered_map<u32, std::string> strings; ///< Host strings by slot, until taken or the end of the call.
+    u32 lastString = 0;                           ///< Slots are not used again within a call.
+    usize stringBytes = 0;                        ///< What `strings` holds, see stringCost.
     std::vector<Frame*> frames;
     bool hasDispatch = false;
 
@@ -506,6 +508,8 @@ public:
         ~Entry() {
             if (--st_.depth == 0) {
                 st_.strings.clear();
+                st_.lastString = 0;
+                st_.stringBytes = 0;
                 if (script_.dropped != nullptr) {
                     runtime_.drop(std::move(script_.dropped));
                 }
@@ -726,10 +730,11 @@ Result<Variant> toVariant(InstanceState& st, IWasmInstance& instance, const CyVa
         const u32 ptr = v.get<u32>(0);
         const u32 len = v.get<u32>(4);
         if ((v.flags & kHostString) != 0) {
-            if (ptr == 0 || ptr > st.strings.size() || !st.strings[ptr - 1]) {
+            const auto kept = st.strings.find(ptr);
+            if (kept == st.strings.end()) {
                 return Status(ErrorCode::InvalidArgument, "Unknown host string slot");
             }
-            return Variant::fromOwnedString(*st.strings[ptr - 1]);
+            return Variant::fromOwnedString(kept->second);
         }
         CY_TRY_ASSIGN(const std::string text, readString(instance, ptr, len));
         return Variant::fromOwnedString(text);
@@ -752,11 +757,24 @@ Result<Variant> toVariant(InstanceState& st, IWasmInstance& instance, const CyVa
     return Status(ErrorCode::InvalidArgument, "Unknown cy_value kind");
 }
 
-CyValue hostString(InstanceState& st, std::string_view text) {
-    st.strings.emplace_back(std::string(text));
+/// What a waiting string takes, itself and its place in the map.
+constexpr usize stringCost(usize length) noexcept { return length + 96; }
+
+/// A string for the guest, which takes it when it wants to (string_take): until then the host keeps it. All those that
+/// wait hold at most what the memory quota of the script allows its own memory.
+Result<CyValue> hostString(InstanceState& st, std::string_view text) {
+    const usize limit = st.script->cx->limits.maxMemoryBytes;
+    const usize cost = stringCost(text.size());
+    if (limit != 0 && (cost > limit || st.stringBytes > limit - cost)) {
+        st.script->runtime->limitExceeded(st, "memory quota");
+        return Status(ErrorCode::OutOfMemory, "The strings that a Wasm script did not take exceed its memory quota");
+    }
+    st.strings.emplace(st.lastString + 1, text);
+    ++st.lastString;
+    st.stringBytes += cost;
     CyValue out = CyValue::of(Kind::String);
     out.flags = kHostString;
-    out.put(static_cast<u32>(st.strings.size()), 0);
+    out.put(st.lastString, 0);
     out.put(static_cast<u32>(text.size()), 4);
     return out;
 }
@@ -977,6 +995,9 @@ Status hostInvoke(IWasmInstance& in, u64* s) noexcept {
         Binder& binder = binderOf(st);
         CY_TRY_ASSIGN(const Variant result,
                       binder.call(*ref->type, *ref->method, self, std::span<const Variant>(args.data(), argc)));
+        if (resultPtr == 0) {
+            return Status::success(); // the guest does not want the result
+        }
         CY_TRY_ASSIGN(const CyValue out, fromVariant(st, result));
         return writeValue(in, resultPtr, out);
     });
@@ -1081,16 +1102,18 @@ Status hostReturn(IWasmInstance& in, u64* s) noexcept {
 Status hostStringTake(IWasmInstance& in, u64* s) noexcept {
     return guarded(in, [&](InstanceState& st) -> Status {
         const u32 slot = i32Of(s[0]);
-        if (slot == 0 || slot > st.strings.size() || !st.strings[slot - 1]) {
+        const auto kept = st.strings.find(slot);
+        if (kept == st.strings.end()) {
             return Status(ErrorCode::InvalidArgument, "Unknown host string slot");
         }
-        const std::string& text = *st.strings[slot - 1];
+        const std::string& text = kept->second;
         const u32 capacity = i32Of(s[2]);
         const u32 n = static_cast<u32>(std::min<usize>(text.size(), capacity));
         CY_TRY_ASSIGN(const std::span<std::byte> dst, memoryRange(in, i32Of(s[1]), n));
         std::memcpy(dst.data(), text.data(), n);
         s[0] = static_cast<u32>(text.size());
-        st.strings[slot - 1].reset();
+        st.stringBytes -= stringCost(text.size());
+        st.strings.erase(kept);
         return Status::success();
     });
 }

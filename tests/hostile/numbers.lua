@@ -35,3 +35,21 @@ function large()
     end
     return 0
 end
+
+-- Whatever the decimal point of the process: the number of the first check that fails, else 0.
+function half()
+    local checks = {
+        1.5 * 2 == 3 and 2.5e-1 * 4 == 1,
+        tostring(1.5) == "1.5" and ("" .. 1.5) == "1.5",
+        tonumber("1.5") == 1.5 and "1.5" * 2 == 3 and tonumber(" -2.5e1 ") == -25 and tonumber("1,5") == nil,
+        string.format("%.2f %g %5.1f %s", 1.5, 2.5, 3.5, 4.5) == "1.50 2.5   3.5 4.5",
+        tostring(Vec2.new(1.5, 2)):find("1.5", 1, true) ~= nil,
+        tostring(DVec3.new(0.5, 2, 3)):find("0.5", 1, true) ~= nil,
+    }
+    for i, ok in ipairs(checks) do
+        if not ok then
+            return i
+        end
+    end
+    return 0
+end

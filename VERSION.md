@@ -180,6 +180,15 @@ Library audit of 2026-12-22.
 - **WebAssembly and C#: a reference follows the API** (B19). A type or a member that a script found was taken for up to
   date when the new API was at the address of the old one: after two changes of the API (C++ modules reloaded) the script
   used freed memory, or a method that its profile had lost. The API's serial number is compared now.
+- **Numbers do not depend on the language of the process** (B20). Once `setlocale` had chosen a language with a decimal
+  comma (French, German; graphical libraries do it), a graph or a mod manifest with `1.5` was refused, a Luau script
+  with `1.5` did not compile, and `tostring`, `string.format`, `formatFloat`, transpiled graphs, AngelScript default
+  values, static bindings and the debugger wrote `1,5`. Everything reads and writes `1.5` now.
+- **Luau and LuaJIT: `disconnect` takes only the number of a connection** (B20). 1.5 undid connection 1, and a negative
+  number or not-a-number was undefined behaviour: they are refused like an unknown connection.
+- **WebAssembly: the strings that a module does not take count** (B20). The host kept them until the end of the call,
+  outside of every limit: 400 MiB for a module limited to 32. Together they hold at most `maxMemoryBytes`, then the call
+  fails with `OutOfMemory`. `invoke` accepts 0 for the result, when the module does not want it.
 
 ## 0.2.0 — 2026-12-16
 

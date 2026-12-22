@@ -10,6 +10,7 @@
 #include "cybryd/angelscript/AngelScriptDeclarations.h"
 
 #include "AsApi.h"
+#include "../core/NumberText.h"
 #include "AsMath.h"
 
 #include "cybryd/core/BrydHost.h"
@@ -1737,11 +1738,7 @@ Result<Variant> AngelScriptRuntime::callFunction(AsScript& script, const Functio
 
 // --- Debugging ----------------------------------------------------------------------------------------------------
 
-std::string formatNumber(double d) {
-    char text[40];
-    std::snprintf(text, sizeof text, "%.14g", d);
-    return text;
-}
+std::string formatNumber(double d) { return numberText(d, 14); }
 
 cysigyr::ScriptDebugAction AngelScriptRuntime::stopContext(ContextEngine& ce, asIScriptContext* ctx,
                                                            const DebugLocation& where, const DebugStop& why) {

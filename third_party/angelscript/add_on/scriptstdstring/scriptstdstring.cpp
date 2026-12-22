@@ -3,6 +3,7 @@
 #include <assert.h> // assert()
 #include <sstream>  // std::stringstream
 #include <string.h> // strstr()
+#include <type_traits> // CyBryd
 #include <stdio.h>	// snprintf()
 #include <stdlib.h> // strtod()
 #ifndef __psp2__
@@ -598,6 +599,18 @@ static string Format(const string &fmt, T value, Sizes... sizes)
 	string buf(size_t(length) + 1, '\0');
 	snprintf(&buf[0], buf.size(), fmt.c_str(), int(sizes)..., value);
 	buf.resize(size_t(length));
+	for( size_t n = 0; std::is_floating_point<T>::value && n < buf.size(); n++ )
+	{
+		// CyBryd: always '.', not the decimal point of the process's language (a comma, or several bytes)
+		const char c = buf[n];
+		if( c == ',' || (c & 0x80) != 0 )
+		{
+			size_t end = n + 1;
+			while( end < buf.size() && (buf[end] & 0x80) != 0 ) end++;
+			buf.replace(n, end - n, ".");
+			break;
+		}
+	}
 	return Counted(buf);
 }
 

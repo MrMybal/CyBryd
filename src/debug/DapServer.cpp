@@ -6,6 +6,7 @@
 #include "cybryd/debug/DapServer.h"
 
 #include "../core/Json.h"
+#include "../core/NumberText.h"
 
 #include "cysigyr/script/ScriptHost.h"
 #include "cysigyr/script/ScriptRuntime.h"
@@ -86,11 +87,7 @@ std::string serialize(const json::Value& v) {
     switch (v.kind) {
     case json::Value::Kind::Null: return "null";
     case json::Value::Kind::Bool: return v.boolean ? "true" : "false";
-    case json::Value::Kind::Number: {
-        char text[40];
-        std::snprintf(text, sizeof text, "%.17g", v.number);
-        return text;
-    }
+    case json::Value::Kind::Number: return numberText(v.number, 17);
     case json::Value::Kind::String: return quote(v.string);
     case json::Value::Kind::Array: {
         std::vector<std::string> items;

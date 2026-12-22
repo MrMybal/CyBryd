@@ -1089,7 +1089,7 @@ int signalDisconnect(lua_State* L) {
     const ObjectHandle self = ObjectHandle::fromBits(box.objectBits);
     const std::string_view signal(box.name);
     const ExposedType& type = typeOfObject(L, vm, self);
-    const auto id = static_cast<cysigyr::SignalConnectionId>(detail::checkNumber(L, 2, "number"));
+    const auto id = static_cast<cysigyr::SignalConnectionId>(identifierOf(detail::checkNumber(L, 2, "number")));
     if (vm.current == nullptr) {
         raise(L, Status(ErrorCode::InvalidState, "No script owns this connection"));
     }

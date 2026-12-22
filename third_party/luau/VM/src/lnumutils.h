@@ -5,6 +5,8 @@
 #include <math.h>
 #include <cstdint>
 
+#include "Luau/DecimalPoint.h" // CyBryd
+
 #define luai_numadd(a, b) ((a) + (b))
 #define luai_numsub(a, b) ((a) - (b))
 #define luai_nummul(a, b) ((a) * (b))
@@ -125,4 +127,4 @@ inline double luai_lerpd(double a, double b, double t)
 
 LUAI_FUNC char* luai_num2str(char* buf, double n);
 
-#define luai_str2num(s, p) strtod((s), (p))
+#define luai_str2num(s, p) Luau::parseNumber((s), (p)) // CyBryd: not strtod

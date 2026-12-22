@@ -52,6 +52,16 @@
       ]
     },
     {
+      "name": "half",
+      "nodes": [
+        {"id": "half_start", "kind": "entry"},
+        {"id": "half_ret", "kind": "return", "inputs": {"value": 0.5}}
+      ],
+      "links": [
+        {"from": "half_start.then", "to": "half_ret.exec"}
+      ]
+    },
+    {
       "name": "below", "params": [{"name": "a"}, {"name": "b"}],
       "nodes": [
         {"id": "below_start", "kind": "entry"},

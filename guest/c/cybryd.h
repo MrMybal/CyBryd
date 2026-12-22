@@ -104,6 +104,7 @@ CY_IMPORT("method") cy_ref cy_method_n(cy_ref type, const char* name, uint32_t l
 CY_IMPORT("field") cy_ref cy_field_n(cy_ref type, const char* name, uint32_t len);
 CY_IMPORT("signal") cy_ref cy_signal_n(cy_ref type, const char* name, uint32_t len);
 CY_IMPORT("enum_value") int64_t cy_enum_value_n(const char* e, uint32_t elen, const char* name, uint32_t nlen);
+/* result: 0 when the module does not want it. */
 CY_IMPORT("invoke") void cy_invoke(cy_ref method, cy_object self, const cy_value* args, uint32_t argc, cy_value* result);
 CY_IMPORT("get") void cy_get(cy_ref field, cy_object self, cy_value* result);
 CY_IMPORT("set") void cy_set(cy_ref field, cy_object self, const cy_value* value);

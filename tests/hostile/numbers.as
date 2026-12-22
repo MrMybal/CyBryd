@@ -8,3 +8,12 @@ int small(uint16 x) { return x; }
 int whole(int x) { return x; }
 uint64 natural(uint64 x) { return x; }
 float real(float x) { return x; }
+
+// Whatever the decimal point of the process: the number of the first check that fails, else 0.
+int half() {
+    if (1.5 * 2 != 3) return 1;
+    if ("" + 1.5 != "1.5") return 2;
+    if (parseFloat("1.5") != 1.5) return 3;
+    if (formatFloat(1.5, "", 0, 2) != "1.50") return 4;
+    return 0;
+}

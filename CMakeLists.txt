@@ -546,6 +546,7 @@ if(CYBRYD_BUILD_TESTS)
         tests/ApiLibraryTests.cpp
         tests/ObjectTableTests.cpp
         tests/BrydHostTests.cpp
+        tests/NumberTextTests.cpp
         tests/Main.cpp)
     target_link_libraries(cybryd_core_tests PRIVATE CyBryd::Conformance)
 
