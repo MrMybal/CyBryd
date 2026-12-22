@@ -71,3 +71,7 @@ int search(int how, const string &in s, const string &in word, int from) {
     }
     return int(s.split(word).length());
 }
+
+int prepare() {
+    return 1;
+}

@@ -8,6 +8,7 @@
 
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
+#include "cybryd/sdk/BudgetClock.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/MemberCache.h"
@@ -104,7 +105,8 @@ struct ContextVm {
     u32 depth = 0;
     bool settle = false; ///< something to collect or close once no call is in progress
     u64 steps = 0;
-    Clock::time_point deadline{};
+    BudgetClock clock;    ///< its pace is the interval of the count hook
+    int hookInterval = 0; ///< instructions between two runs of the hook, as set last
     bool limitHit = false; ///< a limit was reached: a call too deep, unless `spent`
     bool spent = false; ///< its instructions or its time are spent: errors until the outermost call has returned
     Status lastStatus{};
@@ -407,7 +409,7 @@ private:
                 vm.limitHit = false;
                 vm.spent = false;
                 vm.lastStatus = Status::success();
-                vm.deadline = Clock::now() + std::chrono::microseconds(vm.limits.maxExecutionTimeUs);
+                vm.clock.start(vm.limits.maxExecutionTimeUs);
             }
             ++script.running;
             vm.current = &script;
@@ -451,8 +453,10 @@ private:
         if (vm.L == nullptr) {
             return;
         }
+        vm.clock = BudgetClock(static_cast<u32>(options_.hookInterval));
+        vm.hookInterval = l.maxExecutionTimeUs != 0 ? static_cast<int>(vm.clock.every()) : options_.hookInterval;
         lua_sethook(vm.L, vm.budgeted ? &countHook : nullptr, vm.budgeted ? LUA_MASKCOUNT : 0,
-                    vm.budgeted ? options_.hookInterval : 0);
+                    vm.budgeted ? vm.hookInterval : 0);
         const bool jit = options_.jit && (!vm.budgeted || options_.jitUnderBudgets);
         (void)luaJIT_setmode(vm.L, 0, LUAJIT_MODE_ENGINE | (jit ? LUAJIT_MODE_ON : LUAJIT_MODE_OFF));
     }
@@ -686,10 +690,10 @@ void countHook(lua_State* L, lua_Debug* ar) {
         luaL_error(L, "script exceeded its execution limits");
     }
     const char* reason = nullptr;
-    vm.steps += static_cast<u64>(vm.runtime->options().hookInterval) + luaJIT_charged(L);
+    vm.steps += static_cast<u64>(vm.hookInterval) + luaJIT_charged(L);
     if (vm.limits.maxInstructions != 0 && vm.steps > vm.limits.maxInstructions) {
         reason = "instruction budget";
-    } else if (vm.limits.maxExecutionTimeUs != 0 && Clock::now() > vm.deadline) {
+    } else if (vm.limits.maxExecutionTimeUs != 0 && vm.clock.read()) {
         reason = "time budget";
     } else if (vm.limits.maxCallDepth != 0) {
         lua_Debug probe{};
@@ -707,6 +711,10 @@ void countHook(lua_State* L, lua_Debug* ar) {
         vm.spent = true;
         lua_sethook(L, &countHook, LUA_MASKCOUNT, 1);
         luaL_error(L, "script exceeded its execution limits");
+    }
+    if (const int every = static_cast<int>(vm.clock.every()); vm.limits.maxExecutionTimeUs != 0 && every != vm.hookInterval) {
+        vm.hookInterval = every; // instructions that take long (a sort, a search) bring the next look at the clock closer
+        lua_sethook(L, &countHook, LUA_MASKCOUNT, every);
     }
 }
 

@@ -3,6 +3,7 @@
 #include "lualib.h"
 
 #include "lcommon.h"
+#include "lstate.h" // CyBryd
 
 #define MAXUNICODE 0x10FFFF
 
@@ -68,6 +69,8 @@ static int utflen(lua_State* L)
     int posj = u_posrelat(luaL_optinteger(L, 3, -1), len);
     luaL_argcheck(L, 1 <= posi && --posi <= (int)len, 2, "initial position out of string");
     luaL_argcheck(L, --posj < (int)len, 3, "final position out of string");
+    if (posi <= posj)
+        L->global->work += posj - posi; // CyBryd
     while (posi <= posj)
     {
         const char* s1 = utf8_decode(s + posi, NULL);

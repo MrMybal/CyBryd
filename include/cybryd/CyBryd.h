@@ -17,6 +17,7 @@
 #include "cybryd/core/StaticBinding.h"
 #include "cybryd/core/Version.h"
 #include "cybryd/sdk/Binder.h"
+#include "cybryd/sdk/BudgetClock.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/CallingScript.h"
 #include "cybryd/sdk/ConnectionList.h"

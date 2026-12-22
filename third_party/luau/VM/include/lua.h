@@ -647,6 +647,10 @@ typedef struct lua_Callbacks lua_Callbacks;
 
 LUA_API lua_Callbacks* lua_callbacks(lua_State* L);
 
+// CyBryd: what library functions and loops went through without an interrupt, in elements of tables or blocks of 16
+// characters. The host adds it to what its interrupt counts and sets it back to 0.
+LUA_API size_t* lua_workcounter(lua_State* L);
+
 // Must be called after lua_newstate and before the state creates any additional objects
 // The VM makes no assumptions about the layout or structure of the caged heap
 // The VM does assume that the embedder will free any memory allocated if the main lua_State the cage is associated with is closed

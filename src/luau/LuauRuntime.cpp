@@ -15,6 +15,7 @@
 
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
+#include "cybryd/sdk/BudgetClock.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/MemberCache.h"
@@ -112,8 +113,8 @@ struct ContextVm {
     u32 depth = 0;
     bool settle = false; ///< something to collect or close once no call is in progress
     u64 steps = 0;
-    bool clockDue = false; ///< a large block was allocated: read the clock at the next interrupt
-    Clock::time_point deadline{};
+    size_t* work = nullptr; ///< what Luau's libraries went through since the last interrupt (lua_workcounter)
+    BudgetClock clock;
     bool limitHit = false; ///< a limit was reached: a call too deep, unless `spent`
     bool spent = false; ///< its instructions or its time are spent: errors until the outermost call has returned
     Status lastStatus{};
@@ -182,7 +183,7 @@ void* vmAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
             // Filling it takes a time that no instruction counts (a script that reverses a string of 32 MiB again and
             // again): it counts as that many instructions, and the clock is read soon after.
             vm->steps += nsize / 64;
-            vm->clockDue = true;
+            vm->clock.hurry();
         }
     }
     return block;
@@ -454,7 +455,8 @@ private:
                 vm.limitHit = false;
                 vm.spent = false;
                 vm.lastStatus = Status::success();
-                vm.deadline = Clock::now() + std::chrono::microseconds(vm.limits.maxExecutionTimeUs);
+                *vm.work = 0;
+                vm.clock.start(vm.limits.maxExecutionTimeUs);
             }
             ++script.running;
             vm.current = &script;
@@ -771,10 +773,17 @@ void vmInterrupt(lua_State* L, int gc) {
         luaL_errorL(L, "script exceeded its execution limits");
     }
     ++vm.steps;
+    if (const size_t work = *vm.work; work >= 32) {
+        // Elements of tables, blocks of strings that a library function went through: no instruction counts them.
+        vm.steps += work / 32;
+        *vm.work = 0;
+        if (work >= 4096) {
+            vm.clock.hurry();
+        }
+    }
     bool exceeded = vm.limits.maxInstructions != 0 && vm.steps > vm.limits.maxInstructions;
-    if (!exceeded && vm.limits.maxExecutionTimeUs != 0 && ((vm.steps & 127u) == 0 || vm.clockDue)) {
-        vm.clockDue = false;
-        exceeded = Clock::now() > vm.deadline;
+    if (!exceeded && vm.limits.maxExecutionTimeUs != 0) {
+        exceeded = vm.clock.step();
     }
     if (exceeded) {
         vm.spent = true;
@@ -1646,6 +1655,7 @@ Result<ContextVm*> LuauRuntime::contextVm(ScriptContextId context) {
         return Status(ErrorCode::OutOfMemory, "Could not create a Luau VM");
     }
     lua_callbacks(L)->userdata = vm.get();
+    vm->work = lua_workcounter(L);
     lua_callbacks(L)->interrupt = &vmInterrupt;
     lua_callbacks(L)->debugstep = &vmDebugStep;
     VmSetup setup{vm.get()};
@@ -1804,7 +1814,7 @@ void LuauRuntime::debugAt(lua_State* L, int line) {
         }
         return frames;
     });
-    vm.deadline += Clock::now() - parkedAt; // time stopped in the debugger is not the script's
+    vm.clock.pause(Clock::now() - parkedAt); // time stopped in the debugger is not the script's
     {
         std::scoped_lock stop(stopMutex_);
         stoppedVms_.erase(thread);

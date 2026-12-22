@@ -15,6 +15,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 
+#include "luajit.h"  /* CyBryd: luaJIT_charge */
 #include "lj_obj.h"
 #include "lj_gc.h"
 #include "lj_err.h"
@@ -271,6 +272,7 @@ LJLIB_ASM(tonumber)		LJLIB_REC(.)
   int32_t base = lj_lib_optint(L, 2, 10);
   if (base == 10) {
     TValue *o = lj_lib_checkany(L, 1);
+    if (tvisstr(o) && strV(o)->len >= 1024) luaJIT_charge(L, strV(o)->len);  /* CyBryd */
     if (lj_strscan_numberobj(o)) {
       copyTV(L, L->base-1-LJ_FR2, o);
       return FFH_RES(1);

@@ -9,6 +9,7 @@
 #define lj_meta_c
 #define LUA_CORE
 
+#include "luajit.h"  /* CyBryd: luaJIT_charge */
 #include "lj_obj.h"
 #include "lj_gc.h"
 #include "lj_err.h"
@@ -468,6 +469,7 @@ TValue *lj_meta_comp(lua_State *L, cTValue *o1, cTValue *o2, int op)
     /* Never called with two numbers. */
     if (tvisstr(o1) && tvisstr(o2)) {
       int32_t res = lj_str_cmp(strV(o1), strV(o2));
+      if (strV(o1)->len >= 1024) luaJIT_charge(L, strV(o1)->len / 16);  /* CyBryd */
       return (TValue *)(intptr_t)(((op&2) ? res <= 0 : res < 0) ^ (op&1));
     } else {
     trymt:

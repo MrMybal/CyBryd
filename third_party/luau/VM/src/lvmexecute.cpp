@@ -2755,6 +2755,7 @@ reentry:
                         }
 
                         index++;
+                        L->global->work++; // CyBryd: holes take time
                     }
 
                     int sizenode = 1 << h->lsizenode;
@@ -2776,6 +2777,7 @@ reentry:
                         }
 
                         index++;
+                        L->global->work++; // CyBryd
                     }
 
                     // fallthrough to exit

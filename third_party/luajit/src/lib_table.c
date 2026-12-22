@@ -20,6 +20,7 @@
 #include "lj_tab.h"
 #include "lj_ff.h"
 #include "lj_lib.h"
+#include "lj_dispatch.h"  /* CyBryd: lj_dispatch_work */
 
 /* ------------------------------------------------------------------------ */
 
@@ -61,6 +62,7 @@ LJLIB_CF(table_maxn)
   Node *node;
   lua_Number m = 0;
   ptrdiff_t i;
+  lj_dispatch_work(L, (t->asize + t->hmask) >> 1);  /* CyBryd */
   for (i = (ptrdiff_t)t->asize - 1; i >= 0; i--)
     if (!tvisnil(&array[i])) {
       m = (lua_Number)(int32_t)i;
@@ -86,6 +88,7 @@ LJLIB_CF(table_insert)		LJLIB_REC(.)
       lj_err_caller(L, LJ_ERR_TABINS);
     /* NOBARRIER: This just moves existing elements around. */
     for (n = lj_lib_checkint(L, 2); i > n; i--) {
+      if ((i & 1023) == 0) lj_dispatch_work(L, 4096);  /* CyBryd: can be long */
       /* The set may invalidate the get pointer, so need to do it first! */
       TValue *dst = lj_tab_setint(L, t, i);
       cTValue *src = lj_tab_getint(t, i-1);
@@ -156,6 +159,10 @@ LJLIB_CF(table_concat)		LJLIB_REC(.)
   int32_t i = lj_lib_optint(L, 3, 1);
   int32_t e = (L->base+3 < L->top && !tvisnil(L->base+3)) ?
 	      lj_lib_checkint(L, 4) : (int32_t)lj_tab_len(t);
+  if (e > i) {  /* CyBryd: before the buffer, that the hook may use, is */
+    uint32_t work = (uint32_t)e - (uint32_t)i, len = lj_tab_len(t);
+    lj_dispatch_work(L, (work < len ? work : len) * 4);
+  }
   SBuf *sb = lj_buf_tmp_(L);
   SBuf *sbx = lj_buf_puttab(sb, t, sep, i, e);
   if (LJ_UNLIKELY(!sbx)) {  /* Error: bad element type. */
@@ -197,6 +204,7 @@ static void auxsort(lua_State *L, int l, int u)
 {
   while (l < u) {  /* for tail recursion */
     int i, j;
+    lj_dispatch_work(L, 16 * (uint32_t)(u - l));  /* CyBryd */
     /* sort elements a[l], a[(l+u)/2] and a[u] */
     lua_rawgeti(L, 1, l);
     lua_rawgeti(L, 1, u);

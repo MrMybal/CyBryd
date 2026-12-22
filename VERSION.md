@@ -114,6 +114,14 @@ Library audit of 2026-12-22.
   Added (API): `owner` in `ExposedField`, `ExposedMethod` and `ExposedSignal`, `ApiSurface::declaring` and `serial`,
   `Binder::object` and `objectFor`, the forms of `Binder::call`, `get`, `set`, `callFast`, `getFast` and `setFast` that
   take an object already found, and `MemberCache` (`cybryd/sdk/MemberCache.h`) for other runtimes.
+- **Fixed (Luau, LuaJIT, found while testing, completes B10): the work of the `table` library counts against the limits.**
+  No instruction and no reading of the clock saw a function that goes through a large table: `table.sort` of 4 million
+  equal elements, `table.insert(t, -2147483648, 1)` (15 s in one LuaJIT call), `table.concat`, `next` and `pairs` over
+  the holes of a table. A script went on for seconds, or for ever when only its instructions were limited. Such work is
+  now counted, and the clock is read more often when the steps of a script are long (new SDK class
+  `cybryd/sdk/BudgetClock.h`): these scripts stop within about 20 ms of a limit of 50 ms. Left: in LuaJIT, the holes that
+  `next` and `pairs` skip count for one instruction, only `maxExecutionTimeUs` stops a loop of them. Changed (result): a
+  script that makes heavy use of large tables reaches `maxInstructions` sooner.
 
 ## 0.2.0 — 2026-12-16
 

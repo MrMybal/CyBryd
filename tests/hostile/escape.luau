@@ -8,6 +8,19 @@ local function long(n, tail)
     return string.rep("a", n) .. (tail or "")
 end
 
+-- Large tables, made by a call without limits: big has zeros, texts empty strings, holes nothing in as many places.
+big, texts, holes = {}, {}, {}
+
+function prepare()
+    for i = 1, 4194304 do
+        big[i], texts[i], holes[i] = 0, "", 0
+    end
+    for i = 1, 4194304 do
+        holes[i] = nil
+    end
+    return 1
+end
+
 attacks = {
     loop = forever,
 
@@ -87,6 +100,71 @@ attacks = {
     end,
     move = function()
         return table.move({}, 1, 2147483646, 1, {})
+    end,
+    insertFar = function()
+        table.insert({ 1 }, -2147483648, 1)
+    end,
+    insertFront = function()
+        local t = big
+        while true do
+            table.insert(t, 1, 0)
+            t[#t] = nil
+        end
+    end,
+    removeFront = function()
+        local t = big
+        while true do
+            table.remove(t, 1)
+            t[#t + 1] = 0
+        end
+    end,
+    sortBig = function()
+        local t = big
+        while true do
+            table.sort(t)
+        end
+    end,
+    concatEmpty = function()
+        local t = texts
+        while true do
+            table.concat(t)
+        end
+    end,
+    nextOfNothing = function()
+        local t = holes
+        while true do
+            next(t)
+        end
+    end,
+    pairsOfNothing = function()
+        local t = holes
+        while true do
+            for _ in pairs(t) do
+            end
+        end
+    end,
+    findInTable = function()
+        local t = big
+        while true do
+            table.find(t, 1)
+        end
+    end,
+    cloneTable = function()
+        local t = big
+        while true do
+            table.clone(t)
+        end
+    end,
+    createTable = function()
+        while true do
+            table.create(1048576, 0)
+        end
+    end,
+    fillBuffer = function()
+        local b = buffer.create(67108864)
+        while true do
+            buffer.fill(b, 0, 1)
+        end
     end,
     sort = function()
         table.sort({ 3, 2, 1 }, forever)

@@ -11,6 +11,20 @@
 #include "ldebug.h"
 #include "lvm.h"
 
+// CyBryd: work on n elements that no instruction counts. A large one stops here when the limits are spent.
+static void countwork(lua_State* L, size_t n)
+{
+    L->global->work += n;
+    void (*interrupt)(lua_State*, int) = L->global->cb.interrupt;
+    if (n >= 4096 && interrupt)
+    {
+        // this interrupt is not yieldable
+        L->nCcalls++;
+        interrupt(L, -1);
+        L->nCcalls--;
+    }
+}
+
 static int foreachi(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -54,6 +68,7 @@ static int maxn(lua_State* L)
     luaL_checktype(L, 1, LUA_TTABLE);
 
     LuaTable* t = hvalue(L->base);
+    countwork(L, size_t(t->sizearray) + sizenode(t)); // CyBryd
 
     for (int i = 0; i < t->sizearray; i++)
     {
@@ -121,6 +136,10 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
 
     int n = e - f + 1; // number of elements to move
 
+    // CyBryd: a move element by element is counted as it goes, below
+    if (sparsemove)
+        countwork(L, 8 * (size_t(src->sizearray) + sizenode(src) + dst->sizearray + sizenode(dst)));
+
     if (unsigned(f) - 1 < unsigned(src->sizearray) && unsigned(t) - 1 < unsigned(dst->sizearray) &&
         unsigned(f) - 1 + unsigned(n) <= unsigned(src->sizearray) && unsigned(t) - 1 + unsigned(n) <= unsigned(dst->sizearray))
     {
@@ -147,6 +166,7 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
         }
 
         luaC_barrierfast(L, dst);
+        countwork(L, n); // CyBryd
     }
     else if (sparsemove)
     {
@@ -201,6 +221,8 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
             {
                 lua_rawgeti(L, srct, f + i);
                 lua_rawseti(L, dstt, t + i);
+                if ((i & 1023) == 1023)
+                    countwork(L, 8192); // CyBryd
             }
         }
         else
@@ -209,6 +231,8 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
             {
                 lua_rawgeti(L, srct, f + i);
                 lua_rawseti(L, dstt, t + i);
+                if ((i & 1023) == 1023)
+                    countwork(L, 8192); // CyBryd
             }
         }
     }
@@ -328,8 +352,13 @@ static int tconcat(lua_State* L)
 
     luaL_Strbuf b;
     luaL_buffinit(L, &b);
-    for (; i < last; i++)
+    for (int left = 1024; i < last; i++)
     {
+        if (--left == 0)
+        {
+            left = 1024;
+            countwork(L, 4096); // CyBryd
+        }
         addfield(L, &b, i, t);
         if (lsep != 0)
             luaL_addlstring(&b, sep, lsep);
@@ -466,10 +495,16 @@ static void sort_heap(lua_State* L, LuaTable* t, int l, int u, SortPredicate pre
     int count = u - l + 1;
 
     for (int i = count / 2 - 1; i >= 0; --i)
+    {
+        if ((i & 255) == 0)
+            countwork(L, 4096); // CyBryd
         sort_siftheap(L, t, l, u, pred, i);
+    }
 
     for (int i = count - 1; i > 0; --i)
     {
+        if ((i & 63) == 0)
+            countwork(L, 4096); // CyBryd
         sort_swap(L, t, l, l + i);
         sort_siftheap(L, t, l, l + i - 1, pred, 0);
     }
@@ -483,6 +518,8 @@ static void sort_rec(lua_State* L, LuaTable* t, int l, int u, int limit, SortPre
         // if the limit has been reached, quick sort is going over the permitted nlogn complexity, so we fall back to heap sort
         if (limit == 0)
             return sort_heap(L, t, l, u, pred);
+
+        countwork(L, 8 * size_t(u - l)); // CyBryd
 
         // sort elements a[l], a[(l+u)/2] and a[u]
         // note: this simultaneously acts as a small sort and a median selector
@@ -619,7 +656,9 @@ static int tfind(lua_State* L)
     // Fast array search can only be performed when metamethod is absent/not used, as it can mutate table and relocate stack
     if (!iscollectable(L->base + 1) || ttisnil(luaT_gettmbyobj(L, L->base + 1, TM_EQ)))
     {
-        if (int index = luaH_rawfind(t, init, L->base + 1))
+        int index = luaH_rawfind(t, init, L->base + 1);
+        L->global->work += index ? index - init : t->sizearray; // CyBryd
+        if (index)
             lua_pushinteger(L, index);
         else
             lua_pushnil(L);
@@ -634,6 +673,7 @@ static int tfind(lua_State* L)
             break;
 
         StkId v = L->base + 1;
+        L->global->work++; // CyBryd
 
         if (equalobj(L, v, e))
         {
@@ -654,6 +694,7 @@ static int tclear(lua_State* L)
     if (tt->readonly)
         luaG_readonlyerror(L);
 
+    L->global->work += size_t(tt->sizearray) + sizenode(tt); // CyBryd
     luaH_clear(tt);
     return 0;
 }

@@ -35,6 +35,8 @@ static int luaB_print(lua_State* L)
 
 static int luaB_tonumber(lua_State* L)
 {
+    if (lua_type(L, 1) == LUA_TSTRING)
+        L->global->work += lua_objlen(L, 1) / 4; // CyBryd
     int base = luaL_optinteger(L, 2, 10);
     if (base == 10)
     { // standard conversion

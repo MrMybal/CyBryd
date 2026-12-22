@@ -378,7 +378,7 @@ static int findindex(lua_State* L, LuaTable* t, StkId key)
 int luaH_next(lua_State* L, LuaTable* t, StkId key)
 {
     int i = findindex(L, t, key); // find original element
-    for (i++; i < t->sizearray; i++)
+    for (i++; i < t->sizearray; i++, L->global->work++) // CyBryd: holes take time
     { // try first array part
         if (!ttisnil(&t->array[i]))
         { // a non-nil value?
@@ -387,7 +387,7 @@ int luaH_next(lua_State* L, LuaTable* t, StkId key)
             return 1;
         }
     }
-    for (i -= t->sizearray; i < sizenode(t); i++)
+    for (i -= t->sizearray; i < sizenode(t); i++, L->global->work++) // CyBryd
     { // then hash part
         if (!ttisnil(gval(gnode(t, i))))
         { // a non-nil value?

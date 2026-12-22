@@ -3,6 +3,7 @@
 
 #include "lcommon.h"
 #include "lbuffer.h"
+#include "lstate.h" // CyBryd
 
 #if defined(LUAU_BIG_ENDIAN)
 #include <endian.h>
@@ -293,6 +294,7 @@ static int buffer_copy(lua_State* L)
         luaL_error(L, "buffer access out of bounds");
 
     memmove((char*)tbuf + toffset, (char*)sbuf + soffset, size);
+    L->global->work += size / 16; // CyBryd
     return 0;
 }
 
@@ -311,6 +313,7 @@ static int buffer_fill(lua_State* L)
         luaL_error(L, "buffer access out of bounds");
 
     memset((char*)buf + offset, value & 0xff, size);
+    L->global->work += size / 16; // CyBryd
     return 0;
 }
 

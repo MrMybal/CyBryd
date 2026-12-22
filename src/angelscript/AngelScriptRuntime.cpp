@@ -14,6 +14,7 @@
 
 #include "cybryd/core/BrydHost.h"
 #include "cybryd/sdk/Binder.h"
+#include "cybryd/sdk/BudgetClock.h"
 #include "cybryd/sdk/CallableTracker.h"
 #include "cybryd/sdk/ConnectionList.h"
 #include "cybryd/sdk/ScriptLink.h"
@@ -151,7 +152,7 @@ struct ContextEngine {
     u32 depth = 0;
     bool settle = false; ///< something to collect or close once no call is in progress
     u64 steps = 0;
-    Clock::time_point deadline{};
+    BudgetClock clock;
     bool limitHit = false;
     ErrorCode limitCode = ErrorCode::Timeout;
     Status lastStatus{};
@@ -162,7 +163,7 @@ struct ContextEngine {
         limitHit = false;
         limitCode = ErrorCode::Timeout;
         lastStatus = Status::success();
-        deadline = Clock::now() + std::chrono::microseconds(limits.maxExecutionTimeUs);
+        clock.start(limits.maxExecutionTimeUs);
     }
 
     // Debugging: where the line callback last checked, and the context stopped by the debugger.
@@ -504,7 +505,7 @@ private:
     class Cleanup {
     public:
         explicit Cleanup(ContextEngine& ce) noexcept
-            : ce_(ce), steps_(ce.steps), deadline_(ce.deadline), limitHit_(ce.limitHit), limitCode_(ce.limitCode),
+            : ce_(ce), steps_(ce.steps), clock_(ce.clock), limitHit_(ce.limitHit), limitCode_(ce.limitCode),
               lastStatus_(ce.lastStatus), current_(ce.current) {
             ++ce.depth;
             ce.resetBudget();
@@ -513,7 +514,7 @@ private:
         ~Cleanup() {
             --ce_.depth;
             ce_.steps = steps_;
-            ce_.deadline = deadline_;
+            ce_.clock = clock_;
             ce_.limitHit = limitHit_;
             ce_.limitCode = limitCode_;
             ce_.lastStatus = lastStatus_;
@@ -525,7 +526,7 @@ private:
     private:
         ContextEngine& ce_;
         u64 steps_;
-        Clock::time_point deadline_;
+        BudgetClock clock_;
         bool limitHit_;
         ErrorCode limitCode_;
         Status lastStatus_;
@@ -806,8 +807,8 @@ void lineCallback(void* ctxArg, void* param) {
     }
     ++ce.steps;
     bool exceeded = ce.limits.maxInstructions != 0 && ce.steps > ce.limits.maxInstructions;
-    if (!exceeded && ce.limits.maxExecutionTimeUs != 0 && (ce.steps & 127u) == 0) {
-        exceeded = Clock::now() > ce.deadline;
+    if (!exceeded && ce.limits.maxExecutionTimeUs != 0) {
+        exceeded = ce.clock.step();
     }
     if (exceeded) {
         ce.runtime->limitExceeded(ce, "instruction or time budget");
@@ -1776,7 +1777,7 @@ cysigyr::ScriptDebugAction AngelScriptRuntime::stopContext(ContextEngine& ce, as
         }
         return frames;
     });
-    ce.deadline += Clock::now() - parkedAt; // time stopped in the debugger is not the script's
+    ce.clock.pause(Clock::now() - parkedAt); // time stopped in the debugger is not the script's
     {
         std::scoped_lock stop(stopMutex_);
         stoppedEngines_.erase(thread);

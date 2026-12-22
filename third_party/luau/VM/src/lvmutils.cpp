@@ -390,7 +390,10 @@ int luaV_lessthan(lua_State* L, const TValue* l, const TValue* r)
     else if (LUAU_LIKELY(ttisnumber(l)))
         return luai_numlt(nvalue(l), nvalue(r));
     else if (ttisstring(l))
+    {
+        L->global->work += tsvalue(l)->len / 16; // CyBryd
         return luaV_strcmp(tsvalue(l), tsvalue(r)) < 0;
+    }
     else
         return call_orderTM(L, l, r, TM_LT, /* error= */ true);
 }
@@ -403,7 +406,10 @@ int luaV_lessequal(lua_State* L, const TValue* l, const TValue* r)
     else if (ttisnumber(l))
         return luai_numle(nvalue(l), nvalue(r));
     else if (ttisstring(l))
+    {
+        L->global->work += tsvalue(l)->len / 16; // CyBryd
         return luaV_strcmp(tsvalue(l), tsvalue(r)) <= 0;
+    }
     else if ((res = call_orderTM(L, l, r, TM_LE)) != -1) // first try `le'
         return res;
     else if ((res = call_orderTM(L, r, l, TM_LT)) == -1) // error if not `lt'

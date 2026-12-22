@@ -15,7 +15,10 @@ source:
 - `src/lib_string.c` counts the work of `string.find`, `match`, `gmatch` and `gsub` as instructions and runs the count
   hook meanwhile (`lj_dispatch_work` in `src/lj_dispatch.c`): `string.find(("a"):rep(60), "a*a*a*a*a*a*a*b")` ran for
   hours, out of reach of the limits. The strings of 64 KiB and more that a script makes are counted too (`lj_str_new` in
-  `src/lj_str.c`). `luaJIT_charge` and `luaJIT_charged` (`src/luajit_rolling.h`) let the host count its own work.
+  `src/lj_str.c`), as is the work of `table.insert`, `sort`, `concat` and `maxn` (`src/lib_table.c`), of `tonumber` and
+  of the comparison of long strings: `table.insert(t, -2147483648, 1)` held the host for 15 seconds. The holes that
+  `next` and `pairs` skip are not counted, they are the machine code of the VM: only a time limit sees them.
+  `luaJIT_charge` and `luaJIT_charged` (`src/luajit_rolling.h`) let the host count its own work.
 
 CyBryd does not use upstream's `Makefile` or `msvcbuild.bat`: `cmake/CyBrydLuaJIT.cmake` does the same steps (host
 tools minilua and buildvm through `cmake/luajit-host`, DynASM, the generated headers, `luajit.h` from

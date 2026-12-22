@@ -257,6 +257,7 @@ typedef struct global_State
     uint64_t ptrenckey[4]; // pointer encoding key for display (remove when unreferenced)
 
     lua_Callbacks cb;
+    size_t work; // CyBryd: see lua_workcounter
 
     lua_ExecutionCallbacks ecb;
 

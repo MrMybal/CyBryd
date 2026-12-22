@@ -2163,6 +2163,12 @@ lua_Callbacks* lua_callbacks(lua_State* L)
     return &L->global->cb;
 }
 
+// CyBryd
+size_t* lua_workcounter(lua_State* L)
+{
+    return &L->global->work;
+}
+
 void lua_setmemcat(lua_State* L, int category)
 {
     api_check(L, unsigned(category) < LUA_MEMORY_CATEGORIES);
