@@ -1747,8 +1747,8 @@ private:
 // Sorts elements by what less(i, j) says of their indices: 1 when i goes before j, 0 when not, -1 to give up. The
 // order is found first, the elements then change places at once: whatever the comparison does or says, the array is
 // whole at any time. Equal elements keep their order.
-template <typename Less>
-void CScriptArray::SortElements(asUINT start, asUINT count, Less less)
+template <typename LessFn>
+void CScriptArray::SortElements(asUINT start, asUINT count, LessFn less)
 {
 	const InUse inUse(*this);
 	std::vector<asUINT> order(count), other(count);

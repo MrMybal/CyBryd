@@ -144,7 +144,7 @@ private:
 	bool RefusesChange() const;
 	bool HoldsObjects() const;
 	void Remove(asUINT start, asUINT count);
-	template <typename Less> void SortElements(asUINT start, asUINT count, Less less);
+	template <typename LessFn> void SortElements(asUINT start, asUINT count, LessFn less);
 };
 
 void RegisterScriptArray(asIScriptEngine *engine, bool defaultArray);
