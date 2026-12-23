@@ -5,7 +5,7 @@ description: Use cybrydc with your application's reflected API.
 section: Manual
 parent: getting-started
 order: 1
-revision: 1
+revision: 2
 ---
 
 ## Commands {#commands}

@@ -5,7 +5,7 @@ description: Inspect script execution with DAP and CyInsightLib.
 section: Manual
 parent: overview
 order: 5
-revision: 1
+revision: 2
 ---
 
 ## Debug Adapter Protocol {#dap}

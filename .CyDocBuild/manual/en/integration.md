@@ -5,7 +5,7 @@ description: Integrate handles, shutdown and an additional language.
 section: Manual
 parent: getting-started
 order: 2
-revision: 1
+revision: 2
 ---
 
 ## Object lifetime {#objects}

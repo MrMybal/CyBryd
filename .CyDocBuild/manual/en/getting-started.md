@@ -5,12 +5,12 @@ description: Install dependencies and link your C++ application.
 section: Manual
 parent: overview
 order: 1
-revision: 1
+revision: 2
 ---
 
 ## Requirements {#requirements}
 
-Use a C++20 compiler, CMake 3.24+ and Python 3 for the build helper. Install CySokl 0.3.1 and CySigyr 0.2.1 CMake packages, with script bindings enabled. If CySigyr was built with CySkalyr or CyKive, provide those packages too; the reference versions are 0.12.0 and 0.5.0 respectively.
+Use a C++20 compiler, CMake 3.24+ and Python 3 for the build helper. Install CySokl 0.4.0 and CySigyr 0.2.2 CMake packages, with script bindings enabled. If CySigyr was built with CySkalyr or CyKive, provide those packages too; the reference versions are 0.12.0 and 0.5.0 respectively.
 
 The helper uses sibling checkouts' `build/install` prefixes on Windows and `build/install-linux` on Linux. Shared builds use the corresponding `-shared` prefixes. `--prefix` or `CYBRYD_DEPS_PREFIX` selects one prefix containing all dependencies. Direct CMake builds can use `CMAKE_PREFIX_PATH`.
 
@@ -37,7 +37,7 @@ python scripts/build.py -D CYBRYD_WITH_LUAJIT=ON -D CYBRYD_WITH_INTEROP=ON
 Point `CMAKE_PREFIX_PATH` at the installed dependency and CyBryd prefixes:
 
 ```cmake
-find_package(CyBryd 0.1 CONFIG REQUIRED)
+find_package(CyBryd 0.2 CONFIG REQUIRED)
 target_link_libraries(MyGame PRIVATE CyBryd::CyBryd)
 ```
 

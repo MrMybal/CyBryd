@@ -4,12 +4,12 @@ title: CyBryd
 description: One C++ API for several scripting languages.
 section: Manual
 order: 0
-revision: 1
+revision: 2
 ---
 
 ## One API, several languages {#overview}
 
-CyBryd 0.1.0 is the scripting layer of Cyngine. C++ applications describe their types with CySigyr, group their script API into versioned libraries, and grant profiles access to those libraries. Each application chooses the runtimes it links or loads.
+CyBryd 0.2.0 is the scripting layer of Cyngine. C++ applications describe their types with CySigyr, group their script API into versioned libraries, and grant profiles access to those libraries. Each application chooses the runtimes it links or loads.
 
 Luau, AngelScript and node graphs are enabled by default. Optional modules add LuaJIT, WebAssembly, C#, Python for editor tools, debugging, tracing and calls between scripts. Choose a runtime whose trust model and limits suit your content.
 

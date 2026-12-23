@@ -1,6 +1,6 @@
 {
   "name": "CyBryd",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "defaultLocale": "en",
   "locales": [
     {
@@ -9,7 +9,7 @@
     },
     {
       "code": "fr",
-      "label": "FranÃ§ais"
+      "label": "Français"
     }
   ],
   "homePage": "overview",

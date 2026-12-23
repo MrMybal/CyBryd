@@ -1,34 +1,34 @@
 ---
 id: limitations
 title: Limites connues
-description: PÃ©rimÃ¨tre de CyBryd 0.1.0 et combinaisons de compilation.
+description: Périmètre de CyBryd 0.2.0 et combinaisons de compilation.
 section: Manuel
 parent: overview
 order: 6
-sourceRevision: 1
+sourceRevision: 2
 ---
 
-## PremiÃ¨re version {#limits}
+## Prise en charge des runtimes {#limits}
 
-La version 0.1.0 est la premiÃ¨re livraison, couvrant les phases P0 Ã  P11. Elle ne promet pas toutes les capacitÃ©s de chaque runtime sur chaque plateforme. Le fichier source `VERSION.md` contient l'historique complet.
+Les fonctions disponibles dépendent du langage et de la plateforme. Consultez les limites ci-dessous avant de choisir un runtime. Le fichier `VERSION.md` présente les changements de la version 0.2.0.
 
-- Luau : ni gÃ©nÃ©ration de code natif ni vÃ©rification de types Analysis.
-- C# : les limites s'appliquent aux points de contrÃ´le ajoutÃ©s par son compilateur, pas Ã  l'intÃ©rieur d'un seul appel .NET qui ne revient jamais, ni sur les fils que le script dÃ©marre ; la mÃ©moire est comptÃ©e dans la mesure oÃ¹ elle peut Ãªtre prouvÃ©e ; une rÃ©cursion s'arrÃªte Ã  la fin de la pile, pas Ã  `maxCallDepth`. Pas de NativeAOT ; Android utilise Mono.
-- Langages Lua et graphes : tout nombre est un double. Un entier 64 bits Ã  plus de 2^53 de zÃ©ro arrive comme une valeur `Int64`, exacte, qu'un script garde, compare et rend, mais avec laquelle il ne calcule pas.
-- Python : code d'Ã©diteur de confiance, sans sandbox ni quotas ; refusÃ© pour les mods et appareils.
-- Wasm : ni WAMR AOT ni SDK invitÃ© dÃ©diÃ© Ã  Zig/AssemblyScript.
-- Graphes : ni familles d'arbres de comportement/dialogues/machines Ã  Ã©tats ni nÅ“uds latents.
-- Mods : format de manifeste provisoire, sans mods natifs, signature ou rechargement Ã  chaud.
+- Luau : ni génération de code natif ni vérification de types Analysis.
+- C# : les limites s'appliquent aux points de contrôle ajoutés par son compilateur, pas à l'intérieur d'un seul appel .NET qui ne revient jamais, ni sur les fils que le script démarre ; la mémoire est comptée dans la mesure où elle peut être prouvée ; une récursion s'arrête à la fin de la pile, pas à `maxCallDepth`. Pas de NativeAOT ; Android utilise Mono.
+- Langages Lua et graphes : tout nombre est un double. Un entier 64 bits à plus de 2^53 de zéro arrive comme une valeur `Int64`, exacte, qu'un script garde, compare et rend, mais avec laquelle il ne calcule pas.
+- Python : code d'éditeur de confiance, sans sandbox ni quotas ; refusé pour les mods et appareils.
+- Wasm : ni WAMR AOT ni SDK invité dédié à Zig/AssemblyScript.
+- Graphes : ni familles d'arbres de comportement/dialogues/machines à états ni nœuds latents.
+- Mods : format de manifeste provisoire, sans mods natifs, signature ou rechargement à chaud.
 - Interop : appels synchrones ; C#, AngelScript, Wasm et graphes sont uniquement cibles.
-- DÃ©bogage : Luau, AngelScript et graphes interprÃ©tÃ©s ; sans points d'arrÃªt conditionnels, Ã©criture de variables ou Ã©valuation gÃ©nÃ©rale d'expressions.
-- Traces : pas d'intÃ©gration C# ni de portÃ©es provenant de scripts LuaJIT/Python.
+- Débogage : Luau, AngelScript et graphes interprétés ; sans points d'arrêt conditionnels, écriture de variables ou évaluation générale d'expressions.
+- Traces : pas d'intégration C# ni de portées provenant de scripts LuaJIT/Python.
 
 ## Plateformes {#platforms}
 
-Les notes de version consignent les validations Windows x64, Linux x86_64 et Android arm64-v8a. Linux arm64 et les cibles 32 bits restent non validÃ©s. L'intÃ©gration VS Code a Ã©tÃ© exercÃ©e via un client DAP, pas dans l'interface VS Code.
+Les notes de version consignent les validations Windows x64, Linux x86_64 et Android arm64-v8a. Linux arm64 et les cibles 32 bits restent non validés. L'intégration VS Code a été exercée via un client DAP, pas dans l'interface VS Code.
 
-Les compilations partagÃ©es Linux exigent des archives de dÃ©pendances indÃ©pendantes de leur position. Le prÃ©fixe partagÃ© Linux officiel de CyKive 0.5.0 contient des archives qui ne le sont pas ; recompilez cette dÃ©pendance avec `CMAKE_POSITION_INDEPENDENT_CODE=ON` pour cette combinaison. Les compilations partagÃ©es Android manquent d'un prÃ©fixe de dÃ©pendance CySigyr partagÃ©.
+Les compilations partagées Linux exigent des archives de dépendances indépendantes de leur position. Le préfixe partagé Linux officiel de CyKive 0.5.0 contient des archives qui ne le sont pas ; recompilez cette dépendance avec `CMAKE_POSITION_INDEPENDENT_CODE=ON` pour cette combinaison. Les compilations partagées Android manquent d'un préfixe de dépendance CySigyr partagé.
 
-## Signaler un problÃ¨me {#issues}
+## Signaler un problème {#issues}
 
-Consultez le [suivi des problÃ¨mes GitHub](https://github.com/MrMybal/CyBryd/issues). Indiquez version de CyBryd, plateforme, compilateur, options CMake activÃ©es, runtime et reproduction minimale. Les diagnostics contiennent les chemins de sources et, lorsque disponibles, les lignes ou identifiants de nÅ“uds. Retirez les donnÃ©es privÃ©es des rapports.
+Consultez le [suivi des problèmes GitHub](https://github.com/MrMybal/CyBryd/issues). Indiquez version de CyBryd, plateforme, compilateur, options CMake activées, runtime et reproduction minimale. Les diagnostics contiennent les chemins de sources et, lorsque disponibles, les lignes ou identifiants de nœuds. Retirez les données privées des rapports.

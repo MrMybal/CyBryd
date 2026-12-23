@@ -1,16 +1,16 @@
 ---
 id: limitations
 title: Known limitations
-description: Boundaries of CyBryd 0.1.0 and supported build combinations.
+description: Boundaries of CyBryd 0.2.0 and supported build combinations.
 section: Manual
 parent: overview
 order: 6
-revision: 1
+revision: 2
 ---
 
-## First release {#limits}
+## Runtime support {#limits}
 
-Version 0.1.0 is the first release, covering phases P0 through P11. It does not promise every runtime capability on every platform. Source version notes in `VERSION.md` contain the full change history.
+Available features depend on the language and platform. Check the limits below before choosing a runtime. See the project’s `VERSION.md` for changes in 0.2.0.
 
 - Luau: no native code generation or Analysis type checking.
 - C#: limits hold at the checkpoints its compiler adds, not inside a single .NET call that never returns, nor on threads the script starts; memory is counted as far as it can be proved; recursion stops at the end of the stack, not at `maxCallDepth`. No NativeAOT; Android uses Mono.

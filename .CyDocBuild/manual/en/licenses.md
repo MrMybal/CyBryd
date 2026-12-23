@@ -5,7 +5,7 @@ description: CyBryd and the licenses of its optional components.
 section: Manual
 parent: overview
 order: 7
-revision: 1
+revision: 2
 ---
 
 ## CyBryd {#license}
@@ -16,7 +16,7 @@ CyBryd is licensed under MIT, copyright 2026 MrMybal CyberAlien. Keep the comple
 
 | Component | License | Scope |
 | --- | --- | --- |
-| CySokl 0.3.1, CySigyr 0.2.1 | MIT | Required C++ packages, distributed separately |
+| CySokl 0.4.0, CySigyr 0.2.2 | MIT | Required C++ packages, distributed separately |
 | CySkalyr 0.12.0, CyKive 0.5.0 | MIT | Dependencies when enabled by the CySigyr package |
 | Luau 0.748 | MIT, including Lua-derived code notices | Default runtime |
 | AngelScript 2.39.0 | zlib | Default runtime and selected add-ons |

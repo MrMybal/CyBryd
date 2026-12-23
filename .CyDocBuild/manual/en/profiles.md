@@ -5,7 +5,7 @@ description: Grant scripts the API and rights they need.
 section: Manual
 parent: overview
 order: 2
-revision: 1
+revision: 2
 ---
 
 ## Libraries {#libraries}
